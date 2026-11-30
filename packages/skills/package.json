@@ -27,7 +27,7 @@
     "@mergecrew/net": "workspace:*",
     "@mergecrew/llm": "workspace:*",
     "@mergecrew/sandbox-driver": "workspace:*",
-    "@prisma/client": "^5.22.0",
+    "@prisma/client": "^7.10.1",
     "execa": "^8.0.1",
     "playwright-core": "^1.60.0"
   },
