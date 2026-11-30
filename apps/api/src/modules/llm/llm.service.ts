@@ -17,13 +17,13 @@ import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
 
-function defaultProbeModel(kind: string): string | undefined {
+export function defaultProbeModel(kind: string): string | undefined {
   // Cheap, widely-available models for connectivity checks. Customers can
   // still override via the request body if these aren't available on
   // their account.
-  if (kind === 'anthropic') return 'claude-3-5-haiku-20241022';
+  if (kind === 'anthropic') return 'claude-haiku-5-5';
   if (kind === 'openai') return 'gpt-4o-mini';
-  if (kind === 'bedrock') return 'anthropic.claude-3-haiku-20240307-v1:0';
+  if (kind === 'bedrock') return 'global.anthropic.claude-haiku-5-5';
   if (kind === 'ollama') return 'qwen3:4b';
   return undefined;
 }
@@ -36,14 +36,13 @@ function defaultProbeModel(kind: string): string | undefined {
 //
 // Ollama is excluded because `createProvider` already auto-probes the
 // endpoint and discovers the real list of pulled models.
-function defaultModelsForKind(kind: string): string[] {
-  if (kind === 'anthropic') return ['claude-sonnet-4-5', 'claude-haiku-4-5'];
+export function defaultModelsForKind(kind: string): string[] {
+  if (kind === 'anthropic') return ['claude-sonnet-5-5', 'claude-haiku-5-5'];
   if (kind === 'openai') return ['gpt-4o', 'gpt-4o-mini'];
   if (kind === 'bedrock')
-    return [
-      'anthropic.claude-3-5-sonnet-20241022-v2:0',
-      'anthropic.claude-3-5-haiku-20241022-v1:0',
-    ];
+    // Bedrock serves these through inference profiles only (no bare
+    // on-demand model ID); `global.` works from every region.
+    return ['global.anthropic.claude-sonnet-5-5', 'global.anthropic.claude-haiku-5-5'];
   return [];
 }
 

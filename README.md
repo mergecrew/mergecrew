@@ -364,11 +364,11 @@ The provider abstraction routes through LangChain's official integrations, so no
 PID=$(curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/providers \
   -H "$H" -H 'content-type: application/json' \
   -d '{"kind":"anthropic","label":"Anthropic","apiKey":"'"$ANTHROPIC_API_KEY"'",
-       "capabilityOverrides":{"models":["claude-sonnet-4-6"]}}' | jq -r .id)
+       "capabilityOverrides":{"models":["claude-sonnet-5-5"]}}' | jq -r .id)
 
 curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/profiles \
   -H "$H" -H 'content-type: application/json' \
-  -d "{\"name\":\"anthropic\",\"preferenceOrder\":[\"$PID/claude-sonnet-4-6\"],\"capabilityRouting\":{}}"
+  -d "{\"name\":\"anthropic\",\"preferenceOrder\":[\"$PID/claude-sonnet-5-5\"],\"capabilityRouting\":{}}"
 ```
 
 Credentials are envelope-encrypted at rest using `KMS_MASTER_KEY` from `.env`.

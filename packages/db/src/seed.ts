@@ -27,6 +27,8 @@ async function main() {
     { providerKind: 'anthropic', modelId: 'claude-opus-4-7', input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
     { providerKind: 'anthropic', modelId: 'claude-sonnet-4-6', input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
     { providerKind: 'anthropic', modelId: 'claude-haiku-4-5-20251001', input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+    { providerKind: 'anthropic', modelId: 'claude-sonnet-5-5', input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+    { providerKind: 'anthropic', modelId: 'claude-haiku-5-5', input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
     { providerKind: 'openai', modelId: 'gpt-5', input: 5, output: 20, cacheRead: 0.5, cacheWrite: null },
     { providerKind: 'openai', modelId: 'gpt-5-codex', input: 4, output: 16, cacheRead: 0.4, cacheWrite: null },
     { providerKind: 'openai', modelId: 'text-embedding-3-small', input: 0.02, output: 0, cacheRead: null, cacheWrite: null },

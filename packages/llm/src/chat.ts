@@ -83,7 +83,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const latencyMs = Date.now() - startedAt;
 
   const usage = extractUsage(res);
-  const content = typeof res.content === 'string' ? res.content : JSON.stringify(res.content);
+  const content = messageText(res);
 
   if (opts.onTurn) {
     await opts.onTurn({
@@ -102,6 +102,20 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     latencyMs,
     message: res,
   };
+}
+
+/**
+ * Text of a reply. Adaptive-thinking models return a block array that
+ * starts with `thinking` blocks, so keep only the text blocks; fall back
+ * to the raw JSON when there are none (e.g. a tool-call-only reply).
+ */
+function messageText(msg: AIMessage): string {
+  if (typeof msg.content === 'string') return msg.content;
+  const text = msg.content
+    .map((c: any) => (typeof c === 'string' ? c : c.type === 'text' ? c.text : ''))
+    .filter(Boolean)
+    .join('');
+  return text || JSON.stringify(msg.content);
 }
 
 /**
