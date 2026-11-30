@@ -82,6 +82,31 @@ export function requireBedrockAuth(cfg: ProviderConfig): {
 }
 
 /**
+ * Claude Opus 4.7 and every Claude 5.x model reject `temperature` /
+ * `top_p` / `top_k` and budgeted thinking, and the newest ones (Sonnet 5.5,
+ * Opus 5.5) also reject disabled thinking — all with a 400. Keyed off the
+ * family version in the ID, so Bedrock IDs and inference profiles
+ * (`global.anthropic.claude-sonnet-5-5`) match too.
+ */
+export function isAdaptiveThinkingClaude(modelId: string): boolean {
+  const m = /claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?=$|[-:@])/.exec(modelId);
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = m[2] ? Number(m[2]) : 0;
+  return major >= 5 || (major === 4 && minor >= 7);
+}
+
+/**
+ * Adaptive thinking counts toward `max_tokens`, so the 4096 default would
+ * truncate replies. Kept under the Anthropic SDK's non-streaming ceiling.
+ */
+const ADAPTIVE_THINKING_MIN_MAX_TOKENS = 16_000;
+
+function adaptiveMaxTokens(maxTokens: number | undefined): number {
+  return Math.max(maxTokens ?? 0, ADAPTIVE_THINKING_MIN_MAX_TOKENS);
+}
+
+/**
  * Build a LangChain BaseChatModel for a given provider config + modelId.
  * The runner instantiates this per agent step (BYOK keys live only as long as
  * the step) — do not cache instances across requests.
@@ -93,6 +118,16 @@ export function buildChatModel(
 ): BaseChatModel {
   switch (cfg.kind) {
     case 'anthropic':
+      if (isAdaptiveThinkingClaude(modelId)) {
+        // No sampling params; LangChain's default `{ type: 'disabled' }`
+        // thinking is a 400 on these models, so ask for adaptive explicitly.
+        return new ChatAnthropic({
+          apiKey: cfg.apiKey,
+          model: modelId,
+          maxTokens: adaptiveMaxTokens(opts.maxTokens),
+          thinking: { type: 'adaptive' } as any,
+        });
+      }
       return new ChatAnthropic({
         apiKey: cfg.apiKey,
         model: modelId,
@@ -111,12 +146,15 @@ export function buildChatModel(
       });
     case 'bedrock': {
       const { region, credentials } = requireBedrockAuth(cfg);
+      // Converse sends no thinking config, which these models run as adaptive.
+      const adaptive = isAdaptiveThinkingClaude(modelId);
       return new ChatBedrockConverse({
         region,
         credentials,
         model: modelId,
-        temperature: opts.temperature ?? 0.2,
-        maxTokens: opts.maxTokens ?? 4096,
+        ...(adaptive
+          ? { maxTokens: adaptiveMaxTokens(opts.maxTokens) }
+          : { temperature: opts.temperature ?? 0.2, maxTokens: opts.maxTokens ?? 4096 }),
       });
     }
     case 'ollama':
