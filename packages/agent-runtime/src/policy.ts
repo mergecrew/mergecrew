@@ -64,6 +64,12 @@ export interface PolicyDecision {
   reason?: GateReason;
   detail?: string;
   hard?: boolean; // hard means: cannot be approved away.
+  /**
+   * Refuse just this call and tell the agent why; the step keeps going.
+   * Used for the agent's own do-not-touch list: the agent should leave
+   * the path alone, not stall the run on a human gate or fail the step.
+   */
+  refuse?: boolean;
 }
 
 /**
@@ -191,7 +197,7 @@ export class PolicyEngine {
     for (const p of written) {
       for (const pat of this.ctx.agentDoNotTouch) {
         if (minimatch(p, pat, { dot: true })) {
-          return { ok: false, reason: 'sensitive_path', detail: `${p} matches agent do-not-touch ${pat}` };
+          return { ok: false, reason: 'sensitive_path', detail: `${p} matches agent do-not-touch ${pat}`, refuse: true };
         }
       }
     }
