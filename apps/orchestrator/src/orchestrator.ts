@@ -965,12 +965,21 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'completed') {
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
+      // The runner persists structured output for verdict / plan / spec
+      // steps before returning; `outcome.output` is only the loop's raw
+      // text and must not overwrite it, or routing (`output.verdict`) and
+      // the next agent's input (`planMarkdown`, `spec`) are lost.
+      await withTenant(organizationId, async (tx) => {
+        const existing = await tx.agentStep.findUnique({ where: { id: stepId }, select: { output: true } });
+        await tx.agentStep.update({
           where: { id: stepId },
-          data: { status: 'done', finishedAt: new Date(), output: (outcome.output ?? null) as any },
-        }),
-      );
+          data: {
+            status: 'done',
+            finishedAt: new Date(),
+            ...(existing?.output == null ? { output: (outcome.output ?? null) as any } : {}),
+          },
+        });
+      });
       await this.deps.eventlog.emit({
         organizationId,
         projectId,

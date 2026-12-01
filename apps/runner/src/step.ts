@@ -68,6 +68,12 @@ import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mer
 
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
+/**
+ * Status the orchestrator writes on a finished agent step. Prior-step
+ * lookups filter on it (#882: they used `'completed'`, the loop outcome
+ * kind, so the Coder never saw the plan and engineers never saw the spec).
+ */
+const STEP_DONE = 'done';
 import { CompositeCommsProvider, emailConfigFromEnv } from '@mergecrew/adapters-comms';
 import {
   runAgentStep,
@@ -2592,7 +2598,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: PLANNER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2661,7 +2667,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: PLANNER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2679,7 +2685,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: REVIEWER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2816,7 +2822,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: SRE_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2848,7 +2854,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: SRE_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -3061,7 +3067,7 @@ async function loadPmSpecForRun(
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PM_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
         output: { not: undefined },
       },
       orderBy: { finishedAt: 'desc' },
@@ -3176,7 +3182,7 @@ async function emitOutOfScopeIfAny(opts: {
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PLANNER_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
         output: { not: undefined },
       },
       orderBy: { finishedAt: 'desc' },
@@ -3259,7 +3265,7 @@ async function synthesizeStubChangeset(opts: {
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PLANNER_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
       },
       orderBy: { finishedAt: 'desc' },
       select: { output: true },
