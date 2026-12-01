@@ -491,9 +491,11 @@ export async function gitClone(opts: CloneOpts): Promise<void> {
       '--no-recurse-submodules',
       '--single-branch',
       '--no-tags',
+      // Shallow, but not partial: with GIT_NO_LAZY_FETCH set (see gitEnv)
+      // a blob-less clone can't fetch the blobs checkout needs, and the
+      // clone fails with "could not fetch … from promisor remote".
       '--depth',
       String(opts.depth ?? 50),
-      '--filter=blob:none',
       '--branch',
       opts.ref,
       '--',

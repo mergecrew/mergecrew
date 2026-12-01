@@ -284,6 +284,9 @@ describe('clone / push against a smart-HTTP remote (token never persisted)', { t
     tmp = srvRoot;
     const bare = path.join(srvRoot, 'acme', 'web.git');
     fixtureGit(['init', '-q', '--bare', '-b', 'main', bare]);
+    // Serve partial clones like GitHub does, so a blob-less clone would
+    // actually come back without blobs.
+    fixtureGit(['config', 'uploadpack.allowFilter', 'true'], bare);
     const seed = await makeRepo('seed');
     fixtureGit(['push', '-q', bare, 'main:main'], seed);
     tmp = prevTmp;
