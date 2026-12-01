@@ -26,8 +26,8 @@ describe('webSearchBinding', () => {
 
 describe('anthropicWebSearchTool', () => {
   it.each([
-    ['claude-sonnet-5-5', 'web_search_20260209'],
-    ['claude-opus-4-6', 'web_search_20260209'],
+    ['claude-sonnet-5-5', 'web_search_20250305'],
+    ['claude-opus-4-6', 'web_search_20250305'],
     ['claude-haiku-5-5', 'web_search_20250305'],
     ['claude-sonnet-4-5', 'web_search_20250305'],
   ])('%s uses %s', (model, type) => {
@@ -38,7 +38,7 @@ describe('anthropicWebSearchTool', () => {
     const model = buildChatModel({ id: 'a', kind: 'anthropic', apiKey: 'sk-test', models: [] }, 'claude-sonnet-5-5');
     const bound = model.bindTools!([anthropicWebSearchTool('claude-sonnet-5-5', 3)]) as any;
     const params = (model as any).invocationParams(bound.config);
-    expect(params.tools).toContainEqual({ type: 'web_search_20260209', name: 'web_search', max_uses: 3 });
+    expect(params.tools).toContainEqual({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 });
   });
 });
 
