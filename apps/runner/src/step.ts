@@ -66,6 +66,7 @@ import {
 } from '@mergecrew/adapters-deploy';
 import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-tracker';
 
+import { skillOutput } from './skill-output.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -1032,7 +1033,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           runId,
           workflowRunId,
           input: call.input as { message?: string; type?: string; scope?: string } | null,
-          output: call.output as { sha?: string; branch?: string; message?: string } | null,
+          output: skillOutput<{ sha?: string; branch?: string; message?: string }>(call.output),
           eventlog,
           isDryRun: dryRun,
         });
@@ -1045,7 +1046,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           runId,
           workflowRunId,
           skillName: call.skillName,
-          output: call.output as { stdout?: string; stderr?: string; exitCode?: number } | null,
+          output: skillOutput<{ stdout?: string; stderr?: string; exitCode?: number }>(call.output),
           isError: call.isError,
           eventlog,
         });
