@@ -153,6 +153,7 @@ agents:
     skills:
       - repo.read_file
       - repo.write_file
+      - repo.edit_file
       - repo.list_paths
       - repo.search
       - build.run_typecheck
@@ -184,6 +185,7 @@ agents:
     skills:
       - repo.read_file
       - repo.write_file
+      - repo.edit_file
       - repo.list_paths
       - repo.search
       - build.run_typecheck
@@ -353,6 +355,7 @@ agents:
     skills:
       - repo.read_file
       - repo.write_file
+      - repo.edit_file
       - llm.draft_release_notes
       - repo.git.commit
 skills: {}
