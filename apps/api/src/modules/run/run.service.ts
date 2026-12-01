@@ -8,6 +8,8 @@ import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
 
+const RUN_STATUSES = ['pending', 'running', 'paused_rate_limit', 'paused_gate', 'done', 'failed', 'cancelled'] as const;
+
 @Injectable()
 export class RunService {
   constructor(
@@ -18,19 +20,45 @@ export class RunService {
     private telemetry: TelemetryService,
   ) {}
 
-  async list(projectSlug: string, opts: { limit?: number }) {
+  /**
+   * Runs for the project list, with what the runs page shows per row:
+   * spend (sum of the run's agent-step estimates), PRs opened, the
+   * branch, and whether it was started by hand or by the schedule.
+   */
+  async list(projectSlug: string, opts: { limit?: number; status?: string }) {
     const t = this.tenant.require();
     const project = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.project.findFirst({ where: { slug: projectSlug, organizationId: t.organizationId } }),
     );
     if (!project) throw new NotFoundError();
-    return this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.dailyRun.findMany({
-        where: { projectId: project.id },
-        orderBy: { scheduledAt: 'desc' },
-        take: opts.limit ?? 30,
-      }),
+    // Unknown status filters are ignored rather than handed to Prisma.
+    const status = RUN_STATUSES.find((st) => st === opts.status);
+    const where = { projectId: project.id, ...(status ? { status } : {}) };
+    const [rows, total] = await this.prisma.withTenant(t.organizationId, (tx) =>
+      Promise.all([
+        tx.dailyRun.findMany({
+          where,
+          orderBy: { scheduledAt: 'desc' },
+          take: opts.limit ?? 30,
+          include: {
+            workflowRuns: { select: { steps: { select: { totalUsdEstimate: true } } } },
+            changesets: { select: { prUrl: true, branch: true }, orderBy: { createdAt: 'asc' } },
+          },
+        }),
+        tx.dailyRun.count({ where }),
+      ]),
     );
+    const items = rows.map(({ workflowRuns, changesets, ...run }) => ({
+      ...run,
+      totalUsdEstimate: workflowRuns.reduce(
+        (sum, w) => sum + w.steps.reduce((s2, step) => s2 + Number(step.totalUsdEstimate), 0),
+        0,
+      ),
+      prCount: changesets.filter((c) => c.prUrl).length,
+      branch: changesets[0]?.branch ?? null,
+      trigger: (run.metadata as { manual?: boolean } | null)?.manual ? 'manual' : 'scheduled',
+    }));
+    return { items, total };
   }
 
   /**
