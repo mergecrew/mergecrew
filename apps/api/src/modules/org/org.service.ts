@@ -770,31 +770,41 @@ export class OrgService {
     });
 
     const projectPath = data.project ? `/orgs/${orgSlug}/projects/${data.project.slug}` : null;
+    // Every step's destination is a page outside the wizard. Tag each
+    // link with `returnTo` so that page can send the operator back to
+    // the wizard (or at least offer a "Continue setup" button) once the
+    // step is saved, instead of stranding them in settings. The
+    // web side validates the value is a path inside this org before
+    // following it.
+    const returnTo = `returnTo=${encodeURIComponent(`/orgs/${orgSlug}/onboarding`)}`;
+    const projectSettingsUrl = projectPath
+      ? `${projectPath}/settings?${returnTo}`
+      : `/orgs/${orgSlug}/projects/new?${returnTo}`;
     const steps = [
       {
         key: 'llm_provider' as const,
         label: 'Add an LLM provider',
         status: data.llm > 0 ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/settings#llm`,
+        actionUrl: `/orgs/${orgSlug}/settings?${returnTo}#llm`,
       },
       {
         key: 'runner_profile' as const,
         label: 'Configure a runner profile',
         status: data.runnerConfigured ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/settings/runner`,
+        actionUrl: `/orgs/${orgSlug}/settings/runner?${returnTo}`,
       },
       {
         key: 'first_project' as const,
         label: 'Create your first project',
         status: data.project ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/projects/new`,
+        actionUrl: `/orgs/${orgSlug}/projects/new?${returnTo}`,
       },
       {
         key: 'connected_repo' as const,
         label: 'Connect a repo',
         status:
           data.project && data.project.connectedRepo ? ('complete' as const) : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
       {
         key: 'deploy_target' as const,
@@ -803,7 +813,7 @@ export class OrgService {
           data.project && data.project.deployTargets.length > 0
             ? ('complete' as const)
             : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
       {
         key: 'promotion_strategy' as const,
@@ -816,7 +826,7 @@ export class OrgService {
           data.project && data.project.promotionStrategy
             ? ('complete' as const)
             : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
     ];
     return { steps, complete: steps.every((s) => s.status === 'complete') };

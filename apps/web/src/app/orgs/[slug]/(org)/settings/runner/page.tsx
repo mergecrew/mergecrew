@@ -1,10 +1,13 @@
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Button } from '@/components/ui';
 import { publicBaseUrl } from '@/lib/public-url';
+import { safeReturnTo } from '@/lib/return-to';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
 import {
   RunnerKindPicker,
   KIND_LABEL,
@@ -74,6 +77,15 @@ async function updateProfileAction(formData: FormData) {
     session,
   });
   revalidatePath(`/orgs/${slug}/settings/runner`);
+  // Came from the setup wizard: once a substrate is picked the
+  // wizard step is complete, so send the operator straight back to it.
+  // BYO agent still needs an agent enrolled on the Agent tokens page, so
+  // that kind stays here (the "Continue setup" banner remains visible).
+  const returnTo = safeReturnTo(formData.get('returnTo'), slug);
+  if (returnTo && kind !== 'none' && kind !== 'agent') {
+    revalidatePath(`/orgs/${slug}/onboarding`);
+    redirect(returnTo);
+  }
 }
 
 async function updateConcurrencyCapAction(formData: FormData) {
@@ -155,10 +167,14 @@ function StatusBadge({ color, label }: { color: 'green' | 'amber' | 'grey' | 're
 
 export default async function RunnerProfilePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { slug } = await params;
+  const sp = (await searchParams) ?? {};
+  const returnTo = safeReturnTo(sp.returnTo, slug);
   const session = await requireSession();
   const canEdit = await hasRole(slug, session, 'admin');
 
@@ -180,6 +196,16 @@ export default async function RunnerProfilePage({
           to start.
         </p>
       </header>
+
+      {returnTo && (
+        <ContinueSetupBanner href={returnTo}>
+          {profile.kind === 'none'
+            ? 'You came here from the setup wizard. Pick a runner below and save — you\'ll be taken back to the next step.'
+            : profile.kind === 'agent'
+              ? 'Runner profile saved. Enrol an agent from Agent tokens, then continue setup.'
+              : 'Runner profile saved. Continue with the next setup step.'}
+        </ContinueSetupBanner>
+      )}
 
       <Card>
         <div className="flex items-baseline justify-between gap-3">
@@ -230,6 +256,7 @@ export default async function RunnerProfilePage({
         <Card>
           <h2 className="font-medium">Change profile</h2>
           <form action={updateProfileAction} className="mt-3 space-y-3 text-sm">
+            {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
             <RunnerKindPicker
               slug={slug}
               profile={profile}

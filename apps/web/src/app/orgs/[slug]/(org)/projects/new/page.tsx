@@ -3,6 +3,8 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card } from '@/components/ui';
 import { CreateProjectForm } from '@/components/onboarding/create-project-form';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 
 async function createAction(formData: FormData) {
   'use server';
@@ -16,16 +18,36 @@ async function createAction(formData: FormData) {
     body: JSON.stringify({ name, slug: projectSlug }),
     session,
   });
-  redirect(`/orgs/${slug}/projects/${projectSlug}`);
+  // Came from the setup wizard: go back so the next step (connect a
+  // repo) opens inline instead of dropping the operator on the project page.
+  const returnTo = safeReturnTo(formData.get('returnTo'), slug);
+  redirect(returnTo ?? `/orgs/${slug}/projects/${projectSlug}`);
 }
 
-export default async function NewProjectPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function NewProjectPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { slug } = await params;
+  const returnTo = safeReturnTo(((await searchParams) ?? {}).returnTo, slug);
   return (
     <main className="mx-auto max-w-xl p-6 space-y-6">
       <h1 className="text-xl font-semibold">Create a project</h1>
+      {returnTo && (
+        <ContinueSetupBanner href={returnTo}>
+          You came here from the setup wizard. Creating the project takes you back to the next step.
+        </ContinueSetupBanner>
+      )}
       <Card>
-        <CreateProjectForm orgSlug={slug} action={createAction} submitLabel="Create" />
+        <CreateProjectForm
+          orgSlug={slug}
+          action={createAction}
+          submitLabel="Create"
+          returnTo={returnTo}
+        />
       </Card>
       <div className="space-y-2 text-sm text-zinc-500">
         <p>

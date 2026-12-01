@@ -20,10 +20,13 @@ export function CreateProjectForm({
   orgSlug,
   action,
   submitLabel = 'Create project',
+  returnTo,
 }: {
   orgSlug: string;
   action: (formData: FormData) => Promise<void>;
   submitLabel?: string;
+  /** Validated wizard return path; posted so the action can redirect back. */
+  returnTo?: string | null;
 }) {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -38,6 +41,7 @@ export function CreateProjectForm({
       className="space-y-3 rounded-md border border-zinc-200 bg-white/60 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/40"
     >
       <input type="hidden" name="orgSlug" value={orgSlug} />
+      {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
       <label className="block">
         <span className="text-zinc-600 dark:text-zinc-300">Project name</span>
         <input

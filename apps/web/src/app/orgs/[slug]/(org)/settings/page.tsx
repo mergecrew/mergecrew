@@ -17,6 +17,8 @@ import { SettingsLayout, Section } from '@/components/shell/settings-layout';
 import { LlmProvidersCard } from '@/components/llm-providers-card';
 import { LlmProfilesCard } from '@/components/llm-profiles-card';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 import { OrgGeneralForm } from './org-general-form';
 import { MembersSection } from './members-section';
 import { SlackWebhookForm } from './slack-webhook-form';
@@ -97,8 +99,15 @@ async function setEvalsAction(formData: FormData) {
   revalidatePath(`/orgs/${slug}/settings`);
 }
 
-export default async function OrgSettingsPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function OrgSettingsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { slug } = await params;
+  const returnTo = safeReturnTo(((await searchParams) ?? {}).returnTo, slug);
   const session = await requireSession();
   const [
     org,
@@ -238,6 +247,8 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
           </span>
         }
       />
+
+      {returnTo && <ContinueSetupBanner href={returnTo} />}
 
       {showMfaNudge && (
         <div className="mb-6">

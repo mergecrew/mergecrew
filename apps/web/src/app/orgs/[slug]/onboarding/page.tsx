@@ -302,6 +302,9 @@ export default async function OnboardingPage({
                   // No inline form — the runner profile picker has its
                   // own dedicated page with reactive panels (#846). Just
                   // surface a Continue link so the wizard hands off cleanly.
+                  // `actionUrl` carries `returnTo` back to this wizard, so
+                  // saving on the runner page lands the operator on the
+                  // next step.
                   body = (
                     <div className="space-y-2 text-sm">
                       <p className="m-0 text-zinc-600 dark:text-zinc-300">
@@ -309,7 +312,7 @@ export default async function OnboardingPage({
                         guidance (BYO agent, AWS Fargate-BYO, GitHub Actions, instance-builtin).
                       </p>
                       <Link
-                        href={`/orgs/${slug}/settings/runner`}
+                        href={step.actionUrl}
                         className="inline-flex items-center justify-center rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-sky-700"
                       >
                         Open Runner profile →
