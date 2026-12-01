@@ -4,6 +4,8 @@ import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, LinkButton, PageHead } from '@/components/ui';
 import { SettingsLayout, Section } from '@/components/shell/settings-layout';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 import { GeneralForm } from './general-form';
 import { RepoForm } from './repo-form';
 import { TrackerForm } from './tracker-form';
@@ -81,10 +83,11 @@ export default async function ProjectSettings({
   searchParams,
 }: {
   params: Promise<{ slug: string; projectSlug: string }>;
-  searchParams: Promise<{ installation_id?: string; from?: string; tab?: string }>;
+  searchParams: Promise<{ installation_id?: string; from?: string; tab?: string; returnTo?: string }>;
 }) {
   const { slug, projectSlug } = await params;
   const sp = await searchParams;
+  const returnTo = safeReturnTo(sp.returnTo, slug);
   const installedInstallationId =
     sp.from === 'github_install' && sp.installation_id ? sp.installation_id : null;
   const session = await requireSession();
@@ -253,6 +256,8 @@ export default async function ProjectSettings({
           </span>
         }
       />
+
+      {returnTo && <ContinueSetupBanner href={returnTo} />}
 
       <SettingsLayout nav={NAV}>
         <Section
