@@ -8,8 +8,12 @@ export class RunController {
   constructor(private runs: RunService) {}
 
   @Get()
-  async list(@Param('projectSlug') projectSlug: string, @Query('limit') limit?: string) {
-    return { items: await this.runs.list(projectSlug, { limit: limit ? Number(limit) : undefined }) };
+  async list(
+    @Param('projectSlug') projectSlug: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.runs.list(projectSlug, { limit: limit ? Number(limit) : undefined, status });
   }
 
   @Post()
