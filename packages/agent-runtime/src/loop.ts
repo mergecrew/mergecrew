@@ -277,6 +277,17 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       // Async: for commits this evaluates the actually-staged diff, not
       // the paths the agent claims to be committing.
       const decision = await ctx.policy.checkCall(skillName, input);
+      if (!decision.ok && decision.refuse) {
+        newMessages.push(
+          new ToolMessage({
+            tool_call_id: callId,
+            content: stringifyResult({
+              error: `refused: ${decision.detail ?? 'path is off-limits'}. This path is off-limits for you; leave it unchanged and carry on.`,
+            }),
+          }),
+        );
+        continue;
+      }
       if (!decision.ok) {
         if (decision.hard) {
           return { outcome: { kind: 'gated_reject', reason: decision.detail ?? 'hard-blocked' } };
