@@ -18,6 +18,13 @@ import {
 import { StateGraph, Annotation, END, START } from '@langchain/langgraph';
 import { PolicyEngine, type PolicyDecision } from './policy.js';
 import { BudgetTracker } from './budget.js';
+import {
+  WEB_SEARCH_USD_PER_REQUEST,
+  anthropicWebSearchTool,
+  isPauseTurn,
+  webSearchBinding,
+  webSearchRequests,
+} from './web-search.js';
 
 export interface RunCtx {
   organizationId: string;
@@ -161,6 +168,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     },
   }));
 
+  const webSearch = webSearchBinding(agent.skills);
+
   const systemText = agent.systemPrompt ?? defaultSystemPrompt(agent.kind);
   const userText =
     typeof ctx.initialInput === 'string'
@@ -200,7 +209,10 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       maxTokens: 4096,
       temperature: 0.2,
     });
-    const bound = boundTools.length ? model.bindTools!(boundTools) : model;
+    const serverTools =
+      webSearch && cfg.kind === 'anthropic' ? [anthropicWebSearchTool(resolved.modelId, webSearch.maxUses)] : [];
+    const allTools = [...boundTools, ...serverTools];
+    const bound = allTools.length ? model.bindTools!(allTools) : model;
 
     const startedAt = Date.now();
     let aiMessage: AIMessage;
@@ -222,7 +234,9 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const price = await import('@mergecrew/llm').then((m) =>
       m.priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date()),
     );
-    const usd = price ? (await import('@mergecrew/llm')).estimateUsd(price, usage) : 0;
+    const usd =
+      (price ? (await import('@mergecrew/llm')).estimateUsd(price, usage) : 0) +
+      webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
     ctx.budget.add(usage, usd);
     await ctx.recordModelTurn({
       providerId: resolved.providerId,
@@ -332,11 +346,14 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     return { messages: newMessages, toolCallsMade };
   };
 
-  const routeAgent = (state: State): 'tools' | typeof END => {
+  const routeAgent = (state: State): 'tools' | 'agent' | typeof END => {
     if (state.outcome) return END;
     const last = state.messages[state.messages.length - 1] as AIMessage | undefined;
     const toolCalls = last?.tool_calls ?? [];
-    return toolCalls.length > 0 ? 'tools' : END;
+    if (toolCalls.length > 0) return 'tools';
+    // A paused server-tool turn (web search) resumes by calling again;
+    // the iteration budget still bounds it.
+    return isPauseTurn(last) ? 'agent' : END;
   };
 
   const routeTools = (state: State): 'agent' | typeof END => {
@@ -347,7 +364,7 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     .addNode('agent', agentNode)
     .addNode('tools', toolsNode)
     .addEdge(START, 'agent')
-    .addConditionalEdges('agent', routeAgent, { tools: 'tools', [END]: END })
+    .addConditionalEdges('agent', routeAgent, { tools: 'tools', agent: 'agent', [END]: END })
     .addConditionalEdges('tools', routeTools, { agent: 'agent', [END]: END })
     .compile();
 
