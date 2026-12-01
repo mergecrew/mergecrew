@@ -58,6 +58,7 @@ export function webSearchRequests(msg: AIMessage): number {
  * the same conversation (its partial reply included) to be sent again.
  */
 export function isPauseTurn(msg: AIMessage | undefined): boolean {
-  const meta = msg?.response_metadata as { stop_reason?: string } | undefined;
-  return meta?.stop_reason === 'pause_turn';
+  const meta = msg?.response_metadata as { stop_reason?: string; finish_state?: string } | undefined;
+  // @langchain/anthropic 1.6+ also reports it as finish_state 'suspended'.
+  return meta?.stop_reason === 'pause_turn' || meta?.finish_state === 'suspended';
 }

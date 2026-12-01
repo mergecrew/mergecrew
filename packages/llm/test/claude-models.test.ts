@@ -36,10 +36,11 @@ describe('buildChatModel request shape for Claude', () => {
     expect(p.max_tokens).toBe(16_000);
   });
 
-  it('keeps temperature and disabled thinking for older Claude models', () => {
+  it('keeps temperature and no thinking for older Claude models', () => {
     const m = buildChatModel(anthropic, 'claude-sonnet-4-6', { temperature: 0 }) as any;
     const p = m.invocationParams({});
-    expect(p.thinking).toEqual({ type: 'disabled' });
+    // LangChain sends `{ type: 'disabled' }` or (1.6+) leaves thinking out.
+    expect(p.thinking?.type ?? 'disabled').toBe('disabled');
     expect(p.temperature).toBe(0);
     expect(p.max_tokens).toBe(4096);
   });
