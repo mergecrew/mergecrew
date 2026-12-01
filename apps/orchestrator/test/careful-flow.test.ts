@@ -125,14 +125,15 @@ async function findLatestStep(workflowRunId: string) {
 }
 
 /**
- * Drive a step from pending → done with the given output and trigger
- * onStepReply so the orchestrator's chain dispatch picks up the next
- * graph node. Mirrors what the runner does in production.
+ * Drive a step to done and trigger onStepReply so the orchestrator's
+ * chain dispatch picks up the next graph node. Mirrors the runner: it
+ * persists the structured output itself, then replies with the loop's
+ * raw final text, which must not overwrite that output (#882).
  */
 async function completeStep(seed: Seed, stepId: string, output: unknown) {
   await prisma.agentStep.update({
     where: { id: stepId },
-    data: { status: 'done', finishedAt: new Date(), output: output as any },
+    data: { output: output as any },
   });
   await orchestrator.onStepReply({
     organizationId: seed.organizationId,
@@ -140,7 +141,7 @@ async function completeStep(seed: Seed, stepId: string, output: unknown) {
     runId: seed.runId,
     workflowRunId: seed.workflowRunId,
     stepId,
-    outcome: { kind: 'completed', output },
+    outcome: { kind: 'completed', output: 'raw final message from the agent loop' },
   });
 }
 
@@ -215,6 +216,11 @@ describe('careful flow: planner → coder → reviewer → __end__ (happy path)'
     // No re-dispatch beyond the three canonical steps.
     const allSteps = await prisma.agentStep.findMany({ where: { workflowRunId: wfrId } });
     expect(allSteps).toHaveLength(3);
+
+    // The structured outputs the next agents read survive completion.
+    const plannerAfter = await prisma.agentStep.findUnique({ where: { id: planner!.id } });
+    expect(plannerAfter?.status).toBe('done');
+    expect(plannerAfter?.output).toEqual({ planMarkdown: '## Plan\n- Files to touch: x.ts' });
   });
 });
 

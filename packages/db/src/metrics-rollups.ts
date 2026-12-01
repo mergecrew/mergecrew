@@ -86,7 +86,7 @@ export async function computeMetricsRollups(
         dr.project_id,
         count(*) filter (where dr.started_at >= ${start} and dr.started_at < ${end})       as runs_started,
         count(*) filter (where dr.finished_at >= ${start} and dr.finished_at < ${end}
-                              and dr.status = 'completed')                                  as runs_completed,
+                              and dr.status = 'done')                                  as runs_completed,
         count(*) filter (where dr.finished_at >= ${start} and dr.finished_at < ${end}
                               and dr.status = 'failed')                                     as runs_failed
       from daily_runs dr
@@ -99,7 +99,7 @@ export async function computeMetricsRollups(
         s.organization_id,
         dr.project_id,
         count(*)                                                                            as steps_run,
-        count(*) filter (where s.status = 'completed')                                      as steps_passed,
+        count(*) filter (where s.status = 'done')                                      as steps_passed,
         coalesce(percentile_cont(0.5) within group (
           order by extract(epoch from (s.finished_at - s.started_at)) * 1000.0
         ), 0)                                                                               as p50_ms,
@@ -189,7 +189,7 @@ export async function computeMetricsRollups(
         dr.organization_id,
         count(*) filter (where dr.started_at >= ${start} and dr.started_at < ${end})       as runs_started,
         count(*) filter (where dr.finished_at >= ${start} and dr.finished_at < ${end}
-                              and dr.status = 'completed')                                  as runs_completed,
+                              and dr.status = 'done')                                  as runs_completed,
         count(*) filter (where dr.finished_at >= ${start} and dr.finished_at < ${end}
                               and dr.status = 'failed')                                     as runs_failed
       from daily_runs dr
@@ -201,7 +201,7 @@ export async function computeMetricsRollups(
       select
         s.organization_id,
         count(*)                                                                            as steps_run,
-        count(*) filter (where s.status = 'completed')                                      as steps_passed,
+        count(*) filter (where s.status = 'done')                                      as steps_passed,
         coalesce(percentile_cont(0.5) within group (
           order by extract(epoch from (s.finished_at - s.started_at)) * 1000.0
         ), 0)                                                                               as p50_ms,
