@@ -237,7 +237,10 @@ export class GitHubProvider implements VcsProvider {
   }
 
   async markReadyForReview(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
-    const kit = await this.kit(repo, PERMS.prWrite);
+    // GitHub's markPullRequestReadyForReview mutation is FORBIDDEN for an
+    // installation token without contents:write, even with
+    // pull_requests:write.
+    const kit = await this.kit(repo, PERMS.markReady);
     const { owner, name } = parseRepo(repo.repoFullName);
     // Need the PR's node_id for the GraphQL mutation. REST PR object
     // exposes it on `data.node_id`.
@@ -548,6 +551,7 @@ const PERMS = {
   read: { contents: 'read', pull_requests: 'read', metadata: 'read' },
   push: { contents: 'write', metadata: 'read' },
   prWrite: { pull_requests: 'write', contents: 'read', metadata: 'read' },
+  markReady: { pull_requests: 'write', contents: 'write', metadata: 'read' },
   merge: { contents: 'write', pull_requests: 'write', metadata: 'read' },
   revert: { pull_requests: 'write', contents: 'read', metadata: 'read' },
   dispatch: { actions: 'write', contents: 'read', metadata: 'read' },
