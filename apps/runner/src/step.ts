@@ -1169,9 +1169,22 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           // Reviewer text is LLM output over tenant content: refuse to
           // publish it if it carries secret material.
           assertNoSecrets(reviewBody, 'PR review');
-          await vcs.postReview(repoRef, cs.prNumber, {
-            event: verdict === 'approve' ? 'approve' : 'request_changes',
-            body: reviewBody,
+          const prNumber = cs.prNumber;
+          const event = verdict === 'approve' ? 'approve' : 'request_changes';
+          await vcs.postReview(repoRef, prNumber, { event, body: reviewBody }).catch(async (err: unknown) => {
+            // GitHub refuses APPROVE / REQUEST_CHANGES from the account that
+            // opened the PR, which is always our App. Keep the verdict on the
+            // PR as a comment review, and still mark an approved PR ready
+            // below: the verdict is ours, not GitHub's.
+            logger.info(
+              { err: (err as Error)?.message ?? err, prNumber },
+              'review: verdict review refused, posting it as a comment',
+            );
+            const label = verdict === 'approve' ? 'Approved' : 'Changes requested';
+            await vcs.postReview(repoRef, prNumber, {
+              event: 'comment',
+              body: `**Mergecrew reviewer: ${label}**\n\n${reviewBody}`,
+            });
           });
           if (verdict === 'approve') {
             await vcs.markReadyForReview(repoRef, cs.prNumber).catch((err: unknown) => {
