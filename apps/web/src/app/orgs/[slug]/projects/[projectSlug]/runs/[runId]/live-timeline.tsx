@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { runbookLinkFor } from '@/lib/runbook-links';
+import { timelinePrLinkFor } from '@/lib/pr-links';
 
 export interface Ev {
   id: string;
@@ -51,7 +52,7 @@ function TimelineRows({ events }: { events: Ev[] }) {
   return (
     <ol className="space-y-1">
       {events.map((e) => {
-        const link = runbookLinkFor(e);
+        const link = runbookLinkFor(e) ?? timelinePrLinkFor(e);
         return (
           <li key={e.id} className="flex gap-3 text-sm">
             <span className="text-muted-2 w-20 shrink-0 font-mono">
@@ -96,6 +97,8 @@ function briefFor(e: Ev): string {
       return `paused (rate-limit)`;
     case 'CHANGESET_PROMOTED':
       return `promoted ${p.changesetId}`;
+    case 'CHANGESET_OPENED':
+      return `opened PR${p.prNumber ? ` #${p.prNumber}` : ''}${p.branch ? ` from ${p.branch}` : ''}`;
     case 'CHANGESET_AUTO_PROMOTED':
       return `auto-promoted via rule "${p.ruleName}" (PR #${p.prNumber})`;
     default:

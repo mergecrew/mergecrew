@@ -475,7 +475,7 @@ export default async function ProjectOverview({
                       className={i < changesets.length - 1 ? 'border-b border-hair-2' : ''}
                     >
                       <Link
-                        href={`/orgs/${slug}/projects/${projectSlug}/changesets`}
+                        href={`/orgs/${slug}/projects/${projectSlug}/changesets/${c.id}`}
                         className="flex items-center justify-between gap-3 px-4 py-3 text-[13px] text-ink no-underline hover:bg-paper-2"
                       >
                         <div className="min-w-0 flex-1">

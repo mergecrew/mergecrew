@@ -3,6 +3,7 @@ import { apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, PageHead, Tile } from '@/components/ui';
 import { relativeTime } from '@/lib/format';
+import { prLinkFor } from '@/lib/pr-links';
 
 type ChangesetRow = {
   id: string;
@@ -11,6 +12,7 @@ type ChangesetRow = {
   updatedAt: string;
   prUrl?: string | null;
   prNumber?: number | null;
+  branch?: string | null;
   additions?: number | null;
   deletions?: number | null;
   filesChanged?: number | null;
@@ -91,40 +93,62 @@ export default async function ChangesetsPage({
           <div className="p-5 text-[13px] text-muted">No changesets yet.</div>
         ) : (
           <ul className="m-0 list-none p-0">
-            {items.map((cs, i) => (
-              <li
-                key={cs.id}
-                className={i < items.length - 1 ? 'border-b border-hair-2' : ''}
-              >
-                <Link
-                  href={`/orgs/${slug}/projects/${projectSlug}/changesets/${cs.id}`}
-                  className="grid grid-cols-[80px_1fr_auto_auto] items-center gap-4 px-5 py-4 text-ink no-underline hover:bg-paper-2"
+            {items.map((cs, i) => {
+              const pr = prLinkFor(cs.prUrl, cs.prNumber);
+              return (
+                <li
+                  key={cs.id}
+                  className={`grid grid-cols-[1fr_auto] items-center hover:bg-paper-2 ${
+                    i < items.length - 1 ? 'border-b border-hair-2' : ''
+                  }`}
                 >
-                  <div className="font-mono text-[12.5px] text-ink-2">
-                    {cs.prNumber ? `#${cs.prNumber}` : cs.id.slice(0, 8)}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-[14px] font-medium tracking-[-0.005em]">
-                      {cs.title ?? cs.id.slice(0, 8)}
+                  <Link
+                    href={`/orgs/${slug}/projects/${projectSlug}/changesets/${cs.id}`}
+                    className="grid min-w-0 grid-cols-[80px_1fr_auto_auto] items-center gap-4 py-4 pl-5 pr-4 text-ink no-underline"
+                  >
+                    <div className="font-mono text-[12.5px] text-ink-2">
+                      {cs.prNumber ? `#${cs.prNumber}` : cs.id.slice(0, 8)}
                     </div>
-                    <div className="mt-[2px] font-mono text-[11.5px] text-muted">
-                      updated {relativeTime(cs.updatedAt)}
+                    <div className="min-w-0">
+                      <div className="truncate text-[14px] font-medium tracking-[-0.005em]">
+                        {cs.title ?? cs.id.slice(0, 8)}
+                      </div>
+                      <div className="mt-[2px] truncate font-mono text-[11.5px] text-muted">
+                        updated {relativeTime(cs.updatedAt)}
+                        {cs.branch ? ` · ${cs.branch}` : ''}
+                      </div>
                     </div>
-                  </div>
-                  <div className="font-mono text-[12px] text-ink-2 whitespace-nowrap">
-                    {cs.additions != null && cs.deletions != null ? (
-                      <>
-                        <span className="text-positive-deep">+{cs.additions}</span>{' '}
-                        <span className="text-energy-deep">-{cs.deletions}</span>
-                      </>
+                    <div className="font-mono text-[12px] text-ink-2 whitespace-nowrap">
+                      {cs.additions != null && cs.deletions != null ? (
+                        <>
+                          <span className="text-positive-deep">+{cs.additions}</span>{' '}
+                          <span className="text-energy-deep">-{cs.deletions}</span>
+                        </>
+                      ) : (
+                        <span className="text-muted-2">—</span>
+                      )}
+                    </div>
+                    <StatusPill status={cs.status} />
+                  </Link>
+                  {/* Sibling of the row link (anchors can't nest) so the PR opens on GitHub. */}
+                  <div className="w-[110px] pr-5 text-right font-mono text-[12px] whitespace-nowrap">
+                    {pr ? (
+                      <a
+                        href={pr.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Open ${pr.label} on GitHub`}
+                        className="text-accent underline decoration-dotted hover:text-accent-deep"
+                      >
+                        {pr.label} ↗
+                      </a>
                     ) : (
                       <span className="text-muted-2">—</span>
                     )}
                   </div>
-                  <StatusPill status={cs.status} />
-                </Link>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Card>

@@ -2,7 +2,8 @@ import Link from 'next/link';
 import { apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
-import { Card, Chip, PageHead, LinkButton, Label } from '@/components/ui';
+import { Card, Chip, PageHead, LinkButton, ExternalLinkButton, Label } from '@/components/ui';
+import { prLinkFor } from '@/lib/pr-links';
 import { RollbackButton } from './rollback-button';
 
 interface BlastRadiusReason {
@@ -69,6 +70,10 @@ export default async function ChangesetDetail({
   );
   const isAdmin = await hasRole(slug, session, 'admin');
   const canRollback = isAdmin && cs.status === 'promoted' && cs.prNumber && !cs.revertPrNumber;
+  // Only https links on the VCS host are rendered (never a raw stored string).
+  const pr = prLinkFor(cs.prUrl, cs.prNumber);
+  const revertPr = prLinkFor(cs.revertPrUrl, cs.revertPrNumber);
+  const dropRevertPr = prLinkFor(cs.dropRevertPrUrl);
 
   return (
     <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-9 sm:py-7">
@@ -88,10 +93,40 @@ export default async function ChangesetDetail({
             <span>{cs.id}</span>
             <Chip>{cs.status}</Chip>
             {cs.isDryRun && <Chip kind="medium">DRY RUN</Chip>}
+            {pr && (
+              <a
+                href={pr.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent underline decoration-dotted hover:text-accent-deep"
+              >
+                {pr.label} ↗
+              </a>
+            )}
+            {cs.branch && (
+              <span className="break-all">
+                branch <code className="text-ink">{cs.branch}</code>
+              </span>
+            )}
+            {revertPr && (
+              <a
+                href={revertPr.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent underline decoration-dotted hover:text-accent-deep"
+              >
+                revert {revertPr.label} ↗
+              </a>
+            )}
           </div>
         }
         actions={
           <>
+            {pr && (
+              <ExternalLinkButton href={pr.href} variant="accent" size="sm">
+                Open {pr.label} ↗
+              </ExternalLinkButton>
+            )}
             {canRollback && <RollbackButton slug={slug} projectSlug={projectSlug} csId={csId} />}
             {cs.prNumber && (
               <LinkButton
@@ -107,16 +142,30 @@ export default async function ChangesetDetail({
       />
 
       <div className="space-y-4">
-        {cs.revertPrNumber && cs.revertPrUrl && (
+        {revertPr && (
           <div className="border border-ink bg-ink p-3 text-[13.5px] text-paper">
             <strong>Rolled back via revert PR.</strong>{' '}
             <a
-              href={cs.revertPrUrl}
+              href={revertPr.href}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="underline decoration-dotted hover:text-accent-soft"
             >
-              #{cs.revertPrNumber} →
+              {revertPr.number != null ? `#${revertPr.number}` : 'Open'} →
+            </a>
+          </div>
+        )}
+        {dropRevertPr && (
+          <div className="border border-hair-strong bg-paper-2 p-3 text-[13.5px] text-ink">
+            <strong>Dropped from promotion.</strong> Merge the revert PR to remove it from the base
+            branch:{' '}
+            <a
+              href={dropRevertPr.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-accent underline decoration-dotted hover:text-accent-deep"
+            >
+              {dropRevertPr.label} ↗
             </a>
           </div>
         )}
@@ -149,9 +198,14 @@ export default async function ChangesetDetail({
             </div>
             <div>
               <Label className="block mb-1">PR</Label>
-              {cs.prUrl ? (
-                <a className="text-accent" href={cs.prUrl}>
-                  #{cs.prNumber}
+              {pr ? (
+                <a
+                  className="text-accent underline decoration-dotted hover:text-accent-deep"
+                  href={pr.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {pr.label} ↗
                 </a>
               ) : (
                 <span className="text-muted">—</span>
