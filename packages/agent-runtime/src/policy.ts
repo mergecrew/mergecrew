@@ -227,7 +227,7 @@ export class PolicyEngine {
 function pathsFromInput(skillName: string, input: unknown): string[] {
   if (!input || typeof input !== 'object') return [];
   const i = input as any;
-  if (skillName === 'repo.write_file') {
+  if (skillName === 'repo.write_file' || skillName === 'repo.edit_file') {
     return typeof i.path === 'string' ? [normalizeRel(i.path)] : [];
   }
   if (skillName === 'repo.read_file' || skillName === 'repo.list_paths' || skillName === 'repo.search') {

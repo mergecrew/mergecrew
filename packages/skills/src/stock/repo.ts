@@ -51,12 +51,20 @@ async function currentBranch(ctx: SkillExecutionContext): Promise<string | null>
   return gitCurrentBranch(ctx.workspacePath).catch(() => null);
 }
 
+/** Lines `repo.read_file` returns when the caller gives no `limit`. */
+const READ_DEFAULT_LINES = 800;
+
 const repoReadFile: AnySkill = {
   name: 'repo.read_file',
-  description: 'Read a file from the repository working tree.',
+  description:
+    'Read a file from the repository working tree. Large files come back in pages: pass `offset` (1-based first line) and `limit` (line count) to read the rest; the result says which lines it holds and how many the file has.',
   inputSchema: {
     type: 'object',
-    properties: { path: { type: 'string' } },
+    properties: {
+      path: { type: 'string' },
+      offset: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 4000 },
+    },
     required: ['path'],
     additionalProperties: false,
   },
@@ -66,8 +74,64 @@ const repoReadFile: AnySkill = {
     if (!ctx.workspacePath) throw new ValidationError('repo.read_file: workspacePath required');
     // Symlink-safe: realpath-confined, O_NOFOLLOW, git metadata denied.
     const buf = await readWorkspaceFile(ctx.workspacePath, input.path);
-    const content = buf.toString('utf8');
-    return { output: { content }, brief: `read ${input.path} (${buf.length} bytes)` };
+    const lines = buf.toString('utf8').split('\n');
+    const start = Math.max(1, Number(input.offset ?? 1));
+    const count = Math.max(1, Math.min(Number(input.limit ?? READ_DEFAULT_LINES), 4000));
+    const end = Math.min(lines.length, start + count - 1);
+    const content = lines.slice(start - 1, end).join('\n');
+    const more = end < lines.length ? `; ${lines.length - end} more lines, read on with offset ${end + 1}` : '';
+    return {
+      output: { content, startLine: start, endLine: end, totalLines: lines.length },
+      brief: `read ${input.path} lines ${start}-${end} of ${lines.length}${more}`,
+    };
+  },
+};
+
+/**
+ * Exact find-and-replace inside one file, so an agent can change a few
+ * lines of a large file without rewriting (and possibly corrupting) the
+ * rest. `old_string` must match exactly once unless `replace_all` is set.
+ */
+const repoEditFile: AnySkill = {
+  name: 'repo.edit_file',
+  description:
+    'Edit a file by replacing an exact string. `old_string` must appear exactly once in the file (include enough surrounding lines to make it unique) unless `replace_all` is true. Prefer this over repo.write_file for changes to existing files.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      old_string: { type: 'string', minLength: 1 },
+      new_string: { type: 'string' },
+      replace_all: { type: 'boolean' },
+    },
+    required: ['path', 'old_string', 'new_string'],
+    additionalProperties: false,
+  },
+  sideEffectClass: 'write_workspace',
+  capabilities: ['fs.write'],
+  async execute(input: any, ctx) {
+    if (!ctx.workspacePath) throw new ValidationError('repo.edit_file: workspacePath required');
+    const { path, old_string: oldStr, new_string: newStr } = input;
+    if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
+      throw new ValidationError('repo.edit_file: old_string must be non-empty and new_string a string');
+    }
+    if (oldStr === newStr) throw new ValidationError('repo.edit_file: old_string and new_string are identical');
+    const before = (await readWorkspaceFile(ctx.workspacePath, path)).toString('utf8');
+    const count = before.split(oldStr).length - 1;
+    if (count === 0) {
+      throw new ValidationError(`repo.edit_file: old_string not found in ${path}; read the file again and copy the text exactly`);
+    }
+    if (count > 1 && !input.replace_all) {
+      throw new ValidationError(
+        `repo.edit_file: old_string appears ${count} times in ${path}; add surrounding lines to make it unique or set replace_all`,
+      );
+    }
+    const after = input.replace_all ? before.split(oldStr).join(newStr) : before.replace(oldStr, () => newStr);
+    await writeWorkspaceFile(ctx.workspacePath, path, after);
+    return {
+      output: { path, replacements: input.replace_all ? count : 1 },
+      brief: `edited ${path} (${input.replace_all ? count : 1} replacement${count > 1 && input.replace_all ? 's' : ''})`,
+    };
   },
 };
 
@@ -341,6 +405,7 @@ const repoRevertPr: AnySkill = {
 export const repoSkills: AnySkill[] = [
   repoReadFile,
   repoWriteFile,
+  repoEditFile,
   repoListPaths,
   repoSearch,
   repoCommit,

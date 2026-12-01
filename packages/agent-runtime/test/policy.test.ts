@@ -117,3 +117,11 @@ describe("agent do-not-touch refuses the call instead of gating the run", () => 
     expect(await policy.checkCall('repo.write_file', { path: 'src/a.ts', content: 'x' })).toEqual({ ok: true });
   });
 });
+
+describe('repo.edit_file goes through the same path policy as repo.write_file', () => {
+  it('is refused on a do-not-touch path and hard-blocked on .env', async () => {
+    const policy = new PolicyEngine({ ...base, agentDoNotTouch: ['docs/BACKLOG.md'] });
+    expect(await policy.checkCall('repo.edit_file', { path: 'docs/BACKLOG.md', old_string: 'a', new_string: 'b' })).toMatchObject({ ok: false, refuse: true });
+    expect(await policy.checkCall('repo.edit_file', { path: '.env', old_string: 'a', new_string: 'b' })).toMatchObject({ ok: false, hard: true });
+  });
+});
