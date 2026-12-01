@@ -142,6 +142,36 @@ export function LinkButton({
   );
 }
 
+/**
+ * Button-styled link to an off-site URL (a GitHub PR, …). Opens in a new
+ * tab without handing the opener to the target. Callers are responsible
+ * for passing an already-validated href (see `lib/pr-links.ts`).
+ */
+export function ExternalLinkButton({
+  variant = 'ghost',
+  size = 'sm',
+  href,
+  children,
+  className,
+}: {
+  variant?: BtnVariant;
+  size?: BtnSize;
+  href: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={clsx(BTN_BASE, btnSize(size), btnVariant(variant), className)}
+    >
+      {children}
+    </a>
+  );
+}
+
 export function Arrow() {
   return (
     <span
