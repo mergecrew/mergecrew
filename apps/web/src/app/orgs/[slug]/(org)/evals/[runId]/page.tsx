@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Chip } from '@/components/ui';
+import { LocalTime } from '@/components/local-time';
 
 interface EvalRun {
   id: string;
@@ -59,7 +60,7 @@ export default async function EvalDetailPage({
         <div>
           <h1 className="text-xl font-semibold font-mono">{run.id.slice(0, 8)}</h1>
           <p className="text-sm text-zinc-500">
-            {new Date(run.startedAt).toLocaleString()} · source: {run.source}
+            <LocalTime value={run.startedAt} format="datetime" /> · source: {run.source}
           </p>
         </div>
         <Chip

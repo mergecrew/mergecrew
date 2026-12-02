@@ -24,6 +24,7 @@ import { RunnerSummary } from './runner-summary';
 import { EgressAllowlistForm } from './egress-allowlist-form';
 import { SlosForm } from './slos-form';
 import type { SloListResponse } from './slos-actions';
+import { LocalTime } from '@/components/local-time';
 
 const NAV = [
   {
@@ -571,9 +572,8 @@ export default async function ProjectSettings({
                       <div className="grid grid-cols-1 items-baseline gap-2 px-5 py-3 text-[13px] md:grid-cols-[170px_220px_1fr] md:gap-4">
                         <span
                           className="font-mono text-[11.5px] text-muted"
-                          title={new Date(e.occurredAt).toLocaleString()}
                         >
-                          {new Date(e.occurredAt).toLocaleString()}
+                          <LocalTime value={e.occurredAt} format="datetime" />
                         </span>
                         <span className="bg-accent-tint px-[8px] py-[2px] font-mono text-[10.5px] uppercase tracking-[0.06em] text-accent-deep">
                           {e.action}

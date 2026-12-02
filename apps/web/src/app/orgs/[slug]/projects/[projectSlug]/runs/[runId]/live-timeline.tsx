@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { runbookLinkFor } from '@/lib/runbook-links';
 import { timelinePrLinkFor } from '@/lib/pr-links';
+import { LocalTime } from '@/components/local-time';
 
 export interface Ev {
   id: string;
@@ -55,8 +56,8 @@ function TimelineRows({ events }: { events: Ev[] }) {
         const link = runbookLinkFor(e) ?? timelinePrLinkFor(e);
         return (
           <li key={e.id} className="flex gap-3 text-sm">
-            <span className="text-muted-2 w-20 shrink-0 font-mono">
-              {new Date(e.occurredAt).toLocaleTimeString()}
+            <span className="text-muted-2 w-36 shrink-0 whitespace-nowrap font-mono">
+              <LocalTime value={e.occurredAt} />
             </span>
             <span className="font-mono text-xs text-muted w-44 shrink-0">{e.type}</span>
             <span className="text-ink">
