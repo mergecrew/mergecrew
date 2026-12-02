@@ -29,6 +29,7 @@ import type {
   PullRequest,
   PullRequestFile,
   PullRequestOpts,
+  PullRequestState,
   VcsEvent,
   VcsProvider,
 } from './types.js';
@@ -413,6 +414,41 @@ export class GitHubProvider implements VcsProvider {
     }));
   }
 
+  async getPullRequestStates(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>> {
+    const out = new Map<number, PullRequestState>();
+    const wanted = new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0));
+    if (wanted.size === 0) return out;
+    const oldest = Math.min(...wanted);
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    // Newest first; PR numbers grow with creation time, so once a page
+    // ends at or below the oldest number we want, nothing further can match.
+    for (let page = 1; page <= GET_PR_STATES_MAX_PAGES; page++) {
+      const r = await kit.pulls.list({
+        owner,
+        repo: name,
+        state: 'all',
+        sort: 'created',
+        direction: 'desc',
+        per_page: 100,
+        page,
+      });
+      for (const p of r.data) {
+        if (!wanted.has(p.number)) continue;
+        out.set(
+          p.number,
+          p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
+        );
+      }
+      const last = r.data[r.data.length - 1];
+      if (r.data.length < 100 || out.size === wanted.size || (last && last.number <= oldest)) break;
+    }
+    return out;
+  }
+
   async getDefaultBranch(repo: ConnectedRepoRef): Promise<string> {
     const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
@@ -639,6 +675,9 @@ function scopeFor(
 ): InstallationTokenScope {
   return { repoId: repo.repoId, repoFullName: repo.repoFullName, permissions };
 }
+
+/** Page cap for getPullRequestStates: 3 x 100 newest PRs. */
+const GET_PR_STATES_MAX_PAGES = 3;
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 

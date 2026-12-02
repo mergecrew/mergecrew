@@ -6,6 +6,7 @@ import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
+import { startOfUtcDay, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
 import { rolesAbove } from '../api-key/api-key.service.js';
 
 /**
@@ -39,16 +40,6 @@ const ORG_DETAIL_SELECT = {
   updatedAt: true,
   deletedAt: true,
 } as const;
-
-function startOfUtcDay(d: Date): Date {
-  const r = new Date(d);
-  r.setUTCHours(0, 0, 0, 0);
-  return r;
-}
-
-function startOfUtcMonth(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
-}
 
 @Injectable()
 export class OrgService {
@@ -140,13 +131,9 @@ export class OrgService {
   async todaysSpendUsd(): Promise<number> {
     const t = this.tenant.require();
     const since = startOfUtcDay(new Date());
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: { organizationId: t.organizationId, occurredAt: { gte: since } },
-        _sum: { usdEstimate: true },
-      }),
+    return this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, { organizationId: t.organizationId, since }),
     );
-    return Number(rows._sum.usdEstimate ?? 0);
   }
 
   /**
@@ -223,13 +210,9 @@ export class OrgService {
   async monthToDateSpendUsd(): Promise<number> {
     const t = this.tenant.require();
     const since = startOfUtcMonth(new Date());
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: { organizationId: t.organizationId, occurredAt: { gte: since } },
-        _sum: { usdEstimate: true },
-      }),
+    return this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, { organizationId: t.organizationId, since }),
     );
-    return Number(rows._sum.usdEstimate ?? 0);
   }
 
   /**
@@ -242,16 +225,14 @@ export class OrgService {
     const now = new Date();
     const startOfToday = startOfUtcDay(now);
     const windowStart = new Date(startOfToday.getTime() - days * 24 * 3600_000);
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: {
-          organizationId: t.organizationId,
-          occurredAt: { gte: windowStart, lt: startOfToday },
-        },
-        _sum: { usdEstimate: true },
+    const sum = await this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, {
+        organizationId: t.organizationId,
+        since: windowStart,
+        until: startOfToday,
       }),
     );
-    return Number(rows._sum.usdEstimate ?? 0) / days;
+    return sum / days;
   }
 
   /**
