@@ -7,8 +7,102 @@ import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
+import { getGitHubAppCredentials, type PullRequestState } from '@mergecrew/adapters-vcs';
+import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
+import { githubProviderForOrg } from '../../common/github-providers.js';
+import { spendByRunUsd, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
+import {
+  durationMs,
+  linkedIssue,
+  runAgents,
+  runOutcome,
+  runPrs,
+  runTitle,
+} from './run-list.js';
 
 const RUN_STATUSES = ['pending', 'running', 'paused_rate_limit', 'paused_gate', 'done', 'failed', 'cancelled'] as const;
+
+export interface RunListOptions {
+  limit?: number;
+  /** 1-based page number. */
+  page?: number;
+  status?: string;
+  /** true: only runs that opened a PR; false: only runs that didn't. */
+  hasPr?: boolean;
+  /** Search over task text, change titles and PR numbers ("#31" or "31"). */
+  q?: string;
+}
+
+export interface RunListSummary {
+  /** All runs in the project, whatever the filters. */
+  runs: number;
+  byStatus: Record<string, number>;
+  /** Runs that opened at least one PR. */
+  withPr: number;
+  spentAllTimeUsd: number;
+  /** Since `monthStart` (UTC), the window the monthly spend cap uses. */
+  spentThisMonthUsd: number;
+  monthStart: string;
+}
+
+const PR_STATE_TTL_MS = 60_000;
+const PR_STATE_TIMEOUT_MS = 2_500;
+const PR_STATE_CACHE = new Map<string, { at: number; states: Map<number, PullRequestState> }>();
+
+/** Tests only: forget cached PR states. */
+export function clearPrStateCache(): void {
+  PR_STATE_CACHE.clear();
+}
+
+function clampInt(v: number | undefined, dflt: number, min: number, max: number): number {
+  if (v === undefined || !Number.isFinite(v)) return dflt;
+  return Math.min(max, Math.max(min, Math.trunc(v)));
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Prisma filter for the runs list. Unknown statuses are ignored. */
+export function runListWhere(projectId: string, opts: RunListOptions): Prisma.DailyRunWhereInput {
+  const status = RUN_STATUSES.find((st) => st === opts.status);
+  const and: Prisma.DailyRunWhereInput[] = [];
+  if (opts.hasPr === true) and.push({ changesets: { some: { prUrl: { not: null } } } });
+  if (opts.hasPr === false) and.push({ changesets: { none: { prUrl: { not: null } } } });
+  const q = opts.q?.trim().slice(0, 200);
+  if (q) {
+    const or: Prisma.DailyRunWhereInput[] = [
+      { intentsPicked: { some: { body: { contains: q, mode: 'insensitive' } } } },
+      { changesets: { some: { title: { contains: q, mode: 'insensitive' } } } },
+    ];
+    const pr = /^#?(\d{1,9})$/.exec(q);
+    if (pr) or.push({ changesets: { some: { prNumber: Number(pr[1]) } } });
+    and.push({ OR: or });
+  }
+  return {
+    projectId,
+    ...(status ? { status } : {}),
+    ...(and.length ? { AND: and } : {}),
+  };
+}
+
+/** The first line under a "Goal" heading in a plan, if the plan has one. */
+export function planGoal(md: string): string | null {
+  const m = /^#{1,6}\s*Goal\s*$\n+([\s\S]*?)(?:\n\s*\n|\n#|$)/im.exec(md);
+  return m?.[1]?.trim() || null;
+}
 
 @Injectable()
 export class RunService {
@@ -21,44 +115,216 @@ export class RunService {
   ) {}
 
   /**
-   * Runs for the project list, with what the runs page shows per row:
-   * spend (sum of the run's agent-step estimates), PRs opened, the
-   * branch, and whether it was started by hand or by the schedule.
+   * Runs for the project's runs page (#946, #958).
+   *
+   * Each row carries what someone needs to tell runs apart: a title
+   * (the task's first line, the plan's goal or the change's title), a
+   * one-line outcome, its PRs with their GitHub state, a linked issue,
+   * the agents that ran, duration, cost and trigger.
+   *
+   * `summary` covers the whole project, whatever the filters or page:
+   * run counts and spend all time and this month (UTC), summed from
+   * `llm_invocations` like the org budget and spend cap (common/spend.ts).
+   *
+   * Queries per page: one for the runs (relations included), one count,
+   * one grouped spend sum, the summary aggregates, and at most one
+   * planner lookup and one GitHub call (cached). No per-row queries.
    */
-  async list(projectSlug: string, opts: { limit?: number; status?: string }) {
+  async list(projectSlug: string, opts: RunListOptions) {
     const t = this.tenant.require();
-    const project = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.project.findFirst({ where: { slug: projectSlug, organizationId: t.organizationId } }),
+    const orgId = t.organizationId;
+    const project = await this.prisma.withTenant(orgId, (tx) =>
+      tx.project.findFirst({
+        where: { slug: projectSlug, organizationId: orgId },
+        select: {
+          id: true,
+          connectedRepo: {
+            select: {
+              vcsProvider: true,
+              installationId: true,
+              repoId: true,
+              repoFullName: true,
+              defaultBranch: true,
+              basePrBranch: true,
+              disabledAt: true,
+            },
+          },
+        },
+      }),
     );
     if (!project) throw new NotFoundError();
-    // Unknown status filters are ignored rather than handed to Prisma.
-    const status = RUN_STATUSES.find((st) => st === opts.status);
-    const where = { projectId: project.id, ...(status ? { status } : {}) };
-    const [rows, total] = await this.prisma.withTenant(t.organizationId, (tx) =>
+
+    const pageSize = clampInt(opts.limit, 30, 1, 100);
+    const page = clampInt(opts.page, 1, 1, 10_000);
+    const where = runListWhere(project.id, opts);
+
+    const [rows, total] = await this.prisma.withTenant(orgId, (tx) =>
       Promise.all([
         tx.dailyRun.findMany({
           where,
           orderBy: { scheduledAt: 'desc' },
-          take: opts.limit ?? 30,
+          take: pageSize,
+          skip: (page - 1) * pageSize,
           include: {
-            workflowRuns: { select: { steps: { select: { totalUsdEstimate: true } } } },
-            changesets: { select: { prUrl: true, branch: true }, orderBy: { createdAt: 'asc' } },
+            workflowRuns: {
+              select: {
+                steps: {
+                  select: { agentKind: true, status: true, failureReason: true, startedAt: true },
+                },
+              },
+            },
+            changesets: {
+              select: { title: true, status: true, prNumber: true, prUrl: true, branch: true },
+              orderBy: { createdAt: 'asc' },
+            },
+            intentsPicked: {
+              select: { body: true, sourceKey: true },
+              orderBy: { createdAt: 'asc' },
+              take: 3,
+            },
           },
         }),
         tx.dailyRun.count({ where }),
       ]),
     );
-    const items = rows.map(({ workflowRuns, changesets, ...run }) => ({
-      ...run,
-      totalUsdEstimate: workflowRuns.reduce(
-        (sum, w) => sum + w.steps.reduce((s2, step) => s2 + Number(step.totalUsdEstimate), 0),
-        0,
-      ),
-      prCount: changesets.filter((c) => c.prUrl).length,
-      branch: changesets[0]?.branch ?? null,
-      trigger: (run.metadata as { manual?: boolean } | null)?.manual ? 'manual' : 'scheduled',
-    }));
-    return { items, total };
+
+    const ids = rows.map((r) => r.id);
+    // Runs with no task and no change: try the plan's stated goal.
+    const needPlan = rows
+      .filter((r) => r.intentsPicked.length === 0 && r.changesets.length === 0)
+      .map((r) => r.id);
+    const [spend, planGoals, summary] = await Promise.all([
+      this.prisma.withTenant(orgId, (tx) => spendByRunUsd(tx, orgId, ids)),
+      this.planGoals(orgId, needPlan),
+      this.summary(orgId, project.id),
+    ]);
+
+    const repo = project.connectedRepo && !project.connectedRepo.disabledAt ? project.connectedRepo : null;
+    const prNumbers = rows.flatMap((r) => r.changesets.filter((c) => c.prUrl).map((c) => c.prNumber ?? 0));
+    const prStates = await this.prStates(orgId, repo, prNumbers);
+
+    const items = rows.map(({ workflowRuns, changesets, intentsPicked, ...run }) => {
+      const steps = workflowRuns.flatMap((w) => w.steps);
+      const prs = runPrs(changesets, prStates);
+      const { title, source } = runTitle({
+        intents: intentsPicked,
+        planGoal: planGoals.get(run.id) ?? null,
+        changesets,
+      });
+      return {
+        ...run,
+        title,
+        titleSource: source,
+        outcome: runOutcome({ status: run.status, steps, changesets, prs }),
+        prs,
+        issue: linkedIssue(intentsPicked, repo),
+        agents: runAgents(steps),
+        durationMs: durationMs(run.startedAt, run.finishedAt),
+        totalUsdEstimate: spend.get(run.id) ?? 0,
+        prCount: prs.length,
+        branch: changesets[0]?.branch ?? null,
+        trigger: (run.metadata as { manual?: boolean } | null)?.manual ? 'manual' : 'scheduled',
+      };
+    });
+    return { items, total, page, pageSize, summary };
+  }
+
+  /**
+   * Project-wide numbers for the runs page and project overview. Spend
+   * comes from the same helper as the org budget and spend cap, so the
+   * "this month" figure here matches the cap's month-to-date exactly.
+   */
+  private async summary(orgId: string, projectId: string): Promise<RunListSummary> {
+    const now = new Date();
+    const monthStart = startOfUtcMonth(now);
+    const [byStatus, withPr, spentAllTimeUsd, spentThisMonthUsd] = await this.prisma.withTenant(orgId, (tx) =>
+      Promise.all([
+        tx.dailyRun.groupBy({ by: ['status'], where: { projectId }, _count: { _all: true } }),
+        tx.dailyRun.count({ where: { projectId, changesets: { some: { prUrl: { not: null } } } } }),
+        sumSpendUsd(tx, { organizationId: orgId, projectId }),
+        sumSpendUsd(tx, { organizationId: orgId, projectId, since: monthStart }),
+      ]),
+    );
+    const counts: Record<string, number> = {};
+    for (const g of byStatus) counts[g.status] = g._count._all;
+    return {
+      runs: Object.values(counts).reduce((a, b) => a + b, 0),
+      byStatus: counts,
+      withPr,
+      spentAllTimeUsd,
+      spentThisMonthUsd,
+      monthStart: monthStart.toISOString(),
+    };
+  }
+
+  /** The "Goal" line of each run's plan, for runs that have nothing better to show. */
+  private async planGoals(orgId: string, runIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (runIds.length === 0) return out;
+    const steps = await this.prisma.withTenant(orgId, (tx) =>
+      tx.agentStep.findMany({
+        where: {
+          organizationId: orgId,
+          agentKind: 'Planner',
+          status: 'done',
+          workflowRun: { dailyRunId: { in: runIds } },
+        },
+        select: { output: true, workflowRun: { select: { dailyRunId: true } } },
+      }),
+    );
+    for (const s of steps) {
+      const md = (s.output as { planMarkdown?: unknown } | null)?.planMarkdown;
+      const goal = typeof md === 'string' ? planGoal(md) : null;
+      if (goal && !out.has(s.workflowRun.dailyRunId)) out.set(s.workflowRun.dailyRunId, goal);
+    }
+    return out;
+  }
+
+  /**
+   * PR states from GitHub for a page of runs: one list call, cached for
+   * a minute per repo and bounded by a short timeout. On any failure the
+   * rows fall back to the state mergecrew recorded on the changeset.
+   */
+  private async prStates(
+    orgId: string,
+    repo: {
+      vcsProvider: string;
+      installationId: string;
+      repoId: string;
+      repoFullName: string;
+      defaultBranch: string;
+      basePrBranch: string | null;
+    } | null,
+    numbers: number[],
+  ): Promise<Map<number, PullRequestState>> {
+    const wanted = [...new Set(numbers.filter((n) => n > 0))];
+    if (!repo || repo.vcsProvider !== 'github' || wanted.length === 0) return new Map();
+    const key = `${orgId}:${repo.repoFullName}`;
+    const cached = PR_STATE_CACHE.get(key);
+    const fresh = cached && Date.now() - cached.at < PR_STATE_TTL_MS;
+    if (fresh && wanted.every((n) => cached.states.has(n))) return cached.states;
+    const creds = getGitHubAppCredentials();
+    if (!creds) return cached?.states ?? new Map();
+    try {
+      const provider = githubProviderForOrg(this.prisma, orgId, creds);
+      const states = await withTimeout(
+        provider.getPullRequestStates(
+          {
+            installationId: repo.installationId,
+            repoId: repo.repoId,
+            repoFullName: repo.repoFullName,
+            defaultBranch: effectiveBaseBranch(repo),
+          },
+          wanted,
+        ),
+        PR_STATE_TIMEOUT_MS,
+      );
+      const merged = new Map([...(fresh ? cached.states : []), ...states]);
+      PR_STATE_CACHE.set(key, { at: Date.now(), states: merged });
+      return merged;
+    } catch {
+      return cached?.states ?? new Map();
+    }
   }
 
   /**

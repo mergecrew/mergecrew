@@ -56,25 +56,25 @@ Each loop round runs the full coder agent, which is expensive. Watch the **Agent
 
 ## Specialist reviewers (conditional agents)
 
-A workflow can carry extra reviewers that only run where a mistake is expensive: an electrical reviewer on PRs that touch wiring, a source checker on PRs that add cited numbers. Declare them as ordinary agents of kind `Reviewer`, give them a `runWhen`, and list them in the workflow after the reviewer:
+A workflow can carry extra reviewers that only run where a mistake is expensive: a security reviewer on PRs that touch auth code, a source checker on PRs that add cited numbers to docs. Declare them as ordinary agents of kind `Reviewer`, give them a `runWhen`, and list them in the workflow after the reviewer:
 
 ```yaml
 lifecycle:
   workflows:
     - id: multi-agent
-      agents: [planner, coder, reviewer, electrical-structural-reviewer, source-checker]
+      agents: [planner, coder, reviewer, security-reviewer, source-checker]
 agents:
-  electrical-structural-reviewer:
+  security-reviewer:
     kind: Reviewer
-    description: Checks wire gauge, fusing, battery sizing and load paths.
+    description: Checks authn/authz, session handling and secrets.
     skills: [repo.read_file, repo.list_paths, repo.search]
     runWhen:
-      changedPaths: ["src/modules/power.ts", "src/modules/bunk.ts", "src/engine/energy*.ts"]
+      changedPaths: ["src/auth/**", "src/session*.ts", "src/billing/**"]
     budget: { usd: 1 }
   source-checker:
     kind: Reviewer
     runWhen:
-      changedPaths: ["docs/vans/**", "data/catalog*.csv"]
+      changedPaths: ["docs/specs/**", "data/*.csv"]
     budget: { usd: 1 }
 ```
 
@@ -91,7 +91,7 @@ agents:
 ```mermaid
 flowchart LR
     Code[coder] --> Rev{reviewer}
-    Rev -- approve --> S1{electrical-structural-reviewer<br/>runWhen}
+    Rev -- approve --> S1{security-reviewer<br/>runWhen}
     S1 -- approve / skipped --> S2{source-checker<br/>runWhen}
     S2 -- approve / skipped --> End([__end__ + PR ready])
     Rev -- request_changes --> Code
@@ -108,7 +108,7 @@ flowchart LR
 
 On the run page a specialist step is labelled `Reviewer · <agent name>`, and a skipped step shows a `skipped` pill with the reason.
 
-**Validation.** Save-time validation (API, editor, repo sync) rejects a workflow that names an agent that is neither defined under `agents:` nor built in (`planner`, `coder`, `reviewer` and the default roster agents), and any glob that is empty, absolute, uses `..` or `\`, or has unbalanced `[]` / `{}` / `()`. Errors point at the exact path and line, e.g. `agents.source-checker.runWhen.changedPaths.1: invalid glob "/data/catalog*.csv": globs are repo-relative; drop the leading "/"`.
+**Validation.** Save-time validation (API, editor, repo sync) rejects a workflow that names an agent that is neither defined under `agents:` nor built in (`planner`, `coder`, `reviewer` and the default roster agents), and any glob that is empty, absolute, uses `..` or `\`, or has unbalanced `[]` / `{}` / `()`. Errors point at the exact path and line, e.g. `agents.source-checker.runWhen.changedPaths.1: invalid glob "/data/*.csv": globs are repo-relative; drop the leading "/"`.
 
 ## Budget profiles (per-task budgets)
 
@@ -127,7 +127,7 @@ budgetProfiles:
       # reviewer: { budget: { usd: 0.5 }, runBudget: { usd: 1 } }
 ```
 
-**How a task picks a profile:** start the intent body with the profile name in square brackets, e.g. `[research] Find the Transit's roof rib spacing`. The tag rides in the body, so it works the same wherever intents come from (the web inbox, `POST /v1/orgs/:slug/projects/:projectSlug/intent-inbox` with `{ "body": "[research] …" }`, a script) with no new field to plumb through. The tag stays in the body the planner reads. Matching is case-insensitive. No tag, or a tag that names no profile, uses `default` when the lifecycle defines one; otherwise the run has no profile and behaves exactly as before. Profile names are lowercase letters, digits, `-` and `_`.
+**How a task picks a profile:** start the intent body with the profile name in square brackets, e.g. `[research] Compare the three queue libraries`. The tag rides in the body, so it works the same wherever intents come from (the web inbox, `POST /v1/orgs/:slug/projects/:projectSlug/intent-inbox` with `{ "body": "[research] …" }`, a script) with no new field to plumb through. The tag stays in the body the planner reads. Matching is case-insensitive. No tag, or a tag that names no profile, uses `default` when the lifecycle defines one; otherwise the run has no profile and behaves exactly as before. Profile names are lowercase letters, digits, `-` and `_`.
 
 **When it is decided:** at the run's first step, from the intent the run picks up (the oldest queued intent). The runner records it on `daily_runs.metadata.budgetProfile` (`{ name, source: intent-tag | default, unknownTag?, intentId, run }`) and emits `BUDGET_PROFILE_APPLIED`; every later step of the run uses the same profile. The run page shows `budget profile research (run cap $4.00)` in its header.
 

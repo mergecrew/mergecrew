@@ -8,17 +8,25 @@
 **/.turbo
 **/coverage
 **/.nyc_output
+**/*.tsbuildinfo
+**/test-results
+**/playwright-report
+.pnpm-store
 
 # Local secrets and editor scratch.
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
+secrets
+*.pem
 .DS_Store
+**/.DS_Store
 *.log
 .logs/
 
 # Git metadata (not needed at runtime; included via build args if we ever care).
 .git
+**/.git
 .gitignore
 
 # Docker tooling output.
@@ -28,5 +36,10 @@ docker-compose.override.yml
 .vscode
 .idea
 
-# Dev-only artifacts
+# Dev-only artifacts (includes .claude/worktrees, which holds whole
+# checkouts of the repo).
 .claude
+.github
+docs
+sdks
+infra/terraform

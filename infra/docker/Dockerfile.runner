@@ -1,40 +1,104 @@
 # syntax=docker/dockerfile:1.7
+#
+# Multi-stage: the runtime stage carries only the production dependency
+# closure of @mergecrew/runner (pnpm --prod --filter), its dist/ and the
+# workspace packages. See Dockerfile.api for the stage layout.
+#
+# The runtime deliberately stays on the full node:22-bookworm image (not
+# -slim): with RUNNER_SANDBOX=process (the default, and what
+# docker-compose.full.yml uses) build/test steps run inside this
+# container, and they rely on the toolchain that image ships (python3,
+# make, gcc/g++, curl, wget, openssh-client, git, ...).
 ARG NODE_VERSION=22-bookworm
 
 FROM node:${NODE_VERSION} AS base
-RUN corepack enable
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
+# Resolve the pinned pnpm (package.json#packageManager) once.
+COPY package.json ./
+RUN corepack enable && corepack install
+
+# Every workspace package.json, and nothing else, so the install layers
+# stay cached until a manifest (or the lockfile) changes.
+FROM base AS manifests
+COPY apps /src/apps
+COPY packages /src/packages
+RUN mkdir -p /manifests && cd /src \
+  && find apps packages -mindepth 2 -maxdepth 2 -name package.json -exec cp --parents {} /manifests/ \;
 
 FROM base AS deps
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
-COPY apps/runner/package.json apps/runner/
-COPY packages/ packages/
+COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
+COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile=false --filter "@mergecrew/runner..."
 
 FROM deps AS build
 COPY . .
 RUN pnpm --filter @mergecrew/db generate
-RUN pnpm --filter @mergecrew/runner... build
+RUN pnpm --filter "@mergecrew/runner..." build
+RUN mkdir -p /out/apps/runner \
+  && cp -a apps/runner/dist apps/runner/package.json /out/apps/runner/ \
+  && cp -a packages /out/packages \
+  && rm -rf /out/packages/*/node_modules
+
+FROM base AS prod-deps
+COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
+COPY --from=manifests /manifests/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
+    pnpm install --frozen-lockfile=false --prod --filter "@mergecrew/runner..."
+# Drop files nothing reads at runtime (~330 MB of this tree):
+#  - source maps and TypeScript declarations (the typescript package
+#    keeps its lib/*.d.ts, which its compiler API needs if loaded);
+#  - @prisma/client's query compilers for the database providers we
+#    don't use (the schema's provider is postgresql).
+RUN find node_modules/.pnpm -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) \
+      -not -path '*/node_modules/typescript/*' -delete \
+  && find node_modules/.pnpm -type f -path '*/@prisma/client/runtime/query_compiler_*' \
+      \( -name '*.mysql.*' -o -name '*.sqlite.*' -o -name '*.sqlserver.*' -o -name '*.cockroachdb.*' \) -delete
+# Generated Prisma client (node_modules/.prisma next to each
+# @prisma/client copy) from the build stage.
+RUN --mount=type=bind,from=build,source=/repo/node_modules/.pnpm,target=/build-pnpm \
+    set -e; n=0; \
+    for src in /build-pnpm/@prisma+client@*/node_modules/.prisma; do \
+      [ -d "$src" ] || continue; \
+      dst="/repo/node_modules/.pnpm/${src#/build-pnpm/}"; \
+      if [ -d "$(dirname "$dst")" ]; then cp -a "$src" "$dst"; n=$((n+1)); fi; \
+    done; \
+    [ "$n" -gt 0 ] || { echo "no generated Prisma client copied" >&2; exit 1; }
+
+# The docker CLI from Debian's docker.io package (same binary and
+# version as `apt-get install docker.io`), without the daemon side the
+# runner never runs: dockerd, containerd, runc, iptables (~170 MB).
+# The DockerDriver (RUNNER_SANDBOX=docker) and the devcontainer build
+# only talk to the host daemon over the bind-mounted
+# /var/run/docker.sock. The binary links only against libc.
+FROM node:${NODE_VERSION} AS docker-cli
+RUN apt-get update \
+  && cd /tmp && apt-get download docker.io \
+  && dpkg-deb -x docker.io_*.deb /tmp/docker.io \
+  && install -m 0755 /tmp/docker.io/usr/bin/docker /usr/local/bin/docker \
+  && /usr/local/bin/docker --version \
+  && rm -rf /tmp/docker.io* /var/lib/apt/lists/*
 
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
-# `docker.io` ships the docker CLI used by the DockerDriver when
+# `docker` (below) is the CLI used by the DockerDriver when
 # RUNNER_SANDBOX=docker is selected (docker-out-of-docker against a
 # bind-mounted /var/run/docker.sock — see runner-entrypoint.sh for
 # the host-GID alignment). `gosu` drops privileges to `node` after
 # the entrypoint's group-fixup step. EPIC #828.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git ca-certificates docker.io gosu \
+      git ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /repo/node_modules /app/node_modules
-COPY --from=build /repo/apps/runner/node_modules /app/apps/runner/node_modules
-COPY --from=build /repo/apps/runner/dist /app/apps/runner/dist
-COPY --from=build /repo/apps/runner/package.json /app/apps/runner/package.json
-COPY --from=build /repo/packages /app/packages
-RUN mkdir -p /var/mergecrew/work /var/mergecrew/transcripts && chown -R node:node /var/mergecrew
-RUN chown -R node:node /app
+COPY --from=docker-cli /usr/local/bin/docker /usr/bin/docker
+# Owned by `node` via COPY --chown (a `chown -R` layer would duplicate
+# the whole tree).
+COPY --from=prod-deps --chown=node:node /repo/node_modules /app/node_modules
+COPY --from=prod-deps --chown=node:node /repo/apps/runner/node_modules /app/apps/runner/node_modules
+COPY --from=prod-deps --chown=node:node /repo/packages /app/packages
+COPY --from=build --chown=node:node /out /app
+RUN chown node:node /app \
+  && mkdir -p /var/mergecrew/work /var/mergecrew/transcripts \
+  && chown -R node:node /var/mergecrew
 COPY infra/docker/runner-entrypoint.sh /usr/local/bin/runner-entrypoint.sh
 RUN chmod +x /usr/local/bin/runner-entrypoint.sh
 # Entrypoint runs as root so it can adjust group membership against
