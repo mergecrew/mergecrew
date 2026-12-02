@@ -1,0 +1,170 @@
+/**
+ * Live PR snapshots for the changeset pages: one GraphQL call for many
+ * PRs, a read-only token, CI folded into one state, and a fallback
+ * without CI when the App can't read checks.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const authCalls: any[] = [];
+let refuseChecks = false;
+vi.mock('@octokit/auth-app', () => ({
+  createAppAuth: () => async (req: any) => {
+    authCalls.push(req);
+    if (refuseChecks && req.permissions?.checks) throw new Error('permission checks not granted');
+    return { token: 'ghs_scopedtoken' };
+  },
+}));
+
+const kit = { graphql: vi.fn() };
+vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(() => kit) }));
+
+import { GitHubProvider, summarizeChecks } from '../src/github.js';
+import type { CiCheck } from '../src/types.js';
+
+const repo = { installationId: '42', repoId: '1234', repoFullName: 'acme/web', defaultBranch: 'main' };
+const gh = () => new GitHubProvider({ appId: '1', privateKey: 'k' });
+
+const prNode = (n: number, extra: Record<string, unknown> = {}) => ({
+  number: n,
+  title: `PR ${n}`,
+  url: `https://github.com/acme/web/pull/${n}`,
+  state: 'OPEN',
+  isDraft: false,
+  createdAt: '2026-01-01T00:00:00Z',
+  mergedAt: null,
+  closedAt: null,
+  additions: 10,
+  deletions: 2,
+  changedFiles: 3,
+  headRefName: `mergecrew/${n}`,
+  baseRefName: 'main',
+  commits: {
+    nodes: [
+      {
+        commit: {
+          oid: 'sha' + n,
+          checkSuites: {
+            nodes: [
+              {
+                workflowRun: { workflow: { name: 'ci' } },
+                checkRuns: {
+                  nodes: [
+                    { name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'd', startedAt: '2026-01-01T00:01:00Z', completedAt: '2026-01-01T00:02:00Z' },
+                  ],
+                },
+              },
+              // A suite from an app that never runs anything: no runs, ignored.
+              { workflowRun: null, checkRuns: { nodes: [] } },
+            ],
+          },
+        },
+      },
+    ],
+  },
+  ...extra,
+});
+
+beforeEach(() => {
+  authCalls.length = 0;
+  refuseChecks = false;
+  kit.graphql.mockReset();
+});
+
+describe('getPullRequestSnapshots', () => {
+  it('reads many PRs in one query with a read-only, repo-scoped token', async () => {
+    kit.graphql.mockResolvedValue({ repository: { pr5: prNode(5), pr6: prNode(6, { state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z' }) } });
+    const out = await gh().getPullRequestSnapshots(repo, [5, 6, 6, -1]);
+    expect(kit.graphql).toHaveBeenCalledTimes(1);
+    const query = kit.graphql.mock.calls[0]![0] as string;
+    expect(query).toContain('pr5: pullRequest(number: 5)');
+    expect(query).toContain('pr6: pullRequest(number: 6)');
+    expect(query).not.toContain('number: -1');
+    expect(authCalls[0]).toMatchObject({
+      repositoryIds: [1234],
+      permissions: { contents: 'read', pull_requests: 'read', checks: 'read', metadata: 'read' },
+    });
+    expect(Object.values(authCalls[0].permissions)).not.toContain('write');
+    expect(out.get(5)).toMatchObject({ state: 'open', additions: 10, deletions: 2, changedFiles: 3, headSha: 'sha5', ci: { state: 'failing' } });
+    expect(out.get(5)!.ci!.checks).toHaveLength(1);
+    expect(out.get(6)).toMatchObject({ state: 'merged', mergedAt: '2026-01-02T00:00:00Z' });
+  });
+
+  it('keeps the PRs it found when one number does not exist', async () => {
+    kit.graphql.mockRejectedValue(Object.assign(new Error('NOT_FOUND'), { data: { repository: { pr5: prNode(5), pr99: null } } }));
+    const out = await gh().getPullRequestSnapshots(repo, [5, 99]);
+    expect([...out.keys()]).toEqual([5]);
+  });
+
+  it('falls back to no CI when the App cannot read checks', async () => {
+    refuseChecks = true;
+    kit.graphql.mockResolvedValue({ repository: { pr5: prNode(5) } });
+    const out = await gh().getPullRequestSnapshots(repo, [5]);
+    expect(out.get(5)!.ci).toBeNull();
+    expect(kit.graphql.mock.calls[0]![0]).not.toContain('checkSuites');
+  });
+
+  it('skips the call entirely for no PRs', async () => {
+    expect((await gh().getPullRequestSnapshots(repo, [])).size).toBe(0);
+    expect(kit.graphql).not.toHaveBeenCalled();
+  });
+});
+
+describe('getPullRequestDetail', () => {
+  it('adds body, commits and per-file stats', async () => {
+    kit.graphql.mockResolvedValue({
+      repository: {
+        pullRequest: prNode(5, {
+          body: 'hello',
+          commits: {
+            nodes: [{ commit: { oid: 'abc', messageHeadline: 'feat: x', messageBody: '', committedDate: '2026-01-01T00:00:00Z', url: 'https://github.com/acme/web/commit/abc' } }],
+          },
+          files: { nodes: [{ path: 'src/a.ts', additions: 3, deletions: 1, changeType: 'MODIFIED' }] },
+        }),
+      },
+    });
+    const pr = await gh().getPullRequestDetail(repo, 5);
+    expect(pr).toMatchObject({
+      number: 5,
+      body: 'hello',
+      commits: [{ sha: 'abc', headline: 'feat: x' }],
+      files: [{ path: 'src/a.ts', additions: 3, deletions: 1, changeType: 'modified' }],
+    });
+  });
+
+  it('returns null for a missing PR', async () => {
+    kit.graphql.mockResolvedValue({ repository: { pullRequest: null } });
+    expect(await gh().getPullRequestDetail(repo, 5)).toBeNull();
+  });
+});
+
+describe('summarizeChecks', () => {
+  const run = (over: Partial<CiCheck>): CiCheck => ({
+    name: 'test',
+    workflowName: 'ci',
+    status: 'completed',
+    conclusion: 'success',
+    url: null,
+    startedAt: '2026-01-01T00:00:00Z',
+    completedAt: '2026-01-01T00:01:00Z',
+    ...over,
+  });
+
+  it('is none without runs', () => {
+    expect(summarizeChecks([]).state).toBe('none');
+  });
+
+  it('a green re-run replaces an earlier failure', () => {
+    const s = summarizeChecks([
+      run({ conclusion: 'failure', startedAt: '2026-01-01T00:00:00Z' }),
+      run({ conclusion: 'success', startedAt: '2026-01-01T01:00:00Z' }),
+    ]);
+    expect(s.state).toBe('passing');
+    expect(s.checks).toHaveLength(1);
+  });
+
+  it('failing beats pending; pending beats passing', () => {
+    expect(summarizeChecks([run({ name: 'a', conclusion: 'failure' }), run({ name: 'b', status: 'in_progress', conclusion: null })]).state).toBe('failing');
+    expect(summarizeChecks([run({ name: 'a' }), run({ name: 'b', status: 'queued', conclusion: null })]).state).toBe('pending');
+    expect(summarizeChecks([run({ name: 'a' }), run({ name: 'b', conclusion: 'skipped' })]).state).toBe('passing');
+  });
+});
