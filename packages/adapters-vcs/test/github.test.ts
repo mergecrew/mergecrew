@@ -34,6 +34,9 @@ const kitMock = {
     get: vi.fn(),
     getContent: vi.fn(),
   },
+  git: {
+    getTree: vi.fn(),
+  },
   paginate: vi.fn(async (method: any, opts: any) => {
     const r = await method(opts);
     return r.data;
@@ -288,6 +291,30 @@ describe('GitHubProvider — conformance (file fetch)', () => {
   it('getFileAt rejects when the path resolves to a directory', async () => {
     kitMock.repos.getContent.mockResolvedValueOnce({ data: [] });
     await expect(provider.getFileAt(repo, 'main', 'src/')).rejects.toThrow(/not a file/);
+  });
+
+  it('listTree returns files and folders and passes truncation through', async () => {
+    kitMock.git.getTree.mockResolvedValueOnce({
+      data: {
+        truncated: true,
+        tree: [
+          { path: 'docs', type: 'tree' },
+          { path: 'docs/MISSION.md', type: 'blob' },
+          { path: 'vendor/lib', type: 'commit' },
+        ],
+      },
+    });
+    const r = await provider.listTree(repo, 'main');
+    expect(kitMock.git.getTree).toHaveBeenCalledWith(
+      expect.objectContaining({ tree_sha: 'main', recursive: 'true' }),
+    );
+    expect(r).toEqual({
+      truncated: true,
+      entries: [
+        { path: 'docs', type: 'dir' },
+        { path: 'docs/MISSION.md', type: 'file' },
+      ],
+    });
   });
 
   it('getPullRequestFiles returns a parsed PullRequestFile list', async () => {

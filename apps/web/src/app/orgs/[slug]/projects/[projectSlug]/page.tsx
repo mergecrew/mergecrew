@@ -204,6 +204,11 @@ export default async function ProjectOverview({
         }
         actions={
           <>
+            {!isDemo && (
+              <LinkButton href={`/orgs/${slug}/projects/${projectSlug}/tasks`} variant="ghost" size="sm">
+                New task
+              </LinkButton>
+            )}
             <LinkButton
               href={`/orgs/${slug}/projects/${projectSlug}/digest`}
               variant="ghost"
