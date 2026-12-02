@@ -5,7 +5,15 @@ import {
   type StepOutcome,
   type ToolSpec,
 } from '@mergecrew/domain';
-import { CapabilityRouter, type LlmProfile, type Usage, capabilitiesFor } from '@mergecrew/llm';
+import {
+  CapabilityRouter,
+  type LlmProfile,
+  type Usage,
+  capabilitiesFor,
+  estimateUsd,
+  extractUsage,
+  priceFor,
+} from '@mergecrew/llm';
 import { SkillExecutor, type SkillExecutionContext } from '@mergecrew/skills';
 import { Eventlog } from '@mergecrew/eventlog';
 import {
@@ -205,9 +213,15 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
 
     const cfg = ctx.router.registryHandle().get(resolved.providerId);
+    // promptCaching: each turn re-sends tools + system + the whole
+    // conversation. Cache breakpoints let the next turn read that prefix
+    // at ~0.1x instead of paying full input price again. `state.messages`
+    // is append-only and the AI messages (thinking blocks included) are
+    // replayed as returned, so the prefix stays byte-identical.
     const model = ctx.router.registryHandle().buildModel(resolved.providerId, resolved.modelId, {
       maxTokens: 4096,
       temperature: 0.2,
+      promptCaching: true,
     });
     const serverTools =
       webSearch && cfg.kind === 'anthropic' ? [anthropicWebSearchTool(resolved.modelId, webSearch.maxUses)] : [];
@@ -231,11 +245,9 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const latencyMs = Date.now() - startedAt;
 
     const usage = extractUsage(aiMessage);
-    const price = await import('@mergecrew/llm').then((m) =>
-      m.priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date()),
-    );
+    const price = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
     const usd =
-      (price ? (await import('@mergecrew/llm')).estimateUsd(price, usage) : 0) +
+      (price ? estimateUsd(price, usage) : 0) +
       webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
     ctx.budget.add(usage, usd);
     await ctx.recordModelTurn({
@@ -552,21 +564,6 @@ function serializeTranscript(messages: BaseMessage[]): unknown[] {
     if ((m as any).usage_metadata) out.usage_metadata = (m as any).usage_metadata;
     return out;
   });
-}
-
-function extractUsage(msg: AIMessage): Usage {
-  const meta = (msg as any).usage_metadata ?? {};
-  const inputTokens = meta.input_tokens ?? 0;
-  const outputTokens = meta.output_tokens ?? 0;
-  const totalTokens = meta.total_tokens ?? inputTokens + outputTokens;
-  const details = meta.input_token_details ?? {};
-  return {
-    inputTokens,
-    outputTokens,
-    totalTokens,
-    cacheReadTokens: details.cache_read ?? 0,
-    cacheWriteTokens: details.cache_creation ?? 0,
-  };
 }
 
 function aiMessageText(msg: AIMessage | undefined): string {

@@ -7,6 +7,7 @@ import { ChatBedrockConverse, BedrockEmbeddings } from '@langchain/aws';
 import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import { ProviderUnavailableError } from '@mergecrew/domain';
 import { createSafeFetch } from '@mergecrew/net';
+import { applyPromptCaching } from './prompt-cache.js';
 
 /** Explicit, tenant-owned AWS credentials for a Bedrock provider. */
 export interface AwsProviderCredentials {
@@ -36,6 +37,34 @@ export interface BuildModelOptions {
   maxTokens?: number;
   thinkingBudgetTokens?: number;
   abortSignal?: AbortSignal;
+  /**
+   * Anthropic only: mark the system prompt and the newest message with
+   * `cache_control` so a multi-turn loop reads its prefix from the prompt
+   * cache instead of paying full input price every turn. Leave off for
+   * one-shot calls: the cache write costs 1.25x and nothing would read it.
+   */
+  promptCaching?: boolean;
+}
+
+/**
+ * ChatAnthropic that adds prompt-cache breakpoints to every request it
+ * sends (see `prompt-cache.ts`). Hooks the two methods that hand the final
+ * request to the Anthropic SDK, so it sees exactly what goes on the wire.
+ */
+export class PromptCachingChatAnthropic extends ChatAnthropic {
+  protected override completionWithRetry(
+    ...args: Parameters<ChatAnthropic['completionWithRetry']>
+  ): ReturnType<ChatAnthropic['completionWithRetry']> {
+    const [request, options] = args;
+    return super.completionWithRetry(applyPromptCaching(request), options);
+  }
+
+  protected override createStreamWithRetry(
+    ...args: Parameters<ChatAnthropic['createStreamWithRetry']>
+  ): ReturnType<ChatAnthropic['createStreamWithRetry']> {
+    const [request, options] = args;
+    return super.createStreamWithRetry(applyPromptCaching(request), options);
+  }
 }
 
 /**
@@ -117,18 +146,19 @@ export function buildChatModel(
   opts: BuildModelOptions = {},
 ): BaseChatModel {
   switch (cfg.kind) {
-    case 'anthropic':
+    case 'anthropic': {
+      const Anthropic = opts.promptCaching ? PromptCachingChatAnthropic : ChatAnthropic;
       if (isAdaptiveThinkingClaude(modelId)) {
         // No sampling params; LangChain's default `{ type: 'disabled' }`
         // thinking is a 400 on these models, so ask for adaptive explicitly.
-        return new ChatAnthropic({
+        return new Anthropic({
           apiKey: cfg.apiKey,
           model: modelId,
           maxTokens: adaptiveMaxTokens(opts.maxTokens),
           thinking: { type: 'adaptive' } as any,
         });
       }
-      return new ChatAnthropic({
+      return new Anthropic({
         apiKey: cfg.apiKey,
         model: modelId,
         temperature: opts.temperature ?? 0.2,
@@ -137,6 +167,7 @@ export function buildChatModel(
           ? { thinking: { type: 'enabled', budget_tokens: opts.thinkingBudgetTokens } as any }
           : {}),
       });
+    }
     case 'openai':
       return new ChatOpenAI({
         apiKey: cfg.apiKey,
