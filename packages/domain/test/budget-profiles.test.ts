@@ -29,10 +29,10 @@ const cfg = MergecrewConfig.parse({
 
 describe('parseIntentBudgetTag', () => {
   it.each([
-    ['[research] Compare roof fans', 'research'],
-    ['  [Research]   Compare roof fans', 'research'],
+    ['[research] Compare queue libraries', 'research'],
+    ['  [Research]   Compare queue libraries', 'research'],
     ['[big-run] x', 'big-run'],
-    ['Compare roof fans [research]', null],
+    ['Compare queue libraries [research]', null],
     ['[] empty', null],
     ['', null],
     [null, null],
@@ -43,18 +43,18 @@ describe('parseIntentBudgetTag', () => {
 
 describe('selectBudgetProfile', () => {
   it('picks the profile named by the leading tag', () => {
-    expect(selectBudgetProfile(cfg, '[research] Find the Transit roof rib spacing')).toEqual({
+    expect(selectBudgetProfile(cfg, '[research] Find the API rate limits')).toEqual({
       name: 'research',
       source: 'intent-tag',
     });
   });
 
   it('falls back to default without a tag', () => {
-    expect(selectBudgetProfile(cfg, 'Add a bunk module')).toEqual({ name: 'default', source: 'default' });
+    expect(selectBudgetProfile(cfg, 'Add a settings page')).toEqual({ name: 'default', source: 'default' });
   });
 
   it('falls back to default on an unknown tag and records it', () => {
-    expect(selectBudgetProfile(cfg, '[bug] fix the bunk')).toEqual({
+    expect(selectBudgetProfile(cfg, '[bug] fix the login redirect')).toEqual({
       name: 'default',
       source: 'default',
       unknownTag: 'bug',

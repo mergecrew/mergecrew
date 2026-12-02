@@ -55,17 +55,17 @@ const LIFECYCLE = {
     workflows: [
       {
         id: 'multi-agent',
-        agents: ['planner', 'coder', 'reviewer', 'electrical-structural-reviewer', 'source-checker'],
+        agents: ['planner', 'coder', 'reviewer', 'security-reviewer', 'source-checker'],
         out: [],
       },
     ],
   },
   agents: {
-    'electrical-structural-reviewer': {
+    'security-reviewer': {
       kind: 'Reviewer',
-      runWhen: { changedPaths: ['src/modules/power.ts', 'src/modules/bunk.ts'] },
+      runWhen: { changedPaths: ['src/auth/session.ts', 'src/auth/login.ts'] },
     },
-    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/vans/**'] } },
+    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/specs/**'] } },
   },
   budgetProfiles: { research: { run: { usd: 4 } } },
 };
@@ -140,8 +140,8 @@ const SKIPPED = {
 };
 const REJECT = {
   verdict: 'request_changes',
-  reasoning: '10 AWG on a 40 ft round trip at 60 A drops 6%',
-  requestedChanges: ['use 4 AWG for the inverter run'],
+  reasoning: 'the session token is logged in plain text',
+  requestedChanges: ['redact the token before logging'],
 };
 
 /** planner → coder → reviewer(approve); returns the next pending step. */
@@ -192,7 +192,7 @@ describe('specialist reviewers', () => {
 
     let step = await throughMainReviewer(seed);
     // Dispatched like the graph reviewer: same node key, own agentRef.
-    expect(step?.agentRef).toBe('electrical-structural-reviewer');
+    expect(step?.agentRef).toBe('security-reviewer');
     expect(step?.agentKind).toBe('Reviewer');
     expect(step?.graphNodeKey).toBe('reviewer');
     await complete(seed, step!.id, SKIPPED);
@@ -206,7 +206,7 @@ describe('specialist reviewers', () => {
     expect(run?.status).toBe('done');
     const steps = await prisma.agentStep.findMany({ where: { workflowRunId: seed.workflowRunId } });
     expect(steps.map((s) => (s.input as { agentRef: string }).agentRef).sort()).toEqual(
-      ['coder', 'electrical-structural-reviewer', 'planner', 'reviewer', 'source-checker'].sort(),
+      ['coder', 'security-reviewer', 'planner', 'reviewer', 'source-checker'].sort(),
     );
     expect(steps.every((s) => s.status === 'done')).toBe(true);
   });
@@ -216,7 +216,7 @@ describe('specialist reviewers', () => {
     seeds.push(seed);
 
     let step = await throughMainReviewer(seed);
-    expect(step?.agentRef).toBe('electrical-structural-reviewer');
+    expect(step?.agentRef).toBe('security-reviewer');
     await complete(seed, step!.id, REJECT);
 
     step = await pending(seed);
@@ -229,7 +229,7 @@ describe('specialist reviewers', () => {
     expect(step?.agentRef).toBe('reviewer');
     await complete(seed, step!.id, APPROVE);
     step = await pending(seed);
-    expect(step?.agentRef).toBe('electrical-structural-reviewer');
+    expect(step?.agentRef).toBe('security-reviewer');
     await complete(seed, step!.id, APPROVE);
     step = await pending(seed);
     expect(step?.agentRef).toBe('source-checker');
@@ -257,7 +257,7 @@ describe('specialist reviewers', () => {
       expect(step?.agentRef).toBe('reviewer');
       await complete(seed, step!.id, APPROVE);
       step = await pending(seed);
-      expect(step?.agentRef).toBe('electrical-structural-reviewer');
+      expect(step?.agentRef).toBe('security-reviewer');
       await complete(seed, step!.id, REJECT);
     }
 
@@ -265,7 +265,7 @@ describe('specialist reviewers', () => {
     expect(await pending(seed)).toBeNull();
     const exhausted = recorded.find((e) => e.type === 'REVIEW_LOOP_EXHAUSTED');
     expect(exhausted?.payload?.coderRounds).toBe(3);
-    expect(exhausted?.payload?.lastReviewerRequestedChanges).toEqual(['use 4 AWG for the inverter run']);
+    expect(exhausted?.payload?.lastReviewerRequestedChanges).toEqual(['redact the token before logging']);
     // source-checker never ran: the chain stopped at the rejection.
     const sc = await prisma.agentStep.count({
       where: { workflowRunId: seed.workflowRunId, input: { path: ['agentRef'], equals: 'source-checker' } },
