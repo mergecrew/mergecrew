@@ -49,7 +49,7 @@ vi.mock('@octokit/rest', () => ({
   Octokit: vi.fn().mockImplementation(() => kitMock),
 }));
 
-import { GitHubProvider } from '../src/github.js';
+import { GitHubProvider, createBoundGitHubProvider } from '../src/github.js';
 import {
   expectValidMergeResult,
   expectValidPullRequest,
@@ -414,6 +414,22 @@ describe('GitHubProvider — GHES base URL (#205)', () => {
     // explicitly when it isn't needed would be drift, so the
     // happy-path code path passes only `auth` here.
     expect(lastCallOpts.baseUrl).toBe('https://api.github.com');
+  });
+});
+
+describe('createBoundGitHubProvider', () => {
+  it('requires an authorizeInstallation hook and runs it before minting', async () => {
+    expect(() => createBoundGitHubProvider({ appId: '1', privateKey: 'TEST' } as any)).toThrow(
+      /authorizeInstallation is required/,
+    );
+    const p = createBoundGitHubProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async () => {
+        throw new Error('installation not bound to org');
+      },
+    });
+    await expect(p.getInstallationToken('123')).rejects.toThrow(/not bound/);
   });
 });
 

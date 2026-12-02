@@ -150,14 +150,14 @@ model Organization {
 /// about whether the address has an account, and no membership exists
 /// until the invitee (signed in with that exact email) accepts it.
 model OrgInvitation {
-  id              String    @id @default(uuid()) @db.Uuid
-  organizationId  String    @map("organization_id") @db.Uuid
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
   /// Lower-cased invitee email.
   email           String
   role            OrgRole
-  invitedByUserId String?   @map("invited_by_user_id") @db.Uuid
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  invitedByUserId String?  @map("invited_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt       DateTime @map("expires_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -356,20 +356,26 @@ model Project {
 }
 
 model ConnectedRepo {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  projectId      String   @unique @map("project_id") @db.Uuid
-  vcsProvider    String   @map("vcs_provider")
-  installationId String   @map("installation_id")
-  repoId         String   @map("repo_id")
-  repoFullName   String   @map("repo_full_name")
-  defaultBranch  String   @map("default_branch")
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  projectId      String    @unique @map("project_id") @db.Uuid
+  vcsProvider    String    @map("vcs_provider")
+  installationId String    @map("installation_id")
+  repoId         String    @map("repo_id")
+  repoFullName   String    @map("repo_full_name")
+  defaultBranch  String    @map("default_branch")
   /// Branch mergecrew opens new PRs against (#469). NULL coalesces to
   /// `defaultBranch` so trunk-based teams keep the old behavior. Branch-
   /// per-env shops (developer → dev, qa → stage, main → prod) point this
   /// at their integration branch.
-  basePrBranch   String?  @map("base_pr_branch")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  basePrBranch   String?   @map("base_pr_branch")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime? @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?   @map("disabled_reason")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -393,6 +399,18 @@ model OrgGithubInstallation {
   accountLogin    String?   @map("account_login")
   createdByUserId String?   @map("created_by_user_id") @db.Uuid
   suspendedAt     DateTime? @map("suspended_at") @db.Timestamptz(6)
+  /// When the binding was proven through the install flow (a GitHub
+  /// user-to-server token that lists the installation). NULL for rows the
+  /// 20261126100000 backfill created from existing data: those are
+  /// unverified and never usable until the owner re-runs the install.
+  verifiedAt      DateTime? @map("verified_at") @db.Timestamptz(6)
+  /// When the binder was additionally proven to administer the
+  /// installation's account (the account itself, or an admin of the
+  /// GitHub org). A binding without it can be re-claimed by a verified
+  /// admin from another org (anti-squatting).
+  adminVerifiedAt DateTime? @map("admin_verified_at") @db.Timestamptz(6)
+  /// GitHub account type the App is installed on: 'User' | 'Organization'.
+  accountType     String?   @map("account_type")
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -469,6 +487,12 @@ model DeployTarget {
   config         Json
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime?        @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?          @map("disabled_reason")
 
   project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   deploys Deploy[]
@@ -478,13 +502,19 @@ model DeployTarget {
 }
 
 model TrackerTarget {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  projectId      String   @unique @map("project_id") @db.Uuid
-  adapterId      String   @map("adapter_id")
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  projectId      String    @unique @map("project_id") @db.Uuid
+  adapterId      String    @map("adapter_id")
   config         Json
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime? @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?   @map("disabled_reason")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 

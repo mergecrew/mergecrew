@@ -10,9 +10,8 @@ const listInstallationRepos = jest.fn(async (_installationId: string) => [
   { repoId: '2', repoFullName: 'acme/blog', defaultBranch: 'main', private: false },
 ]);
 const providerConfigs: Array<{ authorizeInstallation?: (id: string) => Promise<void> }> = [];
-jest.mock('@mergecrew/adapters-vcs', () => ({
-  getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
-  GitHubProvider: class {
+jest.mock('@mergecrew/adapters-vcs', () => {
+  class GitHubProvider {
     constructor(cfg: { authorizeInstallation?: (id: string) => Promise<void> }) {
       providerConfigs.push(cfg);
     }
@@ -23,8 +22,13 @@ jest.mock('@mergecrew/adapters-vcs', () => ({
       if (cfg.authorizeInstallation) await cfg.authorizeInstallation(installationId);
       return listInstallationRepos(installationId);
     };
-  },
-}));
+  }
+  return {
+    getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
+    GitHubProvider,
+    createBoundGitHubProvider: (cfg: any) => new GitHubProvider(cfg),
+  };
+});
 // ESM-only Octokit underneath; not exercised here.
 jest.mock('@mergecrew/adapters-tracker', () => ({ GitHubIssuesProvider: class {} }));
 
@@ -196,6 +200,82 @@ describe('github-issues tracker is limited to the connected repo', () => {
     const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
     await svc.upsertTracker('p', { adapterId: 'linear', config: { teamId: 't' } });
     expect(writes.map((w) => w.table)).toEqual(['trackerTarget']);
+  });
+});
+
+describe('deploy adapters that use operator credentials', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it.each(['aws-direct', 'vercel', 'netlify', 'render', 'fly', 'railway'])(
+    'refuses %s for an untrusted org and allows it for a trusted one',
+    async (adapterId) => {
+      process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;
+      delete process.env.MERGECREW_OWNER_ORG_ID;
+      const untrusted = makeService(ORG_B, []);
+      await expect(
+        untrusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: { cluster: 'x', service: 'mergecrew-prod-api' } }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(untrusted.writes).toEqual([]);
+
+      const trusted = makeService(ORG_A, []);
+      await trusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: {} });
+      expect(trusted.tables()).toEqual(['deployTarget']);
+    },
+  );
+
+  it('still allows external-ci for any org', async () => {
+    delete process.env.MERGECREW_TRUSTED_ORG_IDS;
+    const { svc, tables } = makeService(ORG_B, []);
+    await svc.upsertDeployTarget('p', { kind: 'dev', adapterId: 'external-ci', config: { url: 'https://x' } });
+    expect(tables()).toEqual(['deployTarget']);
+  });
+});
+
+describe('sentry error target', () => {
+  function withSentry(status: number, body: unknown) {
+    const { svc } = makeService(ORG_A, []);
+    const writes: any[] = [];
+    const calls: Array<{ url: string; auth?: string }> = [];
+    (svc as any).prisma = {
+      withTenant: async (_o: string, fn: (t: any) => Promise<unknown>) =>
+        fn({ errorTarget: { upsert: async (a: any) => (writes.push(a.create.config), { id: 'et' }) } }),
+    };
+    (svc as any).setSecret = async () => {};
+    (svc as any).getSecretPlaintext = async () => null;
+    svc.fetchImpl = (async (url: string, init: any) => {
+      calls.push({ url, auth: init?.headers?.authorization });
+      return { ok: status === 200, status, json: async () => body } as any;
+    }) as any;
+    return { svc, writes, calls };
+  }
+
+  it("stores Sentry's project id only after the tenant token proves access, ignoring a client-sent id", async () => {
+    const { svc, writes, calls } = withSentry(200, { id: '4501', slug: 'web' });
+    await svc.upsertErrorTarget('p', {
+      adapterId: 'sentry',
+      config: { org: 'acme', project: 'web', sentryProjectId: '1' },
+      token: 'sntrys_abc',
+    });
+    expect(calls).toEqual([{ url: 'https://sentry.io/api/0/projects/acme/web/', auth: 'Bearer sntrys_abc' }]);
+    expect(writes).toEqual([{ org: 'acme', project: 'web', sentryProjectId: '4501' }]);
+  });
+
+  it('refuses a project the token cannot read', async () => {
+    const { svc, writes } = withSentry(403, {});
+    await expect(
+      svc.upsertErrorTarget('p', { adapterId: 'sentry', config: { org: 'victim', project: 'web' }, token: 't' }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(writes).toEqual([]);
+  });
+
+  it('without any token, saves the slugs but no routable project id', async () => {
+    const { svc, writes, calls } = withSentry(200, { id: '1' });
+    await svc.upsertErrorTarget('p', { adapterId: 'sentry', config: { org: 'acme', project: 'web', sentryProjectId: '9' } });
+    expect(calls).toEqual([]);
+    expect(writes).toEqual([{ org: 'acme', project: 'web' }]);
   });
 });
 

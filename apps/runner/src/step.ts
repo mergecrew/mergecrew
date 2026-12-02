@@ -13,7 +13,9 @@ import {
   checkBlastRadius,
   clampBudgetForRun,
   computeRiskScore,
+  isTrustedOrgId,
   parsePackageJsonDiff,
+  usesOperatorDeployCredentials,
   resolveAgentByRef,
   ValidationError,
   type AgentDefinition,
@@ -55,11 +57,11 @@ import {
 import { gitStageAllAndList } from '@mergecrew/adapters-vcs';
 import { checkDeployAllowed, getLocalBranchStats, scanChangesetBeforePush } from './git-gates.js';
 import type { SandboxDriver, SandboxHandle } from '@mergecrew/sandbox-driver';
-import { GitHubProvider, getGitHubAppCredentials, type VcsProvider } from '@mergecrew/adapters-vcs';
+import { GitHubProvider, createBoundGitHubProvider, getGitHubAppCredentials, type VcsProvider } from '@mergecrew/adapters-vcs';
 import {
   AwsDirectProvider,
   ExternalCiProvider,
-  GitHubActionsProvider,
+  createBoundGitHubActionsProvider,
   VercelProvider,
   NetlifyProvider,
   RenderProvider,
@@ -387,7 +389,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // run's org in org_github_installations.
   const authorizeInstallation = installationAuthorizerForOrg(organizationId, withTenant);
   if (ghCreds) {
-    vcs = new GitHubProvider({ ...ghCreds, authorizeInstallation });
+    vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -408,7 +410,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     process.env.MERGECREW_DEMO_MODE === '1';
   const fetchConnectedRepo = async () => {
     const row = await withTenant(organizationId, (tx) =>
-      tx.connectedRepo.findUnique({ where: { projectId } }),
+      tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
     );
     if (!row) return null;
     return {
@@ -519,11 +521,22 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   );
 
   // Deploy adapter selection: pick the dev target, decide adapter from its config.
-  const dt = await withTenant(organizationId, (tx) =>
+  const dtRow = await withTenant(organizationId, (tx) =>
     tx.deployTarget.findFirst({ where: { projectId, kind: 'dev' } }),
   );
+  // Rows flagged by the installation-ownership migration / webhooks stay
+  // off until the owner reconfigures them.
+  const dt = dtRow && !dtRow.disabledAt ? dtRow : null;
   let deploy: DeployProvider | undefined;
-  if (dt?.adapterId === 'external-ci') {
+  if (dt && usesOperatorDeployCredentials(dt.adapterId) && !isTrustedOrgId(organizationId)) {
+    // vercel / netlify / render / aws-direct run with the operator's own
+    // credentials from env; a tenant's config must never steer those at
+    // a target of its choosing. Only trusted (operator) orgs get them.
+    logger.warn(
+      { deployTargetId: dt.id, adapterId: dt.adapterId },
+      'deploy adapter uses operator credentials and this org is not trusted; deploy disabled',
+    );
+  } else if (dt?.adapterId === 'external-ci') {
     // No vendor token / API call — adapter is a passthrough that returns
     // the configured URL. Always selectable; needs no env (#467).
     deploy = new ExternalCiProvider();
@@ -531,7 +544,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     // The deploy target carries its own installationId; same binding rule.
     const dtInstallationId = String((dt.config as { installationId?: unknown } | null)?.installationId ?? '');
     if (await withTenant(organizationId, (tx) => isInstallationBoundToOrg(tx, organizationId, dtInstallationId))) {
-      deploy = new GitHubActionsProvider({ ...ghCreds, authorizeInstallation });
+      deploy = createBoundGitHubActionsProvider({ ...ghCreds, authorizeInstallation });
     } else {
       logger.warn({ deployTargetId: dt.id }, 'github-actions deploy target installation is not bound to this org; deploy disabled');
     }
@@ -568,7 +581,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // surface as red dots in the timeline.
   let tracker: TrackerProvider | undefined;
   const trackerTarget = await withTenant(organizationId, (tx) =>
-    tx.trackerTarget.findUnique({ where: { projectId } }),
+    tx.trackerTarget.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (trackerTarget) {
     const tokenRow = await withTenant(organizationId, (tx) =>
@@ -588,7 +601,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           // the VCS provider mints for clone/PR; same scopes cover the
           // Issues API.
           const repo = await withTenant(organizationId, (tx) =>
-            tx.connectedRepo.findUnique({ where: { projectId } }),
+            tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
           );
           // Refuses any repo but the connected one; token is scoped to
           // that repo + issues and passes the org-binding check.
@@ -1147,7 +1160,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     if (vcs) {
       try {
         const repo = await withTenant(organizationId, (tx) =>
-          tx.connectedRepo.findUnique({ where: { projectId } }),
+          tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
         );
         const cs = await withTenant(organizationId, (tx) =>
           tx.changeset.findFirst({
@@ -1870,7 +1883,7 @@ async function openPendingChangesetPrs(opts: {
   const { organizationId, projectId, runId, workflowRunId, vcs, workspacePath, eventlog, logger, hasReviewerInLifecycle } = opts;
 
   const repo = await withTenant(organizationId, (tx) =>
-    tx.connectedRepo.findUnique({ where: { projectId } }),
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (!repo) return;
 
@@ -2253,7 +2266,7 @@ async function triggerPendingDevDeploys(opts: {
   const { organizationId, projectId, runId, workflowRunId, deploy, deployTarget, eventlog, logger, workspacePath } = opts;
 
   const connected = await withTenant(organizationId, (tx) =>
-    tx.connectedRepo.findUnique({ where: { projectId } }),
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (!connected) return;
   const baseBranch = effectiveBaseBranch(connected);
@@ -2922,7 +2935,7 @@ async function synthesizeAgentInput(
     );
     const dt = await withTenant(organizationId, (tx) =>
       tx.deployTarget.findFirst({
-        where: { projectId, kind: 'dev' },
+        where: { projectId, kind: 'dev', disabledAt: null },
         select: { id: true, adapterId: true, kind: true },
       }),
     );

@@ -10,7 +10,21 @@ import type {
   LogChunk,
 } from './types.js';
 
-interface GhActionsConfig {
+/**
+ * The only supported way to build a {@link GitHubActionsProvider}
+ * outside this package: `authorizeInstallation` is mandatory and must
+ * throw for an installation the caller's org doesn't own.
+ */
+export function createBoundGitHubActionsProvider(
+  cfg: GhActionsConfig & { authorizeInstallation: (installationId: string) => Promise<void> },
+): GitHubActionsProvider {
+  if (typeof cfg.authorizeInstallation !== 'function') {
+    throw new Error('createBoundGitHubActionsProvider: authorizeInstallation is required');
+  }
+  return new GitHubActionsProvider(cfg);
+}
+
+export interface GhActionsConfig {
   appId: string;
   privateKey: string;
   /**

@@ -93,30 +93,86 @@ const MAX_PAGES = 20;
  * access. Returns the installation's account login when found, `null`
  * when the user can't access it.
  */
+export interface UserInstallation {
+  installationId: string;
+  accountLogin: string | null;
+  /** 'User' | 'Organization' (GitHub's `target_type` / `account.type`). */
+  accountType: string | null;
+}
+
+function ghHeaders(userToken: string): Record<string, string> {
+  return {
+    accept: 'application/vnd.github+json',
+    authorization: `Bearer ${userToken}`,
+    'x-github-api-version': '2022-11-28',
+  };
+}
+
+/**
+ * `GET /user/installations` also lists installations the user can merely
+ * see (e.g. a read collaborator on one repo of an org installation), so
+ * listing alone isn't enough to own the installation. The binder must
+ * administer the account the App is installed on:
+ *   - a user account: the GitHub user *is* that account;
+ *   - an organization: the user is an active `admin` (owner) member
+ *     (`GET /user/memberships/orgs/{org}`; needs the App's
+ *     "Members: read" organization permission, otherwise GitHub answers
+ *     403 and this fails closed).
+ */
+export async function userAdministersInstallation(
+  cfg: GitHubOAuthConfig,
+  userToken: string,
+  inst: UserInstallation,
+  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+): Promise<boolean> {
+  const login = inst.accountLogin;
+  if (!login) return false;
+  if (inst.accountType === 'User') {
+    const r = await fetchImpl(new URL('/user', cfg.apiBaseUrl).toString(), { headers: ghHeaders(userToken) });
+    if (!r.ok) throw new GitHubVerifyError(`GET /user failed (${r.status})`);
+    const me = (await r.json()) as { login?: unknown };
+    return typeof me.login === 'string' && me.login.toLowerCase() === login.toLowerCase();
+  }
+  if (inst.accountType === 'Organization') {
+    const r = await fetchImpl(
+      new URL(`/user/memberships/orgs/${encodeURIComponent(login)}`, cfg.apiBaseUrl).toString(),
+      { headers: ghHeaders(userToken) },
+    );
+    if (r.status === 403 || r.status === 404) return false;
+    if (!r.ok) throw new GitHubVerifyError(`GET /user/memberships/orgs failed (${r.status})`);
+    const m = (await r.json()) as { role?: unknown; state?: unknown };
+    return m.role === 'admin' && m.state === 'active';
+  }
+  return false;
+}
+
 export async function findUserInstallation(
   cfg: GitHubOAuthConfig,
   userToken: string,
   installationId: string,
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
-): Promise<{ installationId: string; accountLogin: string | null } | null> {
+): Promise<UserInstallation | null> {
   for (let page = 1; page <= MAX_PAGES; page++) {
     const u = new URL('/user/installations', cfg.apiBaseUrl);
     u.searchParams.set('per_page', String(PER_PAGE));
     u.searchParams.set('page', String(page));
-    const r = await fetchImpl(u.toString(), {
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${userToken}`,
-        'x-github-api-version': '2022-11-28',
-      },
-    });
+    const r = await fetchImpl(u.toString(), { headers: ghHeaders(userToken) });
     if (!r.ok) throw new GitHubVerifyError(`GET /user/installations failed (${r.status})`);
     const j = (await r.json()) as { installations?: unknown };
     const list = Array.isArray(j.installations) ? j.installations : [];
-    for (const inst of list as Array<{ id?: unknown; account?: { login?: unknown } | null }>) {
+    for (const inst of list as Array<{
+      id?: unknown;
+      target_type?: unknown;
+      account?: { login?: unknown; type?: unknown } | null;
+    }>) {
       if (String(inst?.id) === installationId) {
         const login = inst.account?.login;
-        return { installationId, accountLogin: typeof login === 'string' ? login : null };
+        const type = inst.target_type ?? inst.account?.type;
+        return {
+          installationId,
+          accountLogin: typeof login === 'string' ? login : null,
+          accountType: typeof type === 'string' ? type : null,
+        };
       }
     }
     if (list.length < PER_PAGE) return null;

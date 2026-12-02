@@ -2,12 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
-import { GitHubActionsProvider } from '@mergecrew/adapters-deploy';
+import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
-import { installationAuthorizer } from '../../common/installation-authorizer.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
+import { githubActionsProviderForOrg } from '../../common/github-actions-provider.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 export interface SmokeTestResult {
@@ -75,13 +75,8 @@ export class SmokeTestService {
     }
 
     // Both providers refuse installations not bound to this org.
-    const authorizeInstallation = installationAuthorizer(this.prisma, t.organizationId);
-    const vcs = new GitHubProvider({ ...creds, authorizeInstallation });
-    const deploy = new GitHubActionsProvider({
-      appId: creds.appId,
-      privateKey: creds.privateKey,
-      authorizeInstallation,
-    });
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, creds);
+    const deploy = githubActionsProviderForOrg(this.prisma, t.organizationId, creds);
 
     const branch = `mergecrew-smoke/${new Date().toISOString().replace(/[:.]/g, '-')}`;
     const correlationId = `smoke-${Date.now().toString(36)}`;

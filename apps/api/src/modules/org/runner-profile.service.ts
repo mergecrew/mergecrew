@@ -104,6 +104,19 @@ export class RunnerProfileService {
       });
     }
 
+    // fargate_byo assumes the tenant's role with the operator's own AWS
+    // credentials; a role in an account the operator's principal can
+    // reach without an ExternalId condition would hand the tenant the
+    // operator's AWS. Trusted orgs only until launches use a dedicated
+    // cross-account-only principal.
+    if (input.kind === 'fargate_byo' && !isTrustedOrgId(ctx.organizationId)) {
+      throw new ForbiddenException({
+        code: 'NOT_TRUSTED',
+        message:
+          'the fargate_byo runner is not available for this org; use the agent or github_actions runner, or ask the operator to add the org id to MERGECREW_TRUSTED_ORG_IDS',
+      });
+    }
+
     // For fargate_byo, validate that we have at least the role ARN
     // even if the orchestrator's dispatcher isn't live yet (#769).
     // Keeps half-configured profiles out of the DB.

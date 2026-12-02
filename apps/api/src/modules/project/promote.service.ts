@@ -3,11 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execa, type ExecaError } from 'execa';
-import { GitHubProvider, type ConnectedRepoRef, type VcsProvider } from '@mergecrew/adapters-vcs';
+import { type ConnectedRepoRef, type VcsProvider } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, Prisma, type PromoteRun } from '@mergecrew/db';
 import { NotFoundError, ValidationError, interpolateTagPattern } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
-import { installationAuthorizer } from '../../common/installation-authorizer.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 interface ApprovedChangeset {
@@ -217,10 +217,9 @@ export class PromoteService {
       prNumber: r.prNumber as number,
     }));
 
-    const vcs = new GitHubProvider({
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, {
       appId: process.env.GITHUB_APP_ID!,
       privateKey: process.env.GITHUB_APP_PRIVATE_KEY!,
-      authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId),
     });
     const repoRef = {
       installationId: project.connectedRepo.installationId,
