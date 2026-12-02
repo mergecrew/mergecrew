@@ -129,9 +129,18 @@ and refuses to use installations that aren't bound to the caller's org:
 - `GET /v1/orgs/:slug/projects/:p/installation-repos/:id`,
   `POST /v1/orgs/:slug/projects/:p/connect-repo` and GitHub Actions deploy
   targets return **403** for an installation not bound to the org.
-- The runner refuses to mint installation tokens for a connected repo
-  (or GitHub Actions deploy target) whose installation isn't bound to the
-  repo's org.
+- `connect-repo` looks the repo up in the installation's own repo list
+  (GitHub App API) and stores GitHub's repo id, `owner/name` and default
+  branch, not the values the client sent. A repo the installation can't
+  access returns **403**.
+- A `github-issues` tracker can only target the project's connected repo
+  (case-insensitive); anything else returns **403**.
+- Every service that mints installation tokens (runner clone / push /
+  PRs / tracker / deploy, and the API's changeset diff, rollback, drop,
+  lifecycle PR, promote, inception and smoke test, plus the
+  orchestrator's `mergecrew.yaml` sync) checks the binding against the
+  repo's org first. Tokens are scoped to the single repository, and the
+  runner's tracker refuses a tracker repo that isn't the connected repo.
 - The `manual` placeholder installation is accepted only in dev mode
   (`MERGECREW_DEV_AUTO_LOGIN=true`, which defaults to true when
   `NODE_ENV` isn't `production`).

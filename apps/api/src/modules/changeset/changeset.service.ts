@@ -3,6 +3,7 @@ import { NotFoundError, GateRequiredError, ValidationError, type DecisionKind } 
 import { GitHubProvider, getGitHubAppCredentials, type PullRequestFile } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
+import { installationAuthorizer } from '../../common/installation-authorizer.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
@@ -196,7 +197,7 @@ export class ChangesetService {
     if (!creds) {
       throw new ValidationError('GitHub App not configured on this server');
     }
-    const provider = new GitHubProvider(creds);
+    const provider = new GitHubProvider({ ...creds, authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId) });
     const files = await provider.getPullRequestFiles(
       {
         installationId: repo.installationId,
@@ -251,7 +252,7 @@ export class ChangesetService {
     if (!creds) {
       throw new ValidationError('GitHub App not configured on this server');
     }
-    const provider = new GitHubProvider(creds);
+    const provider = new GitHubProvider({ ...creds, authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId) });
     const repoRef = {
       installationId: repo.installationId,
       repoId: repo.repoId ?? undefined,
@@ -374,6 +375,7 @@ export class ChangesetService {
     const provider = new GitHubProvider({
       appId: process.env.GITHUB_APP_ID,
       privateKey: process.env.GITHUB_APP_PRIVATE_KEY,
+      authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId),
     });
     const repoRef = {
       installationId: repo.installationId,

@@ -7,6 +7,7 @@ import { GitHubActionsProvider } from '@mergecrew/adapters-deploy';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
+import { installationAuthorizer } from '../../common/installation-authorizer.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 export interface SmokeTestResult {
@@ -73,10 +74,13 @@ export class SmokeTestService {
       );
     }
 
-    const vcs = new GitHubProvider(creds);
+    // Both providers refuse installations not bound to this org.
+    const authorizeInstallation = installationAuthorizer(this.prisma, t.organizationId);
+    const vcs = new GitHubProvider({ ...creds, authorizeInstallation });
     const deploy = new GitHubActionsProvider({
       appId: creds.appId,
       privateKey: creds.privateKey,
+      authorizeInstallation,
     });
 
     const branch = `mergecrew-smoke/${new Date().toISOString().replace(/[:.]/g, '-')}`;

@@ -15,13 +15,18 @@ export function TrackerForm({
   slug,
   projectSlug,
   initial,
+  connectedRepoFullName,
 }: {
   slug: string;
   projectSlug: string;
   initial: TrackerState | null;
+  /** GitHub Issues can only track the connected repo; prefill it. */
+  connectedRepoFullName?: string | null;
 }) {
   const [adapterId, setAdapterId] = useState(initial?.adapterId ?? 'github-issues');
-  const [repoFullName, setRepoFullName] = useState(String(initial?.config?.repoFullName ?? ''));
+  const [repoFullName, setRepoFullName] = useState(
+    String(initial?.config?.repoFullName ?? connectedRepoFullName ?? ''),
+  );
   const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
@@ -107,7 +112,7 @@ export function TrackerForm({
             <span className="block text-ink-2">Repository (owner/repo)</span>
             <input
               className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
-              placeholder="acme/webapp"
+              placeholder={connectedRepoFullName ?? 'acme/webapp'}
               value={repoFullName}
               onChange={(e) => setRepoFullName(e.target.value)}
             />

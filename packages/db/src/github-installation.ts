@@ -53,3 +53,28 @@ export async function assertInstallationBoundToOrg(
     throw new InstallationNotBoundError(installationId);
   }
 }
+
+/**
+ * Case-insensitive `owner/name` equality (GitHub treats both segments
+ * case-insensitively). Blank or malformed names never match.
+ */
+export function sameRepoFullName(a: string | null | undefined, b: string | null | undefined): boolean {
+  const re = /^[^/\s]+\/[^/\s]+$/;
+  if (!a || !b || !re.test(a) || !re.test(b)) return false;
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * The `authorizeInstallation` hook for `GitHubProvider` /
+ * `GitHubActionsProvider`: refuses (throws
+ * {@link InstallationNotBoundError}) any installation not bound to
+ * `organizationId`. `withTenantFn` runs the lookup under the org's RLS
+ * context.
+ */
+export function installationAuthorizerForOrg(
+  organizationId: string,
+  withTenantFn: <T>(orgId: string, fn: (tx: InstallationBindingReader) => Promise<T>) => Promise<T>,
+): (installationId: string) => Promise<void> {
+  return (installationId) =>
+    withTenantFn(organizationId, (tx) => assertInstallationBoundToOrg(tx, organizationId, installationId));
+}

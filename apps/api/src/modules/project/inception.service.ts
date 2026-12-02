@@ -7,6 +7,7 @@ import { effectiveBaseBranch } from '@mergecrew/db';
 import { ValidationError } from '@mergecrew/domain';
 import { runInception, type InceptionResult } from '@mergecrew/inception';
 import { PrismaService } from '../../common/prisma.service.js';
+import { installationAuthorizer } from '../../common/installation-authorizer.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 /**
@@ -49,7 +50,7 @@ export class InceptionService {
       );
     }
 
-    const vcs = new GitHubProvider(creds);
+    const vcs = new GitHubProvider({ ...creds, authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId) });
 
     const workspace = await mkdtemp(path.join(tmpdir(), 'mergecrew-inception-'));
     try {

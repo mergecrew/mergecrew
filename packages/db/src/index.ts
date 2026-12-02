@@ -4,6 +4,8 @@ export {
   isInstallationBoundToOrg,
   assertInstallationBoundToOrg,
   InstallationNotBoundError,
+  installationAuthorizerForOrg,
+  sameRepoFullName,
   type InstallationBindingReader,
 } from './github-installation.js';
 export {

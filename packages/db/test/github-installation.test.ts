@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   assertInstallationBoundToOrg,
   InstallationNotBoundError,
+  installationAuthorizerForOrg,
   isInstallationBoundToOrg,
+  sameRepoFullName,
   type InstallationBindingReader,
 } from '../src/github-installation.js';
 
@@ -72,5 +74,28 @@ describe('assertInstallationBoundToOrg', () => {
     await expect(assertInstallationBoundToOrg(tx, ORG_B, '111')).rejects.toBeInstanceOf(
       InstallationNotBoundError,
     );
+  });
+});
+
+describe('installationAuthorizerForOrg', () => {
+  const rows = [{ organizationId: ORG_A, installationId: '111', suspendedAt: null }];
+  const withTenantFn = async <T>(_orgId: string, fn: (tx: InstallationBindingReader) => Promise<T>) => fn(fakeTx(rows));
+
+  it('allows the owning org and refuses any other', async () => {
+    await expect(installationAuthorizerForOrg(ORG_A, withTenantFn)('111')).resolves.toBeUndefined();
+    await expect(installationAuthorizerForOrg(ORG_B, withTenantFn)('111')).rejects.toBeInstanceOf(
+      InstallationNotBoundError,
+    );
+  });
+});
+
+describe('sameRepoFullName', () => {
+  it('compares owner/name case-insensitively and rejects malformed names', () => {
+    expect(sameRepoFullName('ThiagoTigaz/ClaudeDvan', 'thiagotigaz/claudedvan')).toBe(true);
+    expect(sameRepoFullName('acme/shop', 'acme/shop2')).toBe(false);
+    expect(sameRepoFullName('acme/shop', 'evil/shop')).toBe(false);
+    expect(sameRepoFullName('', '')).toBe(false);
+    expect(sameRepoFullName(null, 'a/b')).toBe(false);
+    expect(sameRepoFullName('a/b/c', 'a/b/c')).toBe(false);
   });
 });
