@@ -5,6 +5,7 @@ import { TopBar } from '@/components/shell/topbar';
 import { ProjectSidebar } from '@/components/shell/sidebar';
 import { AppShell } from '@/components/shell/app-shell';
 import { UserMenu } from '@/components/user-menu';
+import { RememberVisit } from '@/components/remember-visit';
 
 type Project = {
   name: string;
@@ -70,6 +71,7 @@ export default async function ProjectLayout({
         />
       }
     >
+      {project && <RememberVisit orgSlug={slug} projectSlug={projectSlug} />}
       {children}
     </AppShell>
   );

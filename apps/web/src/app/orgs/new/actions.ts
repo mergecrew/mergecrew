@@ -12,32 +12,31 @@ import { requireSession } from '@/lib/session';
  * the same `action` prop into the shared `<CreateOrgForm>` client
  * component without each page hand-rolling its own.
  *
- * After org creation, land in the seeded read-only `demo-saas`
- * project (#440) — the inverted FTE entry point. The wizard is the
- * "skip" path for operators ready to wire their own repo. Fall back
- * to the org home if no demo was seeded (self-hoster opted out via
- * `MERGECREW_SEED_DEMO_PROJECT=0`).
+ * The demo project is opt-in (#955): the form's "Include a demo project"
+ * box sends `includeDemo`. When it was ticked and the API seeded one,
+ * land in it; otherwise land on the org home, whose empty state walks
+ * through setting up the first project (and can still add the demo).
  */
 export async function createOrgAction(formData: FormData): Promise<void> {
   const name = String(formData.get('name') ?? '').trim();
   const slug = String(formData.get('slug') ?? '').trim();
+  const includeDemo = formData.get('includeDemo') === '1';
   if (!name || !slug) return;
   const session = await requireSession();
   await api(`/v1/orgs`, {
     method: 'POST',
-    body: JSON.stringify({ name, slug }),
+    body: JSON.stringify({ name, slug, includeDemo }),
     session,
   });
-  // Probe for the demo project on the freshly-created org. If the
-  // API seeded one (default), redirect into it; otherwise fall back
-  // to the org home so the user still sees the wizard/setup card.
-  const projects = await api<{ items: Array<{ slug: string; demo: boolean }> }>(
-    `/v1/orgs/${slug}/projects`,
-    { session },
-  ).catch(() => ({ items: [] as Array<{ slug: string; demo: boolean }> }));
-  const demo = projects.items.find((p) => p.demo);
-  if (demo) {
-    redirect(`/orgs/${slug}/projects/${demo.slug}`);
+  if (includeDemo) {
+    const projects = await api<{ items: Array<{ slug: string; demo: boolean }> }>(
+      `/v1/orgs/${slug}/projects`,
+      { session },
+    ).catch(() => ({ items: [] as Array<{ slug: string; demo: boolean }> }));
+    const demo = projects.items.find((p) => p.demo);
+    if (demo) {
+      redirect(`/orgs/${slug}/projects/${demo.slug}`);
+    }
   }
   redirect(`/orgs/${slug}`);
 }
