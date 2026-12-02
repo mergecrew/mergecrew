@@ -91,11 +91,11 @@ agents:
   # REVIEW_LOOP_CAP, and the PR is marked ready only once every applicable
   # reviewer approved. See docs/03-infrastructure/18-multi-agent.md.
   #
-  #   electrical-reviewer:
+  #   security-reviewer:
   #     kind: Reviewer
   #     skills: [repo.read_file, repo.list_paths, repo.search]
   #     runWhen:
-  #       changedPaths: ["src/power/**", "src/**/wiring*.ts"]
+  #       changedPaths: ["apps/*/src/auth/**", "apps/*/src/billing/**"]
   #     budget: { usd: 1 }
   #
   # Trusted-only intake (GitHub Issues). tracker.list_issues /
@@ -391,7 +391,7 @@ agents:
       - repo.git.commit
 skills: {}
 # Budget profiles: per-task budgets. A task picks one with a leading tag in
-# its intent body ("[research] Compare roof fans"); untagged tasks use
+# its intent body ("[research] Compare queue libraries"); untagged tasks use
 # "default" when it is defined, otherwise agent budgets apply unchanged.
 # Agent overrides apply to that run only ({ usd, tokens } caps the agent
 # per step and per run; or give { budget, runBudget }). "run" caps the whole
