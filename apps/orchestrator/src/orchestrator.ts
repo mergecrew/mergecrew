@@ -1363,7 +1363,14 @@ export class Orchestrator {
       await handleSentryWebhook({ payload: data?.event, logger: this.deps.logger });
       return;
     }
-    // Other webhooks feed the Discovery agent's input on the next run.
+    // GitHub (pull_request, issues, issue_comment, …) and Linear events
+    // are intentionally a no-op here: agents read GitHub only through the
+    // tracker / VCS adapters at step time, which enforce trusted-only
+    // intake. Anything that starts consuming GitHub webhook payloads as
+    // agent input MUST first gate the item with `GitHubTrustGate`
+    // (`@mergecrew/domain` github-trust): author with write access or the
+    // mergecrew App, or the approval label applied by such a user; and
+    // drop comments from anyone else. Fail closed on API errors.
   }
 
   // ─── Digest ─────────────────────────────────────────────────────────────

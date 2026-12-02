@@ -4,6 +4,9 @@ import { useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
 import { upsertTrackerAction, deleteTrackerAction, testTrackerAction } from './tracker-actions';
 
+/** Mirrors `DEFAULT_APPROVAL_LABEL` in @mergecrew/domain (github-trust). */
+const DEFAULT_APPROVAL_LABEL = 'mergecrew:ready';
+
 interface TrackerState {
   id: string;
   adapterId: string;
@@ -28,6 +31,7 @@ export function TrackerForm({
     String(initial?.config?.repoFullName ?? connectedRepoFullName ?? ''),
   );
   const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
+  const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
     null | { ok: true; sample?: unknown } | { ok: false; error: string }
@@ -40,7 +44,7 @@ export function TrackerForm({
     setTestResult(null);
     startTransition(async () => {
       const config: Record<string, unknown> = isGithub
-        ? { repoFullName }
+        ? { repoFullName, ...(approvalLabel.trim() ? { approvalLabel: approvalLabel.trim() } : {}) }
         : { ...(teamId ? { teamId } : {}) };
       await upsertTrackerAction(slug, projectSlug, {
         adapterId,
@@ -129,6 +133,29 @@ export function TrackerForm({
           </label>
         )}
       </div>
+
+      {isGithub && (
+        <div className="space-y-2">
+          <label className="block text-sm">
+            <span className="block text-ink-2">Approval label (trusted-only intake)</span>
+            <input
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono sm:w-1/2"
+              placeholder={DEFAULT_APPROVAL_LABEL}
+              maxLength={50}
+              value={approvalLabel}
+              onChange={(e) => setApprovalLabel(e.target.value)}
+            />
+          </label>
+          <p className="text-xs text-muted">
+            Agents only work on issues and pull requests that were opened by someone with admin,
+            maintain or write access to the repo (or by mergecrew itself), or that carry the{' '}
+            <span className="font-mono">{approvalLabel.trim() || DEFAULT_APPROVAL_LABEL}</span> label
+            added by such a person. A label added by anyone else doesn&apos;t count. Comments from
+            other users are hidden from agents. If GitHub can&apos;t confirm who someone is, the item
+            is skipped.
+          </p>
+        </div>
+      )}
 
       <label className="block text-sm">
         <span className="block text-ink-2">

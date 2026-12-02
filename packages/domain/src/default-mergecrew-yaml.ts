@@ -82,6 +82,16 @@ lifecycle:
       - "**/migrations/**"
       - "**/.env*"
 agents:
+  # Trusted-only intake (GitHub Issues). tracker.list_issues /
+  # tracker.get_issue / tracker.comment_issue only see issues that were
+  #   (a) opened by someone with admin, maintain or write access to the
+  #       repo, or by the mergecrew GitHub App itself, or
+  #   (b) labeled with the project's approval label (default
+  #       "mergecrew:ready"; Project settings → Issue tracker) where the
+  #       latest "labeled" event for it was by someone who passes (a).
+  # Comments from anyone else are hidden ("N comments from other users
+  # hidden"). Pull requests from outside contributors are refused the
+  # same way. Any GitHub API error makes the item ineligible.
   discovery:
     kind: Discovery
     description: |
@@ -93,7 +103,8 @@ agents:
       working on today.
 
       Use the bound tools to:
-        1. List recent open issues from the tracker.
+        1. List recent open issues from the tracker (only issues a
+           maintainer opened or approved are returned).
         2. List recent production errors.
         3. Recall any relevant notes from prior runs.
 
@@ -311,6 +322,10 @@ agents:
       - tracker.create_issue
       - memory.recall
       - memory.store
+  # BugTriage files issues as the mergecrew App, so the issues it opens
+  # pass trusted-only intake and come back to Discovery. Issues opened by
+  # outside users are never picked up until a maintainer applies the
+  # approval label (see the note above "discovery").
   bug_triage:
     kind: BugTriage
     description: |

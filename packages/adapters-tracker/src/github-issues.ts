@@ -1,7 +1,14 @@
 import { Octokit } from '@octokit/rest';
+import {
+  GitHubTrustGate,
+  IneligibleGitHubItemError,
+  type GitHubIssueEvent,
+  type TrustCache,
+} from '@mergecrew/domain';
 import type {
   CreateIssueInput,
   Issue,
+  IssueDetail,
   ListIssuesQuery,
   TrackerProvider,
 } from './types.js';
@@ -9,40 +16,127 @@ import type {
 interface GitHubIssuesConfig {
   installationToken: string;
   repoFullName: string;
+  /** Trusted-only intake approval label (default `mergecrew:ready`). */
+  approvalLabel?: string | null;
+  /** The App's bot login (default `${GITHUB_APP_SLUG ?? 'mergecrew'}[bot]`). */
+  appBotLogin?: string | null;
+  /** Share across the steps of a run so permission lookups are cached per run. */
+  trustCache?: TrustCache;
+  /** Overridable in tests. */
+  octokit?: Octokit;
 }
 
+/** Pages of 100 scanned by list_issues before giving up on finding `max` eligible issues. */
+const MAX_LIST_PAGES = 5;
+
+/**
+ * GitHub Issues tracker with trusted-only intake: every issue handed to
+ * an agent (list, get, comment) must pass `GitHubTrustGate` — opened by
+ * someone with write access (or the App itself), or approved with the
+ * project's label by such a person. Comments from untrusted authors are
+ * hidden. Any API error while checking makes the issue ineligible.
+ */
 export class GitHubIssuesProvider implements TrackerProvider {
   readonly id = 'github-issues' as const;
   private kit: Octokit;
   private owner: string;
   private name: string;
+  readonly trust: GitHubTrustGate;
 
   constructor(private cfg: GitHubIssuesConfig) {
-    this.kit = new Octokit({ auth: cfg.installationToken });
+    this.kit = cfg.octokit ?? new Octokit({ auth: cfg.installationToken });
     const [owner, name] = cfg.repoFullName.split('/');
     if (!owner || !name) throw new Error(`bad repoFullName ${cfg.repoFullName}`);
     this.owner = owner;
     this.name = name;
+    this.trust = new GitHubTrustGate(
+      {
+        getPermission: async (login) => {
+          const r = await this.kit.request('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
+            owner: this.owner,
+            repo: this.name,
+            username: login,
+          });
+          const d = r.data as { role_name?: string | null; permission?: string | null };
+          return d.role_name ?? d.permission ?? null;
+        },
+        listIssueEvents: async (number) =>
+          (await this.kit.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', {
+            owner: this.owner,
+            repo: this.name,
+            issue_number: number,
+            per_page: 100,
+          })) as GitHubIssueEvent[],
+      },
+      { approvalLabel: cfg.approvalLabel, appBotLogin: cfg.appBotLogin },
+      cfg.trustCache,
+    );
   }
 
   async listIssues(q: ListIssuesQuery): Promise<Issue[]> {
-    const r = await this.kit.issues.listForRepo({
-      owner: this.owner,
-      repo: this.name,
-      state: q.status === 'closed' ? 'closed' : 'open',
-      per_page: q.max ?? 50,
-    });
-    return r.data
-      .filter((i: any) => !i.pull_request)
-      .map((i: any) => ({
-        id: String(i.number),
-        title: i.title,
-        body: i.body ?? '',
-        status: i.state,
-        url: i.html_url,
-        labels: (i.labels ?? []).map((l: any) => (typeof l === 'string' ? l : l.name)),
-        createdAt: i.created_at,
-      }));
+    const max = Math.max(1, Math.min(q.max ?? 50, 100));
+    const out: Issue[] = [];
+    for (let page = 1; page <= MAX_LIST_PAGES && out.length < max; page++) {
+      const r = await this.kit.issues.listForRepo({
+        owner: this.owner,
+        repo: this.name,
+        state: q.status === 'closed' ? 'closed' : 'open',
+        per_page: 100,
+        page,
+      });
+      for (const i of r.data as any[]) {
+        if (i.pull_request) continue;
+        const e = await this.trust.eligibility(i);
+        if (!e.eligible) continue;
+        out.push({ ...toIssue(i), trustedVia: e.via });
+        if (out.length >= max) break;
+      }
+      if (r.data.length < 100) break;
+    }
+    return out;
+  }
+
+  /** Throws `IneligibleGitHubItemError` unless the issue passes intake. */
+  private async eligibleIssue(id: string): Promise<{ raw: any; via: 'author' | 'approval_label' }> {
+    const number = Number(id);
+    if (!Number.isInteger(number) || number <= 0) throw new Error(`bad issue id ${id}`);
+    let raw: any;
+    try {
+      raw = (await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })).data;
+    } catch {
+      // Fail-closed: can't read it → can't vouch for it.
+      throw new IneligibleGitHubItemError('issue', id, this.trust.approvalLabel);
+    }
+    const e = await this.trust.eligibility(raw);
+    if (!e.eligible) throw new IneligibleGitHubItemError(raw.pull_request ? 'pull request' : 'issue', id, this.trust.approvalLabel);
+    return { raw, via: e.via };
+  }
+
+  async getIssue(id: string): Promise<IssueDetail> {
+    const { raw, via } = await this.eligibleIssue(id);
+    let comments: any[];
+    try {
+      comments = await this.kit.paginate(this.kit.issues.listComments, {
+        owner: this.owner,
+        repo: this.name,
+        issue_number: Number(id),
+        per_page: 100,
+      });
+    } catch {
+      comments = [];
+    }
+    const f = await this.trust.filterComments(comments);
+    return {
+      ...toIssue(raw),
+      trustedVia: via,
+      comments: f.comments.map((c: any) => ({
+        author: c.user?.login ?? '',
+        body: c.body ?? '',
+        createdAt: c.created_at,
+      })),
+      hiddenComments: f.hidden,
+      ...(f.note ? { note: f.note } : {}),
+    };
   }
 
   async createIssue(input: CreateIssueInput): Promise<Issue> {
@@ -61,10 +155,12 @@ export class GitHubIssuesProvider implements TrackerProvider {
       url: r.data.html_url,
       labels: input.labels ?? [],
       createdAt: r.data.created_at,
+      author: r.data.user?.login,
     };
   }
 
   async commentIssue(id: string, body: string): Promise<void> {
+    await this.eligibleIssue(id);
     await this.kit.issues.createComment({
       owner: this.owner,
       repo: this.name,
@@ -72,4 +168,17 @@ export class GitHubIssuesProvider implements TrackerProvider {
       body,
     });
   }
+}
+
+function toIssue(i: any): Issue {
+  return {
+    id: String(i.number),
+    title: i.title,
+    body: i.body ?? '',
+    status: i.state,
+    url: i.html_url,
+    labels: (i.labels ?? []).map((l: any) => (typeof l === 'string' ? l : l.name)),
+    createdAt: i.created_at,
+    author: i.user?.login,
+  };
 }

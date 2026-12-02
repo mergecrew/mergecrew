@@ -212,6 +212,46 @@ org. Installation ids used by several orgs are left unbound (the
 migration prints a `NOTICE` for each); repos on them stop working until
 the legitimate owner re-runs **Install GitHub App** from their org.
 
+## Trusted-only intake (issues and pull requests)
+
+On a public repo anyone can open issues, comment and open fork PRs.
+Mergecrew only feeds GitHub content to agents when someone who can
+already change the repo vouches for it. An issue or PR is **eligible**
+when either:
+
+- **(a) trusted author:** its author has `admin`, `maintain` or `write`
+  permission on the repo
+  (`GET /repos/{owner}/{repo}/collaborators/{user}/permission`), or is
+  the mergecrew App's bot user (`<GITHUB_APP_SLUG>[bot]`); or
+- **(b) trusted approval:** it carries the project's **approval label**
+  (default `mergecrew:ready`; set it under Project settings → Issue
+  tracker). The label must also have been applied by someone who
+  passes (a), judged by the most recent `labeled` event for that label.
+  A label added by anyone else doesn't count. Removing the label makes
+  the item ineligible again.
+
+Where it is enforced:
+
+- `tracker.list_issues` returns only eligible issues.
+- `tracker.get_issue` and `tracker.comment_issue` refuse ineligible
+  issues.
+- `tracker.get_issue` returns only comments whose author passes (a).
+  The others are counted as "N comments from other users hidden".
+- `repo.git.comment_pr` and `repo.git.revert_pr` refuse ineligible pull
+  requests. Mergecrew's own PRs are authored by the App bot, so the
+  Reviewer can still read and comment on them.
+- The web skills (`web.fetch_url`, `web.screenshot_url`, …) refuse
+  GitHub issue, PR and discussion URLs, as well as the issues / pulls /
+  GraphQL APIs. Agents can't use them to route around the tracker.
+- GitHub webhooks (`pull_request`, `issues`, `issue_comment`) are not
+  used as agent input. Any future consumer must apply the same gate
+  (`GitHubTrustGate` in `@mergecrew/domain`).
+
+It fails closed: if the permission or events API errors, the item (or
+comment) is treated as ineligible. Permission lookups are cached per
+run. The rule applies with the App token and with a user-supplied
+`TRACKER_TOKEN`.
+
 ## 5. Verify
 
 1. Sign in to mergecrew, open the wizard, advance to **Step 3: Connect

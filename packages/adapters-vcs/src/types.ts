@@ -198,6 +198,14 @@ export interface VcsProvider {
   push(workspace: string, branch: string, repo: ConnectedRepoRef, opts?: PushOpts): Promise<void>;
 
   openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest>;
+  /**
+   * Trusted-only intake for pull requests (GitHub): throws unless the PR
+   * was opened by someone with write access (or the mergecrew App), or
+   * carries the approval label applied by such a person. Agent skills
+   * that act on a PR by number call this first. Adapters without it
+   * don't enforce intake.
+   */
+  assertPullRequestEligible?(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
   commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void>;
   /**
    * Post a structured PR review (#419, V2.al). Used by the runner to
