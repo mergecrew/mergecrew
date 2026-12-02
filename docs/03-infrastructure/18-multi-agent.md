@@ -104,6 +104,8 @@ flowchart LR
 - The draft PR is flipped to ready only when every applicable reviewer approved the current diff (an approve step finished after the latest coder step). The reviewer that approves last flips it. Each verdict is posted on the PR under the agent's name.
 - Each specialist has its own `budget` / `runBudget`: run spend is counted per agent, not per kind, so specialists don't eat into the reviewer's `runBudget`.
 
+**Opening cited links from a reviewer.** Reviewers are a read-only kind, so `write_external` skills such as `web.fetch_url` are hidden from them. A source checker can opt in by binding it with a per-step cap: `- name: web.fetch_url` / `config: { maxUses: 12 }`. Without the cap it stays hidden. Capped calls are GET-only (a call with custom headers is refused), go through the egress allowlist and the outbound secret scan like any web skill, and once the cap is used up further calls are refused with a message telling the agent to carry on. `config.maxUses` works the same for any client-executed skill.
+
 On the run page a specialist step is labelled `Reviewer · <agent name>`, and a skipped step shows a `skipped` pill with the reason.
 
 **Validation.** Save-time validation (API, editor, repo sync) rejects a workflow that names an agent that is neither defined under `agents:` nor built in (`planner`, `coder`, `reviewer` and the default roster agents), and any glob that is empty, absolute, uses `..` or `\`, or has unbalanced `[]` / `{}` / `()`. Errors point at the exact path and line, e.g. `agents.source-checker.runWhen.changedPaths.1: invalid glob "/data/catalog*.csv": globs are repo-relative; drop the leading "/"`.

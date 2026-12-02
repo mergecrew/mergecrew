@@ -2816,7 +2816,12 @@ async function synthesizeAgentInput(
     return {
       runId,
       agentRef,
-      instruction: `You are the Reviewer agent. Decide whether the diff is ready for PR open.`,
+      // Specialist reviewers (a Reviewer-kind agent under another ref)
+      // review for what their own system prompt covers.
+      instruction:
+        agentRef === 'reviewer'
+          ? `You are the Reviewer agent. Decide whether the diff is ready for PR open.`
+          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`,
       planMarkdown,
       changeset: cs
         ? {
