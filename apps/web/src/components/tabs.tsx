@@ -22,16 +22,19 @@ export function TabStrip({
   active,
   pathname,
   className,
+  label = 'Settings sections',
 }: {
   tabs: TabDef[];
   active: string;
   pathname: string;
   className?: string;
+  /** Accessible name for the tab list. */
+  label?: string;
 }) {
   return (
     <nav
       role="tablist"
-      aria-label="Settings sections"
+      aria-label={label}
       className={clsx('flex flex-wrap gap-1 border-b border-hair', className)}
     >
       {tabs.map((t) => {

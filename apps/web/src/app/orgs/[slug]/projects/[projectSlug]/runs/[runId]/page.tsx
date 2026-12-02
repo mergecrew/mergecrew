@@ -20,6 +20,9 @@ import { LiveTimeline, ReplayTimeline } from './live-timeline';
 import { ForceCancelButton } from './cancel-button';
 import { DiscoveryDirectionsPicker, type DiscoveryDirection } from './discovery-directions-picker';
 import { LocalTime } from '@/components/local-time';
+import { TabStrip } from '@/components/tabs';
+import { buildRunStory, type StoryChangeset, type StoryIntent } from '@/lib/run-story';
+import { RunStoryView } from './run-story';
 
 interface ToolCall {
   id: string;
@@ -81,6 +84,8 @@ interface RunDetail {
     finishedAt: string | null;
     metadata: Record<string, unknown>;
   };
+  /** The task the run picked up (absent on older API versions). */
+  intent?: StoryIntent | null;
   workflows: Workflow[];
 }
 
@@ -115,6 +120,9 @@ export default async function RunPage({
   const { slug, projectSlug, runId } = await params;
   const sp = (await searchParams) ?? {};
   const replayMode = sp.replayMode === '1' || sp.replayMode === 'true';
+  // Story (default) reads like a summary; Raw keeps the full machine log.
+  const tab = sp.tab === 'raw' ? 'raw' : 'story';
+  const runPath = `/orgs/${slug}/projects/${projectSlug}/runs/${runId}`;
   const session = await requireSession();
   const detail = await apiOr404<RunDetail>(
     `/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/full`,
@@ -130,7 +138,25 @@ export default async function RunPage({
     { session },
   ).catch(() => null);
 
+  const changesets = await api<{ items: StoryChangeset[] }>(
+    `/v1/orgs/${slug}/projects/${projectSlug}/changesets?run_id=${encodeURIComponent(runId)}`,
+    { session },
+  ).catch(() => ({ items: [] as StoryChangeset[] }));
+
   const streamUrl = `/api/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/timeline/stream`;
+  const story = buildRunStory({
+    run: detail.run,
+    workflows: detail.workflows,
+    intent: detail.intent ?? null,
+    changesets: changesets.items,
+    events: initial.items,
+  });
+  // The Story's live refresh only needs events newer than what this
+  // render already saw, so skip the stream's backfill.
+  const lastEventId = initial.items.length > 0 ? initial.items[initial.items.length - 1]?.id : undefined;
+  const storyStreamUrl = lastEventId
+    ? `${streamUrl}?lastEventId=${encodeURIComponent(String(lastEventId))}`
+    : streamUrl;
   const totals = computeTotals(detail);
   const budgetProfile = runBudgetProfile(detail.run.metadata);
   const runFailureReason =
@@ -186,8 +212,20 @@ export default async function RunPage({
           { label: 'Runs', href: `/orgs/${slug}/projects/${projectSlug}/runs` },
           { label: runId.slice(0, 8) },
         ]}
-        title="Run detail"
+        title={story.title}
         meta={
+          tab === 'story' ? (
+            <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${dc.text}`}>
+              <span className="text-muted">
+                started {detail.run.startedAt ? <LocalTime value={detail.run.startedAt} format="datetime" /> : '—'}
+              </span>
+              {budgetProfile && (
+                <span className="text-muted">
+                  · budget profile <span className="text-ink">{budgetProfile.name}</span>
+                </span>
+              )}
+            </div>
+          ) : (
           <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${dc.text}`}>
             <StatusPill status={detail.run.status} />
             <span className="text-muted">
@@ -231,6 +269,7 @@ export default async function RunPage({
               </span>
             )}
           </div>
+          )
         }
         actions={
           <>
@@ -247,6 +286,17 @@ export default async function RunPage({
         }
       />
 
+      <TabStrip
+        label="Run views"
+        pathname={runPath}
+        active={tab}
+        tabs={[
+          { id: 'story', label: 'Story' },
+          { id: 'raw', label: 'Raw' },
+        ]}
+        className="mb-5"
+      />
+
       <div className={dc.gapBlock}>
         {discoveryDirections.length > 0 && (
           <DiscoveryDirectionsPicker
@@ -256,6 +306,15 @@ export default async function RunPage({
           />
         )}
 
+        {tab === 'story' ? (
+          <RunStoryView
+            story={story}
+            streamUrl={storyStreamUrl}
+            rawHref={`${runPath}?tab=raw`}
+            networkBlocked={network?.mode === 'enforced' ? network.totals.blocked : 0}
+          />
+        ) : (
+          <RawView>
         <AgentPanel detail={detail} />
 
         {network && (
@@ -289,9 +348,16 @@ export default async function RunPage({
             )}
           </Card>
         </details>
+          </RawView>
+        )}
       </div>
     </main>
   );
+}
+
+/** The pre-Story run page, kept as-is under the Raw tab. */
+function RawView({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
 }
 
 /**
