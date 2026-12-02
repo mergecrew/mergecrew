@@ -12,8 +12,17 @@ export class RunController {
     @Param('projectSlug') projectSlug: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('hasPr') hasPr?: string,
+    @Query('q') q?: string,
   ) {
-    return this.runs.list(projectSlug, { limit: limit ? Number(limit) : undefined, status });
+    return this.runs.list(projectSlug, {
+      limit: limit ? Number(limit) : undefined,
+      page: page ? Number(page) : undefined,
+      status,
+      hasPr: hasPr === 'true' || hasPr === '1' ? true : hasPr === 'false' || hasPr === '0' ? false : undefined,
+      q: typeof q === 'string' ? q : undefined,
+    });
   }
 
   @Post()

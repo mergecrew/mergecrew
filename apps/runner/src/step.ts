@@ -84,6 +84,7 @@ import {
   runBudgetStopReason,
   skipStepForRunWhen,
 } from './run-gates.js';
+import { claimQueuedIntent, contextPathsInstruction } from './intent-claim.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -3141,29 +3142,20 @@ async function synthesizeAgentInput(
   // a time. The intent is flipped `queued → picked_up` atomically so a
   // parallel/retry run doesn't re-consume it.
   if (agentDef.kind === PM_AGENT_KIND) {
-    const intent = await withTenant(organizationId, (tx) =>
-      tx.intentInboxItem.findFirst({
-        where: { projectId, status: 'queued' },
-        orderBy: { createdAt: 'asc' },
-      }),
-    );
+    const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
-      await withTenant(organizationId, (tx) =>
-        tx.intentInboxItem.update({
-          where: { id: intent.id },
-          data: { status: 'picked_up', pickedUpRunId: runId },
-        }),
-      );
       return {
         runId,
         agentRef,
         instruction:
-          'You are the PM agent. Scope the supplied intent into a single structured spec the engineers can implement in one run. Use the format the PM_SYSTEM_PROMPT prescribes; respond with SPEC_GAP if the intent is too vague or too large.',
+          'You are the PM agent. Scope the supplied intent into a single structured spec the engineers can implement in one run. Use the format the PM_SYSTEM_PROMPT prescribes; respond with SPEC_GAP if the intent is too vague or too large.' +
+          contextPathsInstruction(intent.contextPaths),
         intent: {
           id: intent.id,
           body: intent.body,
           submittedByUserId: intent.submittedByUserId,
           sourceKey: intent.sourceKey,
+          ...(intent.contextPaths.length > 0 ? { contextPaths: intent.contextPaths } : {}),
         },
       };
     }
@@ -3188,26 +3180,17 @@ async function synthesizeAgentInput(
   // re-consume the same goal. Other agentRefs (discovery, pm,
   // engineers) keep their own paths.
   if (agentDef.kind === PLANNER_AGENT_KIND) {
-    const intent = await withTenant(organizationId, (tx) =>
-      tx.intentInboxItem.findFirst({
-        where: { projectId, status: 'queued' },
-        orderBy: { createdAt: 'asc' },
-      }),
-    );
+    const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
-      await withTenant(organizationId, (tx) =>
-        tx.intentInboxItem.update({
-          where: { id: intent.id },
-          data: { status: 'picked_up', pickedUpRunId: runId },
-        }),
-      );
       return {
         runId,
         agentRef,
         instruction:
-          'A seed goal was captured during onboarding. Plan against it — produce a structured "Files to touch" plan exactly as the default planner prompt asks.',
+          'A task was queued for this project (`seedGoal`). Plan against it — produce a structured "Files to touch" plan exactly as the default planner prompt asks.' +
+          contextPathsInstruction(intent.contextPaths),
         seedGoal: intent.body,
         seedGoalIntentId: intent.id,
+        ...(intent.contextPaths.length > 0 ? { contextPaths: intent.contextPaths } : {}),
       };
     }
   }

@@ -3,6 +3,7 @@ import { TopBar } from '@/components/shell/topbar';
 import { OrgSidebar } from '@/components/shell/sidebar';
 import { AppShell } from '@/components/shell/app-shell';
 import { UserMenu } from '@/components/user-menu';
+import { RememberVisit } from '@/components/remember-visit';
 import { api } from '@/lib/api';
 import { getSession } from '@/lib/session';
 
@@ -60,6 +61,7 @@ export default async function OrgChromeLayout({
         />
       }
     >
+      <RememberVisit orgSlug={slug} />
       {children}
     </AppShell>
   );
