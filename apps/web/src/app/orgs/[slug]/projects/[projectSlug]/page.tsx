@@ -11,6 +11,7 @@ import type { PromoteRunSnapshot } from './settings/settings-actions';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 
 type Project = {
   id: string;
@@ -35,6 +36,9 @@ type Run = {
   scheduledAt: string;
   startedAt?: string | null;
   completedAt?: string | null;
+  title?: string | null;
+  trigger?: string | null;
+  outcome?: { text: string } | null;
 };
 
 type Changeset = {
@@ -72,7 +76,7 @@ export default async function ProjectOverview({
     await Promise.all([
       apiOr404<Project>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
       safe(() =>
-        api<{ items: Run[] }>(
+        api<{ items: Run[]; summary?: RunListSummary }>(
           `/v1/orgs/${slug}/projects/${projectSlug}/runs?limit=5`,
           { session },
         ),
@@ -120,6 +124,7 @@ export default async function ProjectOverview({
     ]);
 
   const runs = runsRes?.items ?? [];
+  const runSummary = runsRes?.summary;
   const changesets = changesetsRes?.items ?? [];
   const approvals = approvalsRes?.items ?? [];
   const latestRun = runs[0];
@@ -422,6 +427,12 @@ export default async function ProjectOverview({
                 All runs
               </LinkButton>
             </div>
+            {runSummary && (
+              <div className="mb-2 font-mono text-[11.5px] text-muted">
+                Spent, all time <b className="text-ink">{formatUsd(runSummary.spentAllTimeUsd)}</b> · this
+                month (UTC) <b className="text-ink">{formatUsd(runSummary.spentThisMonthUsd)}</b>
+              </div>
+            )}
             <Card>
               {runs.length === 0 ? (
                 <div className="p-4 text-[13px] text-muted">No runs yet.</div>
@@ -437,10 +448,10 @@ export default async function ProjectOverview({
                         className="flex items-center gap-3 px-4 py-3 text-[13px] text-ink no-underline hover:bg-paper-2"
                       >
                         <StatusDot status={runStatusToDot(r.status)} />
-                        <div className="flex-1">
-                          <div className="font-medium">{r.status}</div>
-                          <div className="font-mono text-[11.5px] text-muted">
-                            {relativeTime(r.startedAt ?? r.scheduledAt)}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{runTitleOrFallback(r)}</div>
+                          <div className="truncate font-mono text-[11.5px] text-muted">
+                            {r.outcome?.text ?? r.status} · {relativeTime(r.startedAt ?? r.scheduledAt)}
                           </div>
                         </div>
                       </Link>

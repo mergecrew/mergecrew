@@ -57,6 +57,9 @@ export interface PullRequest {
   state: 'open' | 'closed' | 'merged';
 }
 
+/** A PR's state on the host. `draft` is an open PR marked as a draft. */
+export type PullRequestState = 'open' | 'draft' | 'closed' | 'merged';
+
 export interface MergeOpts {
   method: 'merge' | 'squash' | 'rebase';
   commitTitle?: string;
@@ -231,6 +234,18 @@ export interface VcsProvider {
   closePullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
 
   listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]>;
+  /**
+   * Current state of a set of PRs by number, for list views (#958) that
+   * show "PR #31 · merged". Reads the repo's PR list newest first and
+   * stops once every requested number is found or a page cap is hit, so
+   * a page of runs costs one or two API calls. PRs it doesn't find are
+   * left out. Adapters without it return nothing and callers fall back
+   * to what they stored.
+   */
+  getPullRequestStates?(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>>;
   getDefaultBranch(repo: ConnectedRepoRef): Promise<string>;
   getFileAt(repo: ConnectedRepoRef, ref: string, path: string): Promise<{ contentBase64: string }>;
   getPullRequestFiles(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestFile[]>;

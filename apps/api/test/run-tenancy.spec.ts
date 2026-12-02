@@ -1,4 +1,5 @@
 jest.mock('@mergecrew/db', () => ({ withTenant: jest.fn(), withSystem: jest.fn(), getPrisma: jest.fn() }));
+jest.mock('@mergecrew/adapters-vcs', () => ({ getGitHubAppCredentials: jest.fn(() => null) }));
 
 import { NotFoundError } from '@mergecrew/domain';
 import { RunService } from '../src/modules/run/run.service';
