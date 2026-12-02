@@ -5,6 +5,7 @@ import { hasRole } from '@/lib/role';
 import { Card, Button } from '@/components/ui';
 import { CreatedSecretCallout } from '@/components/created-secret-callout';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
+import { LocalTime } from '@/components/local-time';
 
 interface ApiKeySummary {
   id: string;
@@ -162,7 +163,7 @@ export default async function ApiKeysPage({
                     </span>
                     {k.lastUsedAt ? (
                       <span className="ml-2">
-                        last used {new Date(k.lastUsedAt).toLocaleString()}
+                        last used <LocalTime value={k.lastUsedAt} format="datetime" />
                       </span>
                     ) : (
                       <span className="ml-2">never used</span>

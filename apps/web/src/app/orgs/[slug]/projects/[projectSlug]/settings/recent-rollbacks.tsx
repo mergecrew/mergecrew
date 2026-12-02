@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { LocalTime } from '@/components/local-time';
 
 interface Rollback {
   id: string;
@@ -35,7 +36,7 @@ export function RecentRollbacks({
           <div className="min-w-0 flex-1">
             <div className="truncate font-medium">{r.title}</div>
             <div className="text-xs text-muted">
-              {new Date(r.updatedAt).toLocaleString()}
+              <LocalTime value={r.updatedAt} format="datetime" />
               {r.revertPrUrl && r.revertPrNumber && (
                 <>
                   {' · '}

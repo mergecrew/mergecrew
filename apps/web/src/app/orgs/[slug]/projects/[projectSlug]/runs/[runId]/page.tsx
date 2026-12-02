@@ -19,6 +19,7 @@ import { densityClasses, getDensity } from '@/lib/preferences';
 import { LiveTimeline, ReplayTimeline } from './live-timeline';
 import { ForceCancelButton } from './cancel-button';
 import { DiscoveryDirectionsPicker, type DiscoveryDirection } from './discovery-directions-picker';
+import { LocalTime } from '@/components/local-time';
 
 interface ToolCall {
   id: string;
@@ -187,7 +188,7 @@ export default async function RunPage({
           <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${dc.text}`}>
             <StatusPill status={detail.run.status} />
             <span className="text-muted">
-              started {detail.run.startedAt ? new Date(detail.run.startedAt).toLocaleString() : '—'}
+              started {detail.run.startedAt ? <LocalTime value={detail.run.startedAt} format="datetime" /> : '—'}
             </span>
             {detail.run.finishedAt && (
               <span className="text-muted">
@@ -626,8 +627,8 @@ function AgentStepCard({ step }: { step: AgentStep }) {
 function ModelTurnRow({ turn }: { turn: ModelTurn }) {
   return (
     <div className="flex items-baseline gap-3 rounded border border-dashed border-hair px-3 py-1.5 text-xs ">
-      <span className="w-16 shrink-0 font-mono text-muted-2">
-        {new Date(turn.occurredAt).toLocaleTimeString()}
+      <span className="w-32 shrink-0 whitespace-nowrap font-mono text-muted-2">
+        <LocalTime value={turn.occurredAt} />
       </span>
       <span className="bg-bg border border-hair px-[6px] py-[2px] font-mono text-[10px] uppercase text-muted">
         model
@@ -655,8 +656,8 @@ function ToolCallRow({ call }: { call: ToolCall }) {
     >
       <details>
         <summary className="flex cursor-pointer list-none items-baseline gap-3">
-          <span className="w-16 shrink-0 font-mono text-muted-2">
-            {new Date(call.startedAt).toLocaleTimeString()}
+          <span className="w-32 shrink-0 whitespace-nowrap font-mono text-muted-2">
+            <LocalTime value={call.startedAt} />
           </span>
           <span
             className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
