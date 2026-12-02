@@ -2,8 +2,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { Logger } from 'pino';
 import {
-  assertInstallationBoundToOrg,
   effectiveBaseBranch,
+  installationAuthorizerForOrg,
   isInstallationBoundToOrg,
   withTenant,
 } from '@mergecrew/db';
@@ -68,6 +68,7 @@ import {
 import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-tracker';
 
 import { skillOutput } from './skill-output.js';
+import { mintTrackerInstallationToken } from './tracker-token.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -381,17 +382,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // skills that touch the repo).
   const ghCreds = getGitHubAppCredentials();
   let vcs: VcsProvider | undefined;
+  // Every installation-token mint (clone, push, PR, tracker, deploy)
+  // goes through this check: refuse installations not bound to the
+  // run's org in org_github_installations.
+  const authorizeInstallation = installationAuthorizerForOrg(organizationId, withTenant);
   if (ghCreds) {
-    // Every installation-token mint (clone, push, PR, tracker, deploy)
-    // goes through this check: refuse installations not bound to the
-    // run's org in org_github_installations.
-    vcs = new GitHubProvider({
-      ...ghCreds,
-      authorizeInstallation: (installationId) =>
-        withTenant(organizationId, (tx) =>
-          assertInstallationBoundToOrg(tx, organizationId, installationId),
-        ),
-    });
+    vcs = new GitHubProvider({ ...ghCreds, authorizeInstallation });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -535,7 +531,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     // The deploy target carries its own installationId; same binding rule.
     const dtInstallationId = String((dt.config as { installationId?: unknown } | null)?.installationId ?? '');
     if (await withTenant(organizationId, (tx) => isInstallationBoundToOrg(tx, organizationId, dtInstallationId))) {
-      deploy = new GitHubActionsProvider(ghCreds);
+      deploy = new GitHubActionsProvider({ ...ghCreds, authorizeInstallation });
     } else {
       logger.warn({ deployTargetId: dt.id }, 'github-actions deploy target installation is not bound to this org; deploy disabled');
     }
@@ -594,16 +590,21 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           const repo = await withTenant(organizationId, (tx) =>
             tx.connectedRepo.findUnique({ where: { projectId } }),
           );
-          if (repo) {
-            // Down-scoped: this repo only, issues + metadata only.
-            issuesToken = await vcs
-              .getInstallationToken(repo.installationId, {
-                repoId: repo.repoId ?? undefined,
-                repoFullName: repo.repoFullName,
-                permissions: { issues: 'write', metadata: 'read' },
-              })
-              .catch(() => null);
+          // Refuses any repo but the connected one; token is scoped to
+          // that repo + issues and passes the org-binding check.
+          const minted = await mintTrackerInstallationToken({
+            vcs,
+            trackerRepoFullName: repoFullName,
+            connectedRepo: repo,
+          });
+          if (minted.ok) {
+            issuesToken = minted.token;
             registerKnownSecret(issuesToken);
+          } else {
+            logger.warn(
+              { projectId, reason: minted.reason, err: minted.message },
+              'github-issues tracker: no installation token; tracker disabled for this step',
+            );
           }
         }
         if (issuesToken) {

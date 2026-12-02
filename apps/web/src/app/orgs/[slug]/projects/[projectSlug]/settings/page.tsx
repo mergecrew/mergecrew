@@ -297,7 +297,12 @@ export default async function ProjectSettings({
           title="Issue tracker"
           desc="Lets discovery agents read issues and Bug Triage create new ones. The token is encrypted at rest as the project secret TRACKER_TOKEN."
         >
-          <TrackerForm slug={slug} projectSlug={projectSlug} initial={tracker ?? null} />
+          <TrackerForm
+            slug={slug}
+            projectSlug={projectSlug}
+            initial={tracker ?? null}
+            connectedRepoFullName={project.connectedRepo?.repoFullName ?? null}
+          />
         </Section>
 
         <Section

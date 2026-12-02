@@ -1,27 +1,47 @@
 /**
  * connect-repo / installation-repos / github-actions deploy targets must
- * refuse GitHub App installations that aren't bound to the calling org.
+ * refuse GitHub App installations that aren't bound to the calling org;
+ * connect-repo must only store a repo GitHub says the installation can
+ * access (with GitHub's identity, not the client's); a github-issues
+ * tracker may only target the connected repo.
  */
-const listInstallationRepos = jest.fn(async () => [
-  { repoId: '1', repoFullName: 'acme/shop', defaultBranch: 'main', private: true },
+const listInstallationRepos = jest.fn(async (_installationId: string) => [
+  { repoId: '1', repoFullName: 'Acme/Shop', defaultBranch: 'trunk', private: true },
+  { repoId: '2', repoFullName: 'acme/blog', defaultBranch: 'main', private: false },
 ]);
+const providerConfigs: Array<{ authorizeInstallation?: (id: string) => Promise<void> }> = [];
 jest.mock('@mergecrew/adapters-vcs', () => ({
   getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
   GitHubProvider: class {
-    listInstallationRepos = listInstallationRepos;
+    constructor(cfg: { authorizeInstallation?: (id: string) => Promise<void> }) {
+      providerConfigs.push(cfg);
+    }
+    // Same contract as the real provider: the binding hook runs before
+    // any installation token is minted.
+    listInstallationRepos = async (installationId: string) => {
+      const cfg = providerConfigs[providerConfigs.length - 1]!;
+      if (cfg.authorizeInstallation) await cfg.authorizeInstallation(installationId);
+      return listInstallationRepos(installationId);
+    };
   },
 }));
 // ESM-only Octokit underneath; not exercised here.
 jest.mock('@mergecrew/adapters-tracker', () => ({ GitHubIssuesProvider: class {} }));
 
-import { ForbiddenError } from '@mergecrew/domain';
+import { ForbiddenError, ValidationError } from '@mergecrew/domain';
 import { ProjectService, isDevMode } from './project.service';
 
 const ORG_A = '00000000-0000-0000-0000-00000000000a';
 const ORG_B = '00000000-0000-0000-0000-00000000000b';
 
-function makeService(orgId: string, bindings: Array<{ organizationId: string; installationId: string }>) {
-  const writes: string[] = [];
+type Write = { table: string; data: any };
+
+function makeService(
+  orgId: string,
+  bindings: Array<{ organizationId: string; installationId: string }>,
+  opts: { connectedRepo?: { repoFullName: string } | null } = {},
+) {
+  const writes: Write[] = [];
   const tx = (scope: string) => ({
     orgGithubInstallation: {
       findFirst: async ({ where }: any) =>
@@ -31,23 +51,30 @@ function makeService(orgId: string, bindings: Array<{ organizationId: string; in
           ? { id: 'b' }
           : null,
     },
-    connectedRepo: { upsert: async () => (writes.push('connectedRepo'), { id: 'cr' }) },
-    trackerTarget: { findUnique: async () => null, upsert: async () => ({}) },
-    deployTarget: { upsert: async () => (writes.push('deployTarget'), { id: 'dt' }) },
+    connectedRepo: {
+      upsert: async (args: any) => (writes.push({ table: 'connectedRepo', data: args.create }), { id: 'cr' }),
+      findUnique: async () => opts.connectedRepo ?? null,
+    },
+    trackerTarget: {
+      findUnique: async () => null,
+      upsert: async (args: any) => (writes.push({ table: 'trackerTarget', data: args.create }), { id: 'tt' }),
+    },
+    deployTarget: { upsert: async (args: any) => (writes.push({ table: 'deployTarget', data: args.create }), { id: 'dt' }) },
   });
   const prisma = { withTenant: async (o: string, fn: (t: any) => Promise<unknown>) => fn(tx(o)) } as any;
   const tenant = { require: () => ({ organizationId: orgId, organizationSlug: 'x', userId: 'u', role: 'operator' }) } as any;
   const telemetry = { emit: async () => {} } as any;
   const svc = new ProjectService(prisma, tenant, {} as any, telemetry, {} as any);
   (svc as any).detail = async () => ({ id: 'p1', organizationId: orgId });
-  return { svc, writes };
+  return { svc, writes, tables: () => writes.map((w) => w.table) };
 }
 
-const repoInput = (installationId: string) => ({
+const repoInput = (installationId: string, over: Partial<{ repoId: string; repoFullName: string; defaultBranch: string }> = {}) => ({
   installationId,
   repoId: '1',
   repoFullName: 'acme/shop',
   defaultBranch: 'main',
+  ...over,
 });
 
 describe('installation binding checks in ProjectService', () => {
@@ -56,6 +83,7 @@ describe('installation binding checks in ProjectService', () => {
 
   beforeEach(() => {
     listInstallationRepos.mockClear();
+    providerConfigs.length = 0;
     process.env.NODE_ENV = 'production';
     process.env.MERGECREW_DEV_AUTO_LOGIN = 'false';
   });
@@ -65,25 +93,55 @@ describe('installation binding checks in ProjectService', () => {
 
   it('lists repos for an installation bound to the caller org', async () => {
     const { svc } = makeService(ORG_A, bindings);
-    await expect(svc.listInstallationRepos('111')).resolves.toHaveLength(1);
+    await expect(svc.listInstallationRepos('111')).resolves.toHaveLength(2);
   });
 
   it("returns 403 for another org's installation without calling GitHub", async () => {
     const { svc } = makeService(ORG_B, bindings);
     await expect(svc.listInstallationRepos('111')).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(svc.listInstallationRepos('999')).rejects.toBeInstanceOf(ForbiddenError);
     expect(listInstallationRepos).not.toHaveBeenCalled();
   });
 
-  it('connects a repo through a bound installation', async () => {
+  it("connects a repo through a bound installation using GitHub's repo identity", async () => {
     const { svc, writes } = makeService(ORG_A, bindings);
-    await svc.connectRepo('p', repoInput('111'));
-    expect(writes).toContain('connectedRepo');
+    // Client sends stale casing + a wrong default branch; GitHub wins.
+    await svc.connectRepo('p', repoInput('111', { repoFullName: 'acme/shop', defaultBranch: 'main' }));
+    const cr = writes.find((w) => w.table === 'connectedRepo')!.data;
+    expect(cr).toMatchObject({ installationId: '111', repoId: '1', repoFullName: 'Acme/Shop', defaultBranch: 'trunk' });
+    // Tracker auto-wired with the verified name.
+    const tt = writes.find((w) => w.table === 'trackerTarget')!.data;
+    expect(tt).toMatchObject({ adapterId: 'github-issues', config: { repoFullName: 'Acme/Shop' } });
+    expect(listInstallationRepos).toHaveBeenCalledWith('111');
   });
 
-  it("refuses to connect through another org's installation", async () => {
+  it('matches by repo id first, so a client-sent name cannot override it', async () => {
+    const { svc, writes } = makeService(ORG_A, bindings);
+    await svc.connectRepo('p', repoInput('111', { repoId: '2', repoFullName: 'victim/private' }));
+    expect(writes.find((w) => w.table === 'connectedRepo')!.data).toMatchObject({
+      repoId: '2',
+      repoFullName: 'acme/blog',
+    });
+  });
+
+  it('refuses a repo that is not in the installation', async () => {
+    const { svc, writes } = makeService(ORG_A, bindings);
+    await expect(
+      svc.connectRepo('p', repoInput('111', { repoId: '1478986803', repoFullName: 'thiagotigaz/claudedvan' })),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      svc.connectRepo('p', repoInput('111', { repoId: '', repoFullName: 'other/repo' })),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses to connect through another org's installation or an unbound one", async () => {
     const { svc, writes } = makeService(ORG_B, bindings);
     await expect(svc.connectRepo('p', repoInput('111'))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(svc.connectRepo('p', repoInput('187802178'))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(svc.connectRepo('p', repoInput('12 OR 1=1'))).rejects.toBeInstanceOf(ValidationError);
     expect(writes).toEqual([]);
+    expect(listInstallationRepos).not.toHaveBeenCalled();
   });
 
   it("refuses the 'manual' placeholder outside dev mode, allows it in dev", async () => {
@@ -94,7 +152,7 @@ describe('installation binding checks in ProjectService', () => {
     process.env.MERGECREW_DEV_AUTO_LOGIN = 'true';
     const dev = makeService(ORG_A, bindings);
     await dev.svc.connectRepo('p', repoInput('manual'));
-    expect(dev.writes).toContain('connectedRepo');
+    expect(dev.tables()).toContain('connectedRepo');
   });
 
   it('refuses github-actions deploy targets with an unbound installation', async () => {
@@ -105,7 +163,39 @@ describe('installation binding checks in ProjectService', () => {
     expect(writes).toEqual([]);
     const ok = makeService(ORG_A, bindings);
     await ok.svc.upsertDeployTarget('p', { kind: 'dev', adapterId: 'github-actions', config: { installationId: '111' } });
-    expect(ok.writes).toContain('deployTarget');
+    expect(ok.tables()).toContain('deployTarget');
+  });
+});
+
+describe('github-issues tracker is limited to the connected repo', () => {
+  it('refuses a repo other than the connected one', async () => {
+    const { svc, writes } = makeService(ORG_B, [], { connectedRepo: { repoFullName: 'evil/own-repo' } });
+    await expect(
+      svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'thiagotigaz/claudedvan' } }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(writes).toEqual([]);
+  });
+
+  it('refuses github-issues when no repo is connected', async () => {
+    const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
+    await expect(
+      svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'acme/shop' } }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(writes).toEqual([]);
+  });
+
+  it('accepts the connected repo case-insensitively and stores its canonical name', async () => {
+    const { svc, writes } = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'Acme/Shop' } });
+    await svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'acme/shop' } });
+    expect(writes).toEqual([
+      { table: 'trackerTarget', data: expect.objectContaining({ config: { repoFullName: 'Acme/Shop' } }) },
+    ]);
+  });
+
+  it('leaves non-GitHub trackers alone', async () => {
+    const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
+    await svc.upsertTracker('p', { adapterId: 'linear', config: { teamId: 't' } });
+    expect(writes.map((w) => w.table)).toEqual(['trackerTarget']);
   });
 });
 

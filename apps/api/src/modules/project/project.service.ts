@@ -15,7 +15,8 @@ import { CryptoService } from '../../common/crypto.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
-import { isInstallationBoundToOrg } from '@mergecrew/db';
+import { isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
+import { installationAuthorizer } from '../../common/installation-authorizer.js';
 
 const PAUSE_REASON_MAX = 500;
 
@@ -336,21 +337,31 @@ export class ProjectService {
     // path can coalesce to defaultBranch without a trailing-space gotcha (#469).
     const basePrBranch = input.basePrBranch?.trim() ? input.basePrBranch.trim() : null;
     const project = await this.detail(slug);
+    // The repo identity that gets stored. For a real installation it
+    // comes from GitHub (the installation's own repo list), never from
+    // the client, so a caller can only connect repos the App was granted
+    // on an installation their org owns.
+    let repo: { repoId: string; repoFullName: string; defaultBranch: string };
     if (input.installationId === 'manual') {
       if (!isDevMode()) {
         throw new ForbiddenError('a GitHub App installation is required to connect a repository');
       }
+      repo = { repoId: input.repoId, repoFullName: input.repoFullName, defaultBranch: input.defaultBranch };
     } else {
+      if (!/^\d+$/.test(input.installationId)) {
+        throw new ValidationError('installationId must be a numeric string');
+      }
       await this.assertInstallationBound(project.organizationId, input.installationId);
+      repo = await this.resolveInstallationRepo(project.organizationId, input.installationId, input);
     }
     const result = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.connectedRepo.upsert({
         where: { projectId: project.id },
         update: {
           installationId: input.installationId,
-          repoId: input.repoId,
-          repoFullName: input.repoFullName,
-          defaultBranch: input.defaultBranch,
+          repoId: repo.repoId,
+          repoFullName: repo.repoFullName,
+          defaultBranch: repo.defaultBranch,
           basePrBranch,
         },
         create: {
@@ -358,9 +369,9 @@ export class ProjectService {
           projectId: project.id,
           vcsProvider: 'github',
           installationId: input.installationId,
-          repoId: input.repoId,
-          repoFullName: input.repoFullName,
-          defaultBranch: input.defaultBranch,
+          repoId: repo.repoId,
+          repoFullName: repo.repoFullName,
+          defaultBranch: repo.defaultBranch,
           basePrBranch,
         },
       }),
@@ -388,13 +399,13 @@ export class ProjectService {
         where: { projectId: project.id },
         update: {
           adapterId: 'github-issues',
-          config: { repoFullName: input.repoFullName } as any,
+          config: { repoFullName: repo.repoFullName } as any,
         },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
           adapterId: 'github-issues',
-          config: { repoFullName: input.repoFullName } as any,
+          config: { repoFullName: repo.repoFullName } as any,
         },
       });
     });
@@ -431,8 +442,43 @@ export class ProjectService {
       throw new ValidationError('installationId must be a numeric string');
     }
     await this.assertInstallationBound(t.organizationId, installationId);
-    const gh = new GitHubProvider(creds);
+    const gh = new GitHubProvider({
+      ...creds,
+      authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId),
+    });
     return gh.listInstallationRepos(installationId);
+  }
+
+  /**
+   * Look the requested repo up in the installation's own repo list
+   * (GitHub App API) and return GitHub's identity for it. 403 when the
+   * installation doesn't grant the App access to that repo. Matches on
+   * the numeric repo id when the client sent one (stable across
+   * renames), otherwise on `owner/name`, case-insensitively.
+   */
+  private async resolveInstallationRepo(
+    organizationId: string,
+    installationId: string,
+    input: { repoId?: string; repoFullName: string },
+  ): Promise<{ repoId: string; repoFullName: string; defaultBranch: string }> {
+    const { GitHubProvider, getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const creds = getGitHubAppCredentials();
+    if (!creds) {
+      throw new ValidationError('GitHub App is not configured on this server; cannot verify the repository');
+    }
+    const gh = new GitHubProvider({
+      ...creds,
+      authorizeInstallation: installationAuthorizer(this.prisma, organizationId),
+    });
+    const repos = await gh.listInstallationRepos(installationId);
+    const byId = input.repoId && /^\d+$/.test(input.repoId) ? repos.find((r) => r.repoId === input.repoId) : undefined;
+    const match = byId ?? repos.find((r) => sameRepoFullName(r.repoFullName, input.repoFullName));
+    if (!match) {
+      throw new ForbiddenError('repository is not accessible to this GitHub App installation', {
+        reason: 'REPO_NOT_IN_INSTALLATION',
+      });
+    }
+    return { repoId: match.repoId, repoFullName: match.repoFullName, defaultBranch: match.defaultBranch };
   }
 
   /** 403 unless the GitHub App installation is bound to `organizationId`. */
@@ -571,13 +617,30 @@ export class ProjectService {
     if (!SUPPORTED_TRACKERS.includes(input.adapterId as TrackerAdapterId)) {
       throw new ValidationError(`unsupported tracker adapter: ${input.adapterId}`);
     }
+    const project = await this.detail(slug);
     if (input.adapterId === 'github-issues') {
       const repo = (input.config?.repoFullName as string | undefined) ?? '';
       if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
         throw new ValidationError('github-issues requires config.repoFullName as "owner/repo"');
       }
+      // GitHub Issues may only target the project's connected repo: the
+      // runner acts on it with the org's App installation token, and a
+      // project must not be pointed at a repo another org owns.
+      const connected = await this.prisma.withTenant(project.organizationId, (tx) =>
+        tx.connectedRepo.findUnique({ where: { projectId: project.id } }),
+      );
+      if (!connected) {
+        throw new ValidationError('connect a repository before configuring GitHub Issues');
+      }
+      if (!sameRepoFullName(repo, connected.repoFullName)) {
+        throw new ForbiddenError(
+          `github-issues can only track the project's connected repository (${connected.repoFullName})`,
+          { reason: 'TRACKER_REPO_NOT_CONNECTED_REPO' },
+        );
+      }
+      // Store GitHub's canonical casing.
+      input = { ...input, config: { ...input.config, repoFullName: connected.repoFullName } };
     }
-    const project = await this.detail(slug);
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.trackerTarget.upsert({
         where: { projectId: project.id },
