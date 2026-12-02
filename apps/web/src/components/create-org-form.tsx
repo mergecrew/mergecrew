@@ -30,7 +30,7 @@ export function CreateOrgForm({
       className="space-y-4"
     >
       <label className="block text-sm">
-        <span className="text-zinc-600 dark:text-zinc-300">Organization name</span>
+        <span className="text-ink-2">Organization name</span>
         <input
           name="name"
           required
@@ -46,7 +46,7 @@ export function CreateOrgForm({
         />
       </label>
       <label className="block text-sm">
-        <span className="text-zinc-600 dark:text-zinc-300">Slug</span>
+        <span className="text-ink-2">Slug</span>
         <input
           name="slug"
           required
@@ -57,9 +57,26 @@ export function CreateOrgForm({
           }}
           className="mt-1 block w-full rounded border px-3 py-2 bg-transparent font-mono"
         />
-        <p className="mt-1 text-xs text-zinc-500">
+        <p className="mt-1 text-xs text-muted">
           Used in URLs: <code className="font-mono">/orgs/{slug || 'your-slug'}</code>. Edit to override.
         </p>
+      </label>
+      <label className="flex items-start gap-3 text-sm">
+        <input
+          type="checkbox"
+          name="includeDemo"
+          value="1"
+          defaultChecked={false}
+          aria-describedby="include-demo-hint"
+          className="mt-[3px] h-4 w-4 shrink-0 accent-accent"
+        />
+        <span>
+          <span className="text-ink">Include a demo project to explore</span>
+          <span id="include-demo-hint" className="mt-0.5 block text-xs text-muted">
+            A read-only sample with a finished run you can click through. You can add it later
+            from the projects page.
+          </span>
+        </span>
       </label>
       <div className="flex justify-end">
         <Button
