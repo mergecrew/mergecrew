@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Card, LinkButton } from './ui';
+import { AddDemoProjectButton } from './demo-project-buttons';
 
 /**
  * Empty-state card shown when an org has zero projects (#272).
@@ -25,6 +26,16 @@ export function FirstRunEmptyState({ orgSlug }: { orgSlug: string }) {
           external
           buttonLabel="Open sample-app"
         />
+        <li className="flex flex-col items-start gap-2 border p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="font-medium">Explore a demo project</div>
+            <p className="mt-0.5 text-sm text-muted">
+              Add a read-only sample project with a finished run, so you can see what the agents
+              produce before connecting a repo. You can delete it anytime.
+            </p>
+          </div>
+          <AddDemoProjectButton orgSlug={orgSlug} />
+        </li>
         <CTA
           title="Read the deploy-target cookbook"
           description="Copy-paste configs for the common shapes: Vercel preview, push-triggered ECS Fargate, manual prod gate, raw AWS SDK, Fly / Render / Railway."
