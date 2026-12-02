@@ -54,6 +54,94 @@ The default loop cap is **3 rounds** (one initial coder pass plus up to 2 retrie
 
 Each loop round runs the full coder agent, which is expensive. Watch the **Agents** card on the run-detail page: a coder with a `3×` badge tells you the reviewer was unhappy twice. If you see that pattern on many runs, the planner is probably under-specifying — tighten the prompt or use a richer planner model.
 
+## Specialist reviewers (conditional agents)
+
+A workflow can carry extra reviewers that only run where a mistake is expensive: an electrical reviewer on PRs that touch wiring, a source checker on PRs that add cited numbers. Declare them as ordinary agents of kind `Reviewer`, give them a `runWhen`, and list them in the workflow after the reviewer:
+
+```yaml
+lifecycle:
+  workflows:
+    - id: multi-agent
+      agents: [planner, coder, reviewer, electrical-structural-reviewer, source-checker]
+agents:
+  electrical-structural-reviewer:
+    kind: Reviewer
+    description: Checks wire gauge, fusing, battery sizing and load paths.
+    skills: [repo.read_file, repo.list_paths, repo.search]
+    runWhen:
+      changedPaths: ["src/modules/power.ts", "src/modules/bunk.ts", "src/engine/energy*.ts"]
+    budget: { usd: 1 }
+  source-checker:
+    kind: Reviewer
+    runWhen:
+      changedPaths: ["docs/vans/**", "data/catalog*.csv"]
+    budget: { usd: 1 }
+```
+
+**`runWhen.changedPaths`** is a list of repo-relative [picomatch](https://github.com/micromatch/picomatch) globs (`dot: true`, the same syntax as blast-radius and risk-score globs). The runner evaluates it right before the agent would start, against the run's branch diffed with the base branch (`git diff origin/<base>...<branch>`):
+
+- **No changed path matches:** the step is recorded as skipped (status `done`, `output.skipped: true`, `output.skipReason`, an `AGENT_STEP_SKIPPED` timeline event). No sandbox, no model call, no cost. A skipped Reviewer carries `verdict: approve`, so the run continues as if it approved.
+- **A path matches:** the agent runs like any reviewer.
+- **The diff can't be read** (remote-agent executor, git error): the agent runs. Skipping a safety reviewer on an unknown diff is the expensive mistake.
+
+`runWhen` works on any agent kind and in any profile; in a `fast` workflow the condition is evaluated when the parallel fan-out dispatches it, so it is most useful in a workflow that runs after the one that writes code (chained with `out`).
+
+**How the review chain runs (careful / custom graphs).** The graph's reviewer node runs first. When it approves, the workflow's other `Reviewer`-kind agents (the ones not bound to a graph node) run one at a time in the order the workflow lists them, before the graph's `approve` edge is followed:
+
+```mermaid
+flowchart LR
+    Code[coder] --> Rev{reviewer}
+    Rev -- approve --> S1{electrical-structural-reviewer<br/>runWhen}
+    S1 -- approve / skipped --> S2{source-checker<br/>runWhen}
+    S2 -- approve / skipped --> End([__end__ + PR ready])
+    Rev -- request_changes --> Code
+    S1 -- request_changes --> Code
+    S2 -- request_changes --> Code
+```
+
+- A specialist that requests changes sends the work back to the coder exactly like the reviewer does: same `carefulReviewerFeedback` input for the coder, same `REVIEW_LOOP_CAP` (it counts coder passes, whoever rejected), same `REVIEW_LOOP_EXHAUSTED` event.
+- After the coder reworks, the whole chain runs again on the new diff (reviewer first, then each specialist whose `runWhen` matches).
+- The draft PR is flipped to ready only when every applicable reviewer approved the current diff (an approve step finished after the latest coder step). The reviewer that approves last flips it. Each verdict is posted on the PR under the agent's name.
+- Each specialist has its own `budget` / `runBudget`: run spend is counted per agent, not per kind, so specialists don't eat into the reviewer's `runBudget`.
+
+**Opening cited links from a reviewer.** Reviewers are a read-only kind, so `write_external` skills such as `web.fetch_url` are hidden from them. A source checker can opt in by binding it with a per-step cap: `- name: web.fetch_url` / `config: { maxUses: 12 }`. Without the cap it stays hidden. Capped calls are GET-only (a call with custom headers is refused), go through the egress allowlist and the outbound secret scan like any web skill, and once the cap is used up further calls are refused with a message telling the agent to carry on. `config.maxUses` works the same for any client-executed skill.
+
+On the run page a specialist step is labelled `Reviewer · <agent name>`, and a skipped step shows a `skipped` pill with the reason.
+
+**Validation.** Save-time validation (API, editor, repo sync) rejects a workflow that names an agent that is neither defined under `agents:` nor built in (`planner`, `coder`, `reviewer` and the default roster agents), and any glob that is empty, absolute, uses `..` or `\`, or has unbalanced `[]` / `{}` / `()`. Errors point at the exact path and line, e.g. `agents.source-checker.runWhen.changedPaths.1: invalid glob "/data/catalog*.csv": globs are repo-relative; drop the leading "/"`.
+
+## Budget profiles (per-task budgets)
+
+Some tasks deserve a smaller budget than others: a research task that's going nowhere should stop early. Define profiles in the lifecycle and let a task pick one:
+
+```yaml
+budgetProfiles:
+  default: {}                 # untagged tasks: agent budgets exactly as configured
+  research:
+    description: Web research tasks; stop early if they go nowhere.
+    run: { usd: 4 }           # whole-run cap
+    agents:
+      planner: { usd: 1.5 }   # shorthand: per-step AND per-run cap for this agent
+      coder: { usd: 3 }
+      # explicit form, per dimension:
+      # reviewer: { budget: { usd: 0.5 }, runBudget: { usd: 1 } }
+```
+
+**How a task picks a profile:** start the intent body with the profile name in square brackets, e.g. `[research] Find the Transit's roof rib spacing`. The tag rides in the body, so it works the same wherever intents come from (the web inbox, `POST /v1/orgs/:slug/projects/:projectSlug/intent-inbox` with `{ "body": "[research] …" }`, a script) with no new field to plumb through. The tag stays in the body the planner reads. Matching is case-insensitive. No tag, or a tag that names no profile, uses `default` when the lifecycle defines one; otherwise the run has no profile and behaves exactly as before. Profile names are lowercase letters, digits, `-` and `_`.
+
+**When it is decided:** at the run's first step, from the intent the run picks up (the oldest queued intent). The runner records it on `daily_runs.metadata.budgetProfile` (`{ name, source: intent-tag | default, unknownTag?, intentId, run }`) and emits `BUDGET_PROFILE_APPLIED`; every later step of the run uses the same profile. The run page shows `budget profile research (run cap $4.00)` in its header.
+
+**Agent overrides** replace that agent's `budget` / `runBudget` for this run only, per dimension: a field the profile doesn't set keeps the agent's own value. Agents the profile doesn't name keep their budgets.
+
+**Whole-run cap (`run: { usd, tokens }`).** Before each step the runner sums every model turn of the run. A step's budget is clamped to what is left of the run (the same `clampBudgetForRun` math as per-agent run budgets). When the cap is reached, before a step or in the middle of one:
+
+- the step ends `budget_exhausted` with reason `run_budget_exhausted: run spent $4.01 of $4.00 (budget profile "research")`;
+- any PR the run opened gets a comment and is closed, and the run's changesets are marked `blocked` (`blockedReason.kind: run_budget_exhausted`) so nothing reopens them; the branch stays on the remote;
+- the orchestrator marks the step, workflow run and run `failed` (`metadata.failureReason: run_budget_exhausted`), emits `RUN_FAILED`, and dispatches nothing else;
+- the step's transcript is still written to the transcript store.
+
+A step that runs out of its *own* budget (not the run cap) behaves as before: the step fails and the workflow advances.
+
 ## Custom graphs
 
 Pick `custom` on project settings, paste a YAML body. Validated on save.
@@ -198,7 +286,10 @@ The runner subtracts the kind's prior `model_turns` spend from the
 born into an already-exhausted kind short-circuits to `budget_exhausted`
 on the first turn. Operator-defined agents in `mergecrew.yaml` can
 override either field — see `packages/domain/src/stock-agents.ts` for
-the shape.
+the shape. Prior spend is counted per agent (the step's `agentRef`), so
+two agents of the same kind (a reviewer and a specialist reviewer) each
+have their own run budget. A [budget profile](#budget-profiles-per-task-budgets)
+can override both fields for one run and add a whole-run cap.
 
 ## Tunable limits
 
