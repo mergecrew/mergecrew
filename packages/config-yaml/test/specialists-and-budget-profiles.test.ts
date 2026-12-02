@@ -16,7 +16,7 @@ agents:
   source-checker:
     kind: Reviewer
     runWhen:
-      changedPaths: ["docs/vans/**", "data/catalog*.csv"]
+      changedPaths: ["docs/specs/**", "data/prices*.csv"]
 budgetProfiles:
   default: {}
   research:
@@ -37,13 +37,13 @@ describe('runWhen + budgetProfiles in mergecrew.yaml', () => {
   });
 
   it('reports a bad glob on its line', () => {
-    const bad = YAML_OK.replace('"data/catalog*.csv"', '"/data/catalog*.csv"');
+    const bad = YAML_OK.replace('"data/prices*.csv"', '"/data/prices*.csv"');
     const r = safeParseMergecrewYaml(bad);
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.issues).toEqual([
       {
-        message: 'invalid glob "/data/catalog*.csv": globs are repo-relative; drop the leading "/"',
+        message: 'invalid glob "/data/prices*.csv": globs are repo-relative; drop the leading "/"',
         line: 10,
         path: 'agents.source-checker.runWhen.changedPaths.1',
         kind: 'schema',

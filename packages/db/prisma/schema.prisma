@@ -218,6 +218,14 @@ model Membership {
   userId         String   @map("user_id") @db.Uuid
   role           OrgRole
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// When this member last opened a page in this org (#955). The signed-in
+  /// root redirects to the most recently visited org the user still belongs
+  /// to. Null until the first visit after the column was added.
+  lastVisitedAt        DateTime? @map("last_visited_at") @db.Timestamptz(6)
+  /// Last project page this member opened in this org (#955). Plain uuid,
+  /// no FK: projects are soft-deleted, so the landing lookup re-checks the
+  /// project is still live (same org, not deleted or archived) on read.
+  lastVisitedProjectId String?   @map("last_visited_project_id") @db.Uuid
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -313,8 +321,10 @@ model Project {
   /// seeded for FTE walkthroughs — its runs, changesets, and timeline
   /// are illustrative. The API rejects mutations on demo projects (see
   /// `assertNotDemo` in the project module) so the read-only invariant
-  /// holds even if the UI surfaces an action button. Seeded per-org on
-  /// createOrg when `MERGECREW_SEED_DEMO_PROJECT=1` (default on).
+  /// holds even if the UI surfaces an action button. Opt-in per org
+  /// (#955): seeded on createOrg only when the creator ticks "Include a
+  /// demo project", or later via POST /v1/orgs/:slug/demo-project.
+  /// `MERGECREW_SEED_DEMO_PROJECT=0` turns both off.
   demo               Boolean   @default(false)
   /// Per-project run kill switch (#625). When non-null, blocks every
   /// run-dispatch path for this project: cron tick skips enqueue with a

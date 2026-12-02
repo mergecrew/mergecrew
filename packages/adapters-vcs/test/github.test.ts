@@ -241,6 +241,37 @@ describe('GitHubProvider — conformance (PR operations)', () => {
     }
   });
 
+  it('getPullRequestStates maps merged, closed, draft and open PRs from one list call', async () => {
+    kitMock.pulls.list.mockResolvedValueOnce({
+      data: [
+        { number: 9, state: 'open', draft: true, merged_at: null },
+        { number: 8, state: 'open', draft: false, merged_at: null },
+        { number: 7, state: 'closed', merged_at: null },
+        { number: 6, state: 'closed', merged_at: '2026-12-01T00:00:00Z' },
+        { number: 5, state: 'closed', merged_at: '2026-12-01T00:00:00Z' },
+      ],
+    });
+    const states = await provider.getPullRequestStates(repo, [6, 7, 8, 9]);
+    expect(Object.fromEntries(states)).toEqual({ 6: 'merged', 7: 'closed', 8: 'open', 9: 'draft' });
+    expect(kitMock.pulls.list).toHaveBeenCalledTimes(1);
+    expect(kitMock.pulls.list.mock.calls[0][0]).toMatchObject({ state: 'all', sort: 'created', direction: 'desc' });
+  });
+
+  it('getPullRequestStates pages until it passes the oldest wanted PR, then stops', async () => {
+    const page = (from: number) => ({
+      data: Array.from({ length: 100 }, (_, i) => ({ number: from - i, state: 'open', merged_at: null })),
+    });
+    kitMock.pulls.list.mockResolvedValueOnce(page(250)).mockResolvedValueOnce(page(150));
+    const states = await provider.getPullRequestStates(repo, [240, 120]);
+    expect(states.get(240)).toBe('open');
+    expect(states.get(120)).toBe('open');
+    expect(kitMock.pulls.list).toHaveBeenCalledTimes(2);
+    // No numbers to look up: no API call at all.
+    kitMock.pulls.list.mockClear();
+    expect((await provider.getPullRequestStates(repo, [])).size).toBe(0);
+    expect(kitMock.pulls.list).not.toHaveBeenCalled();
+  });
+
   it('getDefaultBranch returns the branch name string', async () => {
     kitMock.repos.get.mockResolvedValueOnce({ data: { default_branch: 'main' } });
     const b = await provider.getDefaultBranch(repo);

@@ -4,7 +4,7 @@ import type { AgentDefinition, BudgetProfile, BudgetSpec, MergecrewConfig } from
  * Per-task budget profiles.
  *
  * A task picks a profile with a leading tag in its intent body:
- * `[research] Compare roof fans for the Transit`. The tag must name a
+ * `[research] Compare queue libraries`. The tag must name a
  * profile under `budgetProfiles:`; anything else (no tag, unknown tag)
  * falls back to the `default` profile when the lifecycle defines one,
  * or to no profile at all (agent budgets exactly as configured).

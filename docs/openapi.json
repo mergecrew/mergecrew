@@ -83,6 +83,60 @@
         ]
       }
     },
+    "/v1/me/landing": {
+      "get": {
+        "operationId": "OrgController_landing",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/visit": {
+      "post": {
+        "operationId": "OrgController_visit",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/demo-project": {
+      "post": {
+        "operationId": "OrgController_addDemoProject",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      },
+      "delete": {
+        "operationId": "OrgController_deleteDemoProject",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
     "/v1/orgs/{slug}": {
       "get": {
         "operationId": "OrgController_detail",

@@ -1,43 +1,82 @@
 # syntax=docker/dockerfile:1.7
+#
+# Multi-stage: the runtime stage carries only the production dependency
+# closure of @mergecrew/worker-cron (pnpm --prod --filter), its dist/,
+# @mergecrew/eval-runner's dist/ and the workspace packages. See
+# Dockerfile.api for the stage layout.
 ARG NODE_VERSION=22-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
-RUN corepack enable
 WORKDIR /repo
+# Resolve the pinned pnpm (package.json#packageManager) once.
+COPY package.json ./
+RUN corepack enable && corepack install
+
+# Every workspace package.json, and nothing else, so the install layers
+# stay cached until a manifest (or the lockfile) changes. worker-cron
+# pulls in @mergecrew/eval-runner (#303), which lives under apps/.
+FROM base AS manifests
+COPY apps /src/apps
+COPY packages /src/packages
+RUN mkdir -p /manifests && cd /src \
+  && find apps packages -mindepth 2 -maxdepth 2 -name package.json -exec cp --parents {} /manifests/ \;
 
 FROM base AS deps
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
-COPY apps/worker-cron/package.json apps/worker-cron/
-# worker-cron pulls in @mergecrew/eval-runner (#303) for the in-process
-# nightly eval tick. eval-runner lives under apps/ not packages/, so
-# its package.json must be present for pnpm install to resolve the
-# workspace:* link.
-COPY apps/eval-runner/package.json apps/eval-runner/
-COPY packages/ packages/
+COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
+COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile=false --filter "@mergecrew/worker-cron..."
 
 FROM deps AS build
 COPY . .
 RUN pnpm --filter @mergecrew/db generate
-RUN pnpm --filter @mergecrew/worker-cron... build
+RUN pnpm --filter "@mergecrew/worker-cron..." build
+# eval-runner is workspace-linked from apps/worker-cron/node_modules to
+# apps/eval-runner; without its dist/ the symlink dangles and the eval
+# tick crashes on first invocation (#303).
+RUN mkdir -p /out/apps/worker-cron /out/apps/eval-runner \
+  && cp -a apps/worker-cron/dist apps/worker-cron/package.json /out/apps/worker-cron/ \
+  && cp -a apps/eval-runner/dist apps/eval-runner/package.json /out/apps/eval-runner/ \
+  && cp -a packages /out/packages \
+  && rm -rf /out/packages/*/node_modules
+
+FROM base AS prod-deps
+COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
+COPY --from=manifests /manifests/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
+    pnpm install --frozen-lockfile=false --prod --filter "@mergecrew/worker-cron..."
+# Drop files nothing reads at runtime (~330 MB of this tree):
+#  - source maps and TypeScript declarations (the typescript package
+#    keeps its lib/*.d.ts, which its compiler API needs if loaded);
+#  - @prisma/client's query compilers for the database providers we
+#    don't use (the schema's provider is postgresql).
+RUN find node_modules/.pnpm -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) \
+      -not -path '*/node_modules/typescript/*' -delete \
+  && find node_modules/.pnpm -type f -path '*/@prisma/client/runtime/query_compiler_*' \
+      \( -name '*.mysql.*' -o -name '*.sqlite.*' -o -name '*.sqlserver.*' -o -name '*.cockroachdb.*' \) -delete
+# Generated Prisma client (node_modules/.prisma next to each
+# @prisma/client copy) from the build stage.
+RUN --mount=type=bind,from=build,source=/repo/node_modules/.pnpm,target=/build-pnpm \
+    set -e; n=0; \
+    for src in /build-pnpm/@prisma+client@*/node_modules/.prisma; do \
+      [ -d "$src" ] || continue; \
+      dst="/repo/node_modules/.pnpm/${src#/build-pnpm/}"; \
+      if [ -d "$(dirname "$dst")" ]; then cp -a "$src" "$dst"; n=$((n+1)); fi; \
+    done; \
+    [ "$n" -gt 0 ] || { echo "no generated Prisma client copied" >&2; exit 1; }
 
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
-COPY --from=build /repo/node_modules /app/node_modules
-COPY --from=build /repo/apps/worker-cron/node_modules /app/apps/worker-cron/node_modules
-COPY --from=build /repo/apps/worker-cron/dist /app/apps/worker-cron/dist
-COPY --from=build /repo/apps/worker-cron/package.json /app/apps/worker-cron/package.json
-COPY --from=build /repo/packages /app/packages
-# eval-runner is workspace-linked from apps/worker-cron/node_modules to
-# /repo/apps/eval-runner/dist; without copying that tree the symlink
-# dangles and the eval-tick crashes on first invocation (#303).
-COPY --from=build /repo/apps/eval-runner/dist /app/apps/eval-runner/dist
-COPY --from=build /repo/apps/eval-runner/node_modules /app/apps/eval-runner/node_modules
-COPY --from=build /repo/apps/eval-runner/package.json /app/apps/eval-runner/package.json
-RUN chown -R node:node /app
+# Owned by `node` via COPY --chown (a `chown -R` layer would duplicate
+# the whole tree).
+COPY --from=prod-deps --chown=node:node /repo/node_modules /app/node_modules
+COPY --from=prod-deps --chown=node:node /repo/apps/worker-cron/node_modules /app/apps/worker-cron/node_modules
+COPY --from=prod-deps --chown=node:node /repo/apps/eval-runner/node_modules /app/apps/eval-runner/node_modules
+COPY --from=prod-deps --chown=node:node /repo/packages /app/packages
+COPY --from=build --chown=node:node /out /app
+RUN chown node:node /app
 USER node
 WORKDIR /app/apps/worker-cron
 CMD ["node", "dist/main.js"]
