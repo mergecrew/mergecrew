@@ -1,0 +1,63 @@
+/* Live page (#957) motion. CSS only, compositor-friendly (opacity and
+   stroke-dashoffset), and switched off under prefers-reduced-motion. */
+
+.halo {
+  animation: halo 1.8s ease-in-out infinite;
+}
+
+@keyframes halo {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* A short bright segment that travels along an edge once per handoff.
+   The path uses pathLength="100", so offsets are percentages. */
+.comet {
+  stroke-dasharray: 14 200;
+  stroke-dashoffset: 14;
+  animation: comet 1.1s cubic-bezier(0.45, 0, 0.25, 1) forwards;
+}
+
+@keyframes comet {
+  0% {
+    stroke-dashoffset: 14;
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+/* Slow marching dashes on the edge into the agent at work. */
+.flow {
+  stroke-dasharray: 3 5;
+  animation: flow 1.2s linear infinite;
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .halo,
+  .flow {
+    animation: none;
+  }
+  .halo {
+    opacity: 0.35;
+  }
+  .comet {
+    display: none;
+  }
+}

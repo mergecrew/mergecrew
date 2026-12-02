@@ -1473,6 +1473,34 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/live": {
+      "get": {
+        "operationId": "LiveController_snapshot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Live"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/live/stream": {
+      "get": {
+        "operationId": "LiveController_stream",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Live"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/projects/{projectSlug}/changesets": {
       "get": {
         "operationId": "ChangesetController_list",
