@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getPendingMfa, getSession } from '@/lib/session';
-import { api } from '@/lib/api';
+import { api, type Session } from '@/lib/api';
+import { landingPath, type LandingTarget } from '@/lib/landing';
 import { PreOrgNav } from '@/components/pre-org-nav';
 import { CreateOrgForm } from '@/components/create-org-form';
 import { createOrgAction } from './orgs/new/actions';
@@ -22,15 +23,11 @@ export default async function RootPage() {
     return <Landing />;
   }
 
-  let orgs: { items: Array<{ slug: string; name: string }> } = { items: [] };
-  try {
-    orgs = await api<{ items: Array<{ slug: string; name: string }> }>('/v1/orgs', { session });
-  } catch {
-    orgs = { items: [] };
-  }
-
-  const firstSlug = orgs.items[0]?.slug;
-  if (!firstSlug) {
+  // Land where the user left off (#955): the API picks the last org and
+  // project they opened, else their most recently active org, else their
+  // oldest one, and only ever an org they still belong to.
+  const target = await resolveLanding(session);
+  if (!target) {
     // No orgs yet but someone invited this address: offer the invitation
     // before the create-org flow.
     const invites = await api<{ items: unknown[] }>('/v1/me/invitations', { session }).catch(() => ({
@@ -39,7 +36,21 @@ export default async function RootPage() {
     if (invites.items.length > 0) redirect('/account/invitations');
     return <NewOrgFlow />;
   }
-  redirect(`/orgs/${firstSlug}`);
+  redirect(target);
+}
+
+/**
+ * Path to land the signed-in user on, or null when they have no org.
+ * Falls back to the first org from `/v1/orgs` if the landing endpoint
+ * is unavailable (e.g. web deployed ahead of the API).
+ */
+async function resolveLanding(session: Session): Promise<string | null> {
+  const landing = await api<LandingTarget>('/v1/me/landing', { session }).catch(() => null);
+  if (landing) return landingPath(landing);
+  const orgs = await api<{ items: Array<{ slug: string }> }>('/v1/orgs', { session }).catch(() => ({
+    items: [] as Array<{ slug: string }>,
+  }));
+  return orgs.items[0] ? landingPath({ orgSlug: orgs.items[0].slug, projectSlug: null }) : null;
 }
 
 function Landing() {
@@ -79,11 +90,9 @@ function NewOrgFlow() {
           <h2 className="m-0 font-medium">What you get next</h2>
           <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-ink-2">
             <li>
-              A seeded <code className="font-mono text-xs">demo-saas</code> demo project with a
-              completed multi-agent run and a sample changeset.
-            </li>
-            <li>
-              A one-click <strong>Try a sample run</strong> button on your Today page.
+              If you want one, a read-only demo project with a finished multi-agent run and a
+              sample change to explore. Tick the box above, or add it later from the empty
+              projects page.
             </li>
             <li>
               An onboarding wizard for LLM provider → repo → deploy target → lifecycle template.
