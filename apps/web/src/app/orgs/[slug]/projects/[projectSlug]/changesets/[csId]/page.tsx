@@ -1,9 +1,29 @@
 import Link from 'next/link';
+import type { ComponentType } from 'react';
+import {
+  CircleCheck,
+  CircleDot,
+  CircleX,
+  ClipboardList,
+  CodeXml,
+  Eye,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  Rocket,
+  Server,
+  TriangleAlert,
+  Undo2,
+} from 'lucide-react';
 import { apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Chip, PageHead, LinkButton, ExternalLinkButton, Label } from '@/components/ui';
-import { prLinkFor } from '@/lib/pr-links';
+import { LocalTime } from '@/components/local-time';
+import { MarkdownLite } from '@/components/markdown-lite';
+import { ChangesetStatusChip, changesetTitle } from '@/components/changeset-list';
+import { prLinkFor, safeVcsUrl } from '@/lib/pr-links';
+import { formatUsd, plural, prFileUrl, statusView } from '@/lib/changeset-view';
 import { RollbackButton } from './rollback-button';
 
 interface BlastRadiusReason {
@@ -17,7 +37,78 @@ interface BlastRadiusReason {
   deniedHits: { path: string; glob: string }[];
 }
 
-function BlockedReasonCallout({ reason }: { reason: any }) {
+interface CiCheck {
+  name: string;
+  workflowName: string | null;
+  status: string;
+  conclusion: string | null;
+  url: string | null;
+}
+
+interface StoryEvent {
+  kind: string;
+  at: string | null;
+  title: string;
+  detail?: string | null;
+  body?: string | null;
+  agent?: string;
+  costUsd?: number;
+  round?: number;
+  verdict?: 'approve' | 'request_changes' | null;
+  requestedChanges?: string[];
+  sha?: string | null;
+  url?: string | null;
+  ci?: { state: string; checks: CiCheck[] } | null;
+}
+
+/** The detail endpoint's response. Story fields are optional so an older API still renders. */
+interface ChangesetDetail {
+  id: string;
+  title?: string | null;
+  status: string;
+  branch?: string | null;
+  prNumber?: number | null;
+  prUrl?: string | null;
+  revertPrNumber?: number | null;
+  revertPrUrl?: string | null;
+  dropRevertPrUrl?: string | null;
+  isDryRun?: boolean;
+  blockedReason?: unknown;
+  whyParagraph?: string | null;
+  riskChip?: string | null;
+  estimatedUsd?: string | number | null;
+  createdAt?: string;
+  updatedAt: string;
+  agentReview?: { verdict: 'approve' | 'request_changes'; flippedToReady: boolean; at: string | null } | null;
+  displayStatus?: string | null;
+  summary?: string | null;
+  task?: string | null;
+  taskHeadline?: string | null;
+  plan?: string | null;
+  coderReport?: string | null;
+  prBody?: string | null;
+  costUsd?: number | null;
+  costByAgent?: { agent: string; usd: number; steps: number }[];
+  filesChanged?: number | null;
+  additions?: number | null;
+  deletions?: number | null;
+  linesChanged?: number | null;
+  files?: { path: string; additions: number; deletions: number; changeType: string }[];
+  commits?: { sha: string; headline: string; url: string | null }[];
+  pr?: {
+    title?: string | null;
+    state?: string;
+    isDraft?: boolean;
+    mergedAt?: string | null;
+    baseBranch?: string | null;
+    ci?: { state: string; checks: CiCheck[] } | null;
+  } | null;
+  prUnavailable?: boolean;
+  timeline?: StoryEvent[];
+  runs?: { id: string; status: string; startedAt: string | null; finishedAt: string | null }[];
+}
+
+function BlockedReasonCallout({ reason }: { reason: unknown }) {
   const r = reason as BlastRadiusReason;
   if (r?.kind !== 'blast_radius') return null;
   return (
@@ -57,6 +148,176 @@ function BlockedReasonCallout({ reason }: { reason: any }) {
   );
 }
 
+function Section({
+  id,
+  title,
+  hint,
+  children,
+}: {
+  id: string;
+  title: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section aria-labelledby={id}>
+      <Card className="p-4 sm:p-5">
+        <h2 id={id} className="m-0 text-[16px] font-medium tracking-[-0.01em] text-ink">
+          {title}
+        </h2>
+        {hint && <p className="m-0 mt-1 text-[12.5px] text-muted">{hint}</p>}
+        <div className="mt-3">{children}</div>
+      </Card>
+    </section>
+  );
+}
+
+function Expandable({ summary, children }: { summary: string; children: React.ReactNode }) {
+  return (
+    <details className="group mt-3 border border-hair bg-paper-2">
+      <summary className="cursor-pointer select-none px-3 py-2 text-[13px] font-medium text-accent hover:text-accent-deep">
+        {summary}
+      </summary>
+      <div className="max-h-[480px] overflow-y-auto border-t border-hair px-3 py-3">{children}</div>
+    </details>
+  );
+}
+
+const EVENT_ICONS: Record<string, { Icon: ComponentType<{ className?: string }>; tone: string }> = {
+  planned: { Icon: ClipboardList, tone: 'text-accent' },
+  coded: { Icon: CodeXml, tone: 'text-accent' },
+  commit: { Icon: GitCommitHorizontal, tone: 'text-ink-2' },
+  pr_opened: { Icon: GitPullRequest, tone: 'text-accent' },
+  ready_for_review: { Icon: Eye, tone: 'text-accent' },
+  deployed: { Icon: Server, tone: 'text-ink-2' },
+  loop_exhausted: { Icon: TriangleAlert, tone: 'text-energy-deep' },
+  step_failed: { Icon: TriangleAlert, tone: 'text-energy-deep' },
+  merged: { Icon: GitMerge, tone: 'text-positive-deep' },
+  closed: { Icon: CircleX, tone: 'text-ink-2' },
+  promoted: { Icon: Rocket, tone: 'text-positive-deep' },
+  rolled_back: { Icon: Undo2, tone: 'text-ink-2' },
+  dropped: { Icon: Undo2, tone: 'text-ink-2' },
+};
+
+function eventIcon(e: StoryEvent) {
+  if (e.kind === 'reviewed') {
+    return e.verdict === 'approve'
+      ? { Icon: CircleCheck, tone: 'text-positive-deep' }
+      : e.verdict === 'request_changes'
+        ? { Icon: CircleX, tone: 'text-energy-deep' }
+        : { Icon: Eye, tone: 'text-ink-2' };
+  }
+  if (e.kind === 'ci') {
+    return e.ci?.state === 'passing'
+      ? { Icon: CircleCheck, tone: 'text-positive-deep' }
+      : e.ci?.state === 'failing'
+        ? { Icon: CircleX, tone: 'text-energy-deep' }
+        : { Icon: CircleDot, tone: 'text-warn' };
+  }
+  return EVENT_ICONS[e.kind] ?? { Icon: CircleDot, tone: 'text-muted' };
+}
+
+function checkLabel(c: CiCheck): string {
+  const name = c.workflowName ? `${c.workflowName} / ${c.name}` : c.name;
+  const result = c.status !== 'completed' ? 'running' : (c.conclusion ?? 'done').replace(/_/g, ' ');
+  return `${name}: ${result}`;
+}
+
+function Timeline({ events }: { events: StoryEvent[] }) {
+  return (
+    <ol className="m-0 list-none p-0">
+      {events.map((e, i) => {
+        const { Icon, tone } = eventIcon(e);
+        const cost = formatUsd(e.costUsd);
+        const url = safeVcsUrl(e.url);
+        return (
+          <li key={i} className="relative flex gap-3 pb-5 last:pb-0">
+            {i < events.length - 1 && (
+              <span aria-hidden className="absolute bottom-0 left-[11px] top-7 w-px bg-hair-strong" />
+            )}
+            <span
+              aria-hidden
+              className={`relative z-[1] mt-[2px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-hair bg-paper ${tone}`}
+            >
+              <Icon className="h-[14px] w-[14px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-[14px] font-medium text-ink">
+                  {url ? (
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-ink underline decoration-dotted hover:text-accent-deep"
+                    >
+                      {e.title} ↗
+                    </a>
+                  ) : (
+                    e.title
+                  )}
+                </span>
+                {e.at && <LocalTime value={e.at} format="datetime" className="font-mono text-[11.5px] text-muted" />}
+                {cost && (
+                  <span className="font-mono text-[11.5px] text-ink-2" title={`${e.agent ?? 'Agent'} cost for this step`}>
+                    {cost}
+                  </span>
+                )}
+              </div>
+              {e.detail && <p className="m-0 mt-1 break-words text-[13px] leading-[1.55] text-ink-2">{e.detail}</p>}
+              {e.requestedChanges && e.requestedChanges.length > 0 && (
+                <div className="mt-2 border-l-2 border-energy pl-3">
+                  <div className="text-[12px] font-medium text-energy-deep">
+                    Asked for {plural(e.requestedChanges.length, 'change')}:
+                  </div>
+                  <ul className="m-0 mt-1 list-disc space-y-1 pl-4 text-[12.5px] leading-[1.5] text-ink-2">
+                    {e.requestedChanges.map((c, j) => (
+                      <li key={j} className="break-words">
+                        {c}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {e.kind === 'ci' && e.ci && e.ci.checks.length > 0 && (
+                <ul className="m-0 mt-1 list-none space-y-[2px] p-0 font-mono text-[12px] text-ink-2">
+                  {e.ci.checks.map((c, j) => {
+                    const href = safeVcsUrl(c.url);
+                    return (
+                      <li key={j} className="break-words">
+                        {href ? (
+                          <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-dotted">
+                            {checkLabel(c)} ↗
+                          </a>
+                        ) : (
+                          checkLabel(c)
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {e.body && e.body.length > (e.detail?.length ?? 0) + 20 && (
+                <Expandable
+                  summary={
+                    e.kind === 'planned'
+                      ? 'Read the full plan'
+                      : e.kind === 'reviewed'
+                        ? "Read the reviewer's reasoning"
+                        : 'Read the full report'
+                  }
+                >
+                  <MarkdownLite text={e.body} />
+                </Expandable>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export default async function ChangesetDetail({
   params,
 }: {
@@ -64,7 +325,7 @@ export default async function ChangesetDetail({
 }) {
   const { slug, projectSlug, csId } = await params;
   const session = await requireSession();
-  const cs = await apiOr404<any>(
+  const cs = await apiOr404<ChangesetDetail>(
     `/v1/orgs/${slug}/projects/${projectSlug}/changesets/${csId}`,
     { session },
   );
@@ -74,70 +335,79 @@ export default async function ChangesetDetail({
   const pr = prLinkFor(cs.prUrl, cs.prNumber);
   const revertPr = prLinkFor(cs.revertPrUrl, cs.revertPrNumber);
   const dropRevertPr = prLinkFor(cs.dropRevertPrUrl);
+  const status = statusView(cs);
+  const title = changesetTitle(cs);
+  const files = cs.files ?? [];
+  const timeline = cs.timeline ?? [];
+  const runs = cs.runs ?? [];
+  const cost = formatUsd(cs.costUsd ?? cs.estimatedUsd);
+  const projectBase = `/orgs/${slug}/projects/${projectSlug}`;
 
   return (
     <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-9 sm:py-7">
       <PageHead
         crumb={[
           { label: slug, href: `/orgs/${slug}` },
-          { label: projectSlug, href: `/orgs/${slug}/projects/${projectSlug}` },
-          {
-            label: 'Changesets',
-            href: `/orgs/${slug}/projects/${projectSlug}/changesets`,
-          },
+          { label: projectSlug, href: projectBase },
+          { label: 'Changesets', href: `${projectBase}/changesets` },
           { label: cs.prNumber ? `#${cs.prNumber}` : cs.id.slice(0, 8) },
         ]}
-        title={cs.title ?? cs.id.slice(0, 8)}
+        title={title}
         meta={
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-muted">
-            <span>{cs.id}</span>
-            <Chip>{cs.status}</Chip>
-            {cs.isDryRun && <Chip kind="medium">DRY RUN</Chip>}
-            {pr && (
-              <a
-                href={pr.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent underline decoration-dotted hover:text-accent-deep"
-              >
-                {pr.label} ↗
-              </a>
-            )}
-            {cs.branch && (
-              <span className="break-all">
-                branch <code className="text-ink">{cs.branch}</code>
-              </span>
-            )}
-            {revertPr && (
-              <a
-                href={revertPr.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent underline decoration-dotted hover:text-accent-deep"
-              >
-                revert {revertPr.label} ↗
-              </a>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[12px] text-muted">
+              <ChangesetStatusChip row={cs} />
+              {cs.isDryRun && <Chip kind="medium">DRY RUN</Chip>}
+              {pr && (
+                <a
+                  href={pr.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-accent underline decoration-dotted hover:text-accent-deep"
+                >
+                  {pr.label} ↗
+                </a>
+              )}
+              {cs.branch && (
+                <span className="break-all">
+                  branch <code className="text-ink">{cs.branch}</code>
+                  {cs.pr?.baseBranch && (
+                    <>
+                      {' '}
+                      → <code className="text-ink">{cs.pr.baseBranch}</code>
+                    </>
+                  )}
+                </span>
+              )}
+              {revertPr && (
+                <a
+                  href={revertPr.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-accent underline decoration-dotted hover:text-accent-deep"
+                >
+                  revert {revertPr.label} ↗
+                </a>
+              )}
+            </div>
+            <p className="m-0 text-[13px] text-ink-2">{status.explain}</p>
+            {/* In the meta block, not PageHead's actions slot, so the title keeps the full width on phones. */}
+            {(pr || canRollback || cs.prNumber) && (
+              <div className="flex flex-wrap items-center gap-[10px] pt-1">
+                {pr && (
+                  <ExternalLinkButton href={pr.href} variant="accent" size="sm">
+                    Open {pr.label} ↗
+                  </ExternalLinkButton>
+                )}
+                {canRollback && <RollbackButton slug={slug} projectSlug={projectSlug} csId={csId} />}
+                {cs.prNumber && (
+                  <LinkButton href={`${projectBase}/changesets/${csId}/diff`} variant="ghost" size="sm">
+                    View diff
+                  </LinkButton>
+                )}
+              </div>
             )}
           </div>
-        }
-        actions={
-          <>
-            {pr && (
-              <ExternalLinkButton href={pr.href} variant="accent" size="sm">
-                Open {pr.label} ↗
-              </ExternalLinkButton>
-            )}
-            {canRollback && <RollbackButton slug={slug} projectSlug={projectSlug} csId={csId} />}
-            {cs.prNumber && (
-              <LinkButton
-                href={`/orgs/${slug}/projects/${projectSlug}/changesets/${csId}/diff`}
-                variant="ghost"
-                size="sm"
-              >
-                View diff
-              </LinkButton>
-            )}
-          </>
         }
       />
 
@@ -177,87 +447,183 @@ export default async function ChangesetDetail({
             real.
           </div>
         )}
-        {cs.status === 'blocked' && cs.blockedReason && (
+        {cs.status === 'blocked' && cs.blockedReason != null && (
           <BlockedReasonCallout reason={cs.blockedReason} />
         )}
 
-        {cs.whyParagraph && (
-          <Card className="p-5">
-            <Label className="block mb-2">Why</Label>
-            <p className="m-0 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink-2">
-              {cs.whyParagraph}
-            </p>
-          </Card>
-        )}
-
-        <Card className="p-5">
-          <div className="grid grid-cols-2 gap-5 text-[13.5px]">
-            <div>
-              <Label className="block mb-1">Branch</Label>
-              <code className="font-mono text-[12.5px] text-ink">{cs.branch}</code>
-            </div>
-            <div>
-              <Label className="block mb-1">PR</Label>
-              {pr ? (
-                <a
-                  className="text-accent underline decoration-dotted hover:text-accent-deep"
-                  href={pr.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {pr.label} ↗
-                </a>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="min-w-0 space-y-4">
+            <Section id="asked" title="What was asked">
+              {cs.task ? (
+                <MarkdownLite text={cs.task} />
+              ) : cs.whyParagraph ? (
+                <p className="m-0 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink-2">{cs.whyParagraph}</p>
               ) : (
-                <span className="text-muted">—</span>
+                <p className="m-0 text-[13.5px] text-muted">
+                  No task was recorded for this run, so the Planner chose the work itself.
+                  {cs.plan ? ' Its plan is under “What changed”.' : ''}
+                </p>
               )}
-              <AgentReviewChip review={cs.agentReview} hasPr={!!cs.prNumber} />
-            </div>
-            <div>
-              <Label className="block mb-1">Risk</Label>
-              <Chip kind={(cs.riskChip ?? 'low') as any}>{cs.riskChip ?? 'low'}</Chip>
-            </div>
-            <div>
-              <Label className="block mb-1">Cost</Label>
-              <span className="font-mono text-[13.5px] text-ink">
-                ${Number(cs.estimatedUsd ?? 0).toFixed(2)}
-              </span>
-            </div>
+            </Section>
+
+            <Section id="changed" title="What changed">
+              {cs.summary ? (
+                <p className="m-0 text-[14px] leading-[1.6] text-ink">{cs.summary}</p>
+              ) : (
+                <p className="m-0 text-[13.5px] text-muted">No summary was recorded for this change.</p>
+              )}
+
+              {cs.prBody && (
+                <Expandable summary="Read the pull request description">
+                  <MarkdownLite text={cs.prBody} />
+                </Expandable>
+              )}
+              {cs.coderReport && (
+                <Expandable summary="Read the Coder's full report">
+                  <MarkdownLite text={cs.coderReport} />
+                </Expandable>
+              )}
+              {cs.plan && (
+                <Expandable summary="Read the Planner's plan">
+                  <MarkdownLite text={cs.plan} />
+                </Expandable>
+              )}
+
+              <div className="mt-4">
+                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                  <Label>Files changed</Label>
+                  {cs.additions != null && cs.deletions != null ? (
+                    <span className="font-mono text-[12px] text-ink-2">
+                      {cs.filesChanged != null && `${plural(cs.filesChanged, 'file')} · `}
+                      <span className="text-positive-deep">+{cs.additions}</span>{' '}
+                      <span className="text-energy-deep">−{cs.deletions}</span>
+                    </span>
+                  ) : cs.filesChanged != null ? (
+                    <span className="font-mono text-[12px] text-ink-2">
+                      {plural(cs.filesChanged, 'file')}
+                      {cs.linesChanged != null && ` · ${plural(cs.linesChanged, 'line')} changed`}
+                    </span>
+                  ) : null}
+                </div>
+                {files.length > 0 ? (
+                  <ul className="m-0 list-none divide-y divide-hair-2 border border-hair p-0">
+                    {files.map((f) => {
+                      const href = prFileUrl(cs.prUrl, f.path);
+                      return (
+                        <li key={f.path} className="flex items-center gap-3 px-3 py-2 font-mono text-[12.5px]">
+                          <span className="min-w-0 flex-1 break-all">
+                            {href ? (
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-ink underline decoration-dotted hover:text-accent-deep"
+                              >
+                                {f.path}
+                              </a>
+                            ) : (
+                              <span className="text-ink">{f.path}</span>
+                            )}
+                            {f.changeType !== 'modified' && (
+                              <span className="ml-2 text-[11px] uppercase tracking-[0.06em] text-muted">
+                                {f.changeType}
+                              </span>
+                            )}
+                          </span>
+                          <span className="shrink-0 whitespace-nowrap">
+                            <span className="text-positive-deep">+{f.additions}</span>{' '}
+                            <span className="text-energy-deep">−{f.deletions}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="m-0 text-[13px] text-muted">
+                    {cs.prUnavailable
+                      ? "Couldn't load the file list from GitHub right now. Open the pull request to see it."
+                      : cs.prNumber
+                        ? 'No file list available.'
+                        : 'No pull request was opened, so there is no file list.'}
+                  </p>
+                )}
+              </div>
+            </Section>
+
+            <Section
+              id="how"
+              title="How it went"
+              hint="From plan to merge, with what each agent spent along the way."
+            >
+              {timeline.length > 0 ? (
+                <Timeline events={timeline} />
+              ) : (
+                <p className="m-0 text-[13px] text-muted">No steps were recorded for this changeset.</p>
+              )}
+            </Section>
           </div>
-        </Card>
+
+          <aside className="min-w-0 space-y-4" aria-label="Changeset facts">
+            <Card className="p-4 sm:p-5">
+              <Label className="mb-2 block">Cost</Label>
+              <div className="font-mono text-[22px] text-ink">{cost ?? '$0.00'}</div>
+              {cs.costByAgent && cs.costByAgent.length > 0 && (
+                <table className="mt-3 w-full border-collapse text-[13px]">
+                  <caption className="sr-only">Cost by agent</caption>
+                  <tbody>
+                    {cs.costByAgent.map((a) => (
+                      <tr key={a.agent} className="border-t border-hair-2">
+                        <th scope="row" className="py-[6px] text-left font-normal text-ink-2">
+                          {a.agent}
+                          {a.steps > 1 && <span className="text-muted"> · {a.steps} rounds</span>}
+                        </th>
+                        <td className="py-[6px] text-right font-mono text-ink">{formatUsd(a.usd) ?? '$0.00'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+
+            <Card className="p-4 sm:p-5">
+              <Label className="mb-2 block">{runs.length > 1 ? 'Runs' : 'Run'}</Label>
+              {runs.length > 0 ? (
+                <ul className="m-0 list-none space-y-2 p-0">
+                  {runs.map((r) => (
+                    <li key={r.id} className="text-[13px]">
+                      <Link
+                        href={`${projectBase}/runs/${r.id}`}
+                        className="text-accent underline decoration-dotted hover:text-accent-deep"
+                      >
+                        Open the run that made this →
+                      </Link>
+                      <div className="mt-[2px] font-mono text-[11.5px] text-muted">
+                        {r.status}
+                        {r.startedAt && (
+                          <>
+                            {' · '}
+                            <LocalTime value={r.startedAt} format="datetime" />
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="m-0 text-[13px] text-muted">No run recorded.</p>
+              )}
+            </Card>
+
+            <Card className="p-4 sm:p-5">
+              <Label className="mb-2 block">Risk</Label>
+              <Chip kind={(cs.riskChip ?? 'low') as 'low' | 'medium' | 'high'}>{cs.riskChip ?? 'low'}</Chip>
+              <p className="m-0 mt-2 text-[12px] text-muted">
+                How much attention this needs, from its size and the files it touches.
+              </p>
+            </Card>
+          </aside>
+        </div>
       </div>
     </main>
-  );
-}
-
-function AgentReviewChip({
-  review,
-  hasPr,
-}: {
-  review:
-    | { verdict: 'approve' | 'request_changes'; flippedToReady: boolean; at: string | null }
-    | null;
-  hasPr: boolean;
-}) {
-  if (!hasPr) return null;
-  if (!review) {
-    return (
-      <div className="mt-2">
-        <Chip kind="neutral">awaiting agent review</Chip>
-      </div>
-    );
-  }
-  if (review.verdict === 'approve') {
-    return (
-      <div className="mt-2">
-        <Chip kind="low">
-          {review.flippedToReady ? 'agent approved · ready for human review' : 'agent approved'}
-        </Chip>
-      </div>
-    );
-  }
-  return (
-    <div className="mt-2">
-      <Chip kind="medium">agent: requested changes</Chip>
-    </div>
   );
 }

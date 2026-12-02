@@ -11,6 +11,8 @@ import type { PromoteRunSnapshot } from './settings/settings-actions';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
+import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 
 type Project = {
@@ -41,13 +43,7 @@ type Run = {
   outcome?: { text: string } | null;
 };
 
-type Changeset = {
-  id: string;
-  title?: string | null;
-  status: string;
-  updatedAt: string;
-  prUrl?: string | null;
-};
+type Changeset = ChangesetListItem;
 
 type ApprovalRequest = {
   id: string;
@@ -83,7 +79,7 @@ export default async function ProjectOverview({
       ),
       safe(() =>
         api<{ items: Changeset[] }>(
-          `/v1/orgs/${slug}/projects/${projectSlug}/changesets?limit=5`,
+          `/v1/orgs/${slug}/projects/${projectSlug}/changesets`,
           { session },
         ),
       ),
@@ -173,9 +169,10 @@ export default async function ProjectOverview({
     }
   };
 
-  const openChangesetsCount = changesets.filter(
-    (c) => !['merged', 'closed', 'rejected'].includes(c.status),
+  const openChangesetsCount = changesets.filter((c) =>
+    ['open', 'in_review', 'ci_failing', 'changes_requested'].includes(statusView(c).key),
   ).length;
+  const recentChangesets = changesets.slice(0, 5);
 
   return (
     <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-9 sm:py-7">
@@ -476,32 +473,15 @@ export default async function ProjectOverview({
               </LinkButton>
             </div>
             <Card>
-              {changesets.length === 0 ? (
+              {recentChangesets.length === 0 ? (
                 <div className="p-4 text-[13px] text-muted">No changesets yet.</div>
               ) : (
-                <ul className="m-0 list-none p-0">
-                  {changesets.map((c, i) => (
-                    <li
-                      key={c.id}
-                      className={i < changesets.length - 1 ? 'border-b border-hair-2' : ''}
-                    >
-                      <Link
-                        href={`/orgs/${slug}/projects/${projectSlug}/changesets/${c.id}`}
-                        className="flex items-center justify-between gap-3 px-4 py-3 text-[13px] text-ink no-underline hover:bg-paper-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium">
-                            {c.title ?? c.id.slice(0, 8)}
-                          </div>
-                          <div className="font-mono text-[11.5px] text-muted">
-                            {relativeTime(c.updatedAt)}
-                          </div>
-                        </div>
-                        <Chip kind={changesetKind(c.status)}>{c.status}</Chip>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+                <ChangesetList
+                  items={recentChangesets}
+                  slug={slug}
+                  projectSlug={projectSlug}
+                  compact
+                />
               )}
             </Card>
           </div>
@@ -566,13 +546,6 @@ function NavTile({
       </div>
     </Link>
   );
-}
-
-function changesetKind(status: string): 'low' | 'medium' | 'high' | 'neutral' {
-  if (status === 'merged' || status === 'approved' || status === 'promoted') return 'low';
-  if (status === 'rejected' || status === 'failed' || status === 'closed') return 'high';
-  if (status === 'pending' || status === 'open' || status === 'awaiting_review') return 'medium';
-  return 'neutral';
 }
 
 async function runNowAction(formData: FormData) {

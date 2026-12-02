@@ -111,6 +111,74 @@ export interface PostReviewOpts {
   comments?: InlineReviewComment[];
 }
 
+/** One CI check run on a PR's head commit. */
+export interface CiCheck {
+  name: string;
+  /** Workflow name for GitHub Actions runs; null for other check apps. */
+  workflowName: string | null;
+  status: 'queued' | 'in_progress' | 'completed';
+  /** Lower-case GitHub conclusion (`success`, `failure`, …); null while running. */
+  conclusion: string | null;
+  url: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** Overall CI state of a PR's head commit, derived from its check runs. */
+export type CiState = 'passing' | 'failing' | 'pending' | 'none';
+
+export interface CiSummary {
+  state: CiState;
+  /** Latest run per check name (re-runs replace earlier attempts). */
+  checks: CiCheck[];
+}
+
+/**
+ * Live read-only view of a PR, used by the changeset pages to show
+ * state, size and CI without storing GitHub's copy of it.
+ */
+export interface PullRequestSnapshot {
+  number: number;
+  title: string;
+  url: string;
+  state: 'open' | 'closed' | 'merged';
+  isDraft: boolean;
+  createdAt: string | null;
+  mergedAt: string | null;
+  closedAt: string | null;
+  headBranch: string;
+  baseBranch: string;
+  headSha: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Null when CI could not be read (e.g. the App has no checks permission). */
+  ci: CiSummary | null;
+}
+
+export interface PullRequestCommit {
+  sha: string;
+  headline: string;
+  body: string;
+  committedAt: string | null;
+  url: string | null;
+}
+
+export interface PullRequestFileStat {
+  path: string;
+  additions: number;
+  deletions: number;
+  /** Lower-case GitHub change type: added, modified, deleted, renamed, copied, changed. */
+  changeType: string;
+}
+
+/** Snapshot plus the body, commits and per-file stats for the detail page. */
+export interface PullRequestDetail extends PullRequestSnapshot {
+  body: string | null;
+  commits: PullRequestCommit[];
+  files: PullRequestFileStat[];
+}
+
 /**
  * Snapshot of a merged PR needed by the promote engine (#471) — it
  * needs the merge commit SHA to cherry-pick onto the release branch
