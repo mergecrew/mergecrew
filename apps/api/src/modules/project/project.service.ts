@@ -5,6 +5,8 @@ import {
   NotFoundError,
   ValidationError,
   findStockLifecycleTemplate,
+  isTrustedOrgId,
+  usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   type AutoPromoteRule as AutoPromoteRuleType,
 } from '@mergecrew/domain';
@@ -16,7 +18,7 @@ import { TelemetryService } from '../../common/telemetry.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
 import { isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
-import { installationAuthorizer } from '../../common/installation-authorizer.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 
 const PAUSE_REASON_MAX = 500;
 
@@ -363,6 +365,8 @@ export class ProjectService {
           repoFullName: repo.repoFullName,
           defaultBranch: repo.defaultBranch,
           basePrBranch,
+          disabledAt: null,
+          disabledReason: null,
         },
         create: {
           organizationId: project.organizationId,
@@ -400,6 +404,8 @@ export class ProjectService {
         update: {
           adapterId: 'github-issues',
           config: { repoFullName: repo.repoFullName } as any,
+          disabledAt: null,
+          disabledReason: null,
         },
         create: {
           organizationId: project.organizationId,
@@ -433,7 +439,7 @@ export class ProjectService {
     const t = this.tenant.require();
     // Lazy-import so the API doesn't pull execa-via-adapters-vcs into the
     // module graph until a request actually needs it.
-    const { GitHubProvider, getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const { getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
     const creds = getGitHubAppCredentials();
     if (!creds) {
       return [];
@@ -442,10 +448,7 @@ export class ProjectService {
       throw new ValidationError('installationId must be a numeric string');
     }
     await this.assertInstallationBound(t.organizationId, installationId);
-    const gh = new GitHubProvider({
-      ...creds,
-      authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId),
-    });
+    const gh = githubProviderForOrg(this.prisma, t.organizationId, creds);
     return gh.listInstallationRepos(installationId);
   }
 
@@ -461,15 +464,12 @@ export class ProjectService {
     installationId: string,
     input: { repoId?: string; repoFullName: string },
   ): Promise<{ repoId: string; repoFullName: string; defaultBranch: string }> {
-    const { GitHubProvider, getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const { getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
     const creds = getGitHubAppCredentials();
     if (!creds) {
       throw new ValidationError('GitHub App is not configured on this server; cannot verify the repository');
     }
-    const gh = new GitHubProvider({
-      ...creds,
-      authorizeInstallation: installationAuthorizer(this.prisma, organizationId),
-    });
+    const gh = githubProviderForOrg(this.prisma, organizationId, creds);
     const repos = await gh.listInstallationRepos(installationId);
     const byId = input.repoId && /^\d+$/.test(input.repoId) ? repos.find((r) => r.repoId === input.repoId) : undefined;
     const match = byId ?? repos.find((r) => sameRepoFullName(r.repoFullName, input.repoFullName));
@@ -519,10 +519,19 @@ export class ProjectService {
       const installationId = String((input.config as { installationId?: unknown })?.installationId ?? '');
       await this.assertInstallationBound(project.organizationId, installationId);
     }
+    if (usesOperatorDeployCredentials(input.adapterId) && !isTrustedOrgId(project.organizationId)) {
+      // These adapters deploy with the operator's own credentials (env
+      // tokens / AWS credential chain); there is no per-tenant credential
+      // for them yet, so only trusted orgs may point them at a target.
+      throw new ForbiddenError(
+        `deploy adapter ${input.adapterId} is not available for this organization; use github-actions or external-ci`,
+        { reason: 'DEPLOY_ADAPTER_REQUIRES_TRUSTED_ORG' },
+      );
+    }
     const result = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.deployTarget.upsert({
         where: { projectId_kind: { projectId: project.id, kind: input.kind } },
-        update: { adapterId: input.adapterId, config: input.config as any },
+        update: { adapterId: input.adapterId, config: input.config as any, disabledAt: null, disabledReason: null },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
@@ -644,7 +653,7 @@ export class ProjectService {
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.trackerTarget.upsert({
         where: { projectId: project.id },
-        update: { adapterId: input.adapterId, config: input.config as any },
+        update: { adapterId: input.adapterId, config: input.config as any, disabledAt: null, disabledReason: null },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
@@ -724,14 +733,26 @@ export class ProjectService {
     if (!SUPPORTED_ERROR_TRACKERS.includes(input.adapterId as ErrorTrackerAdapterId)) {
       throw new ValidationError(`unsupported error tracker adapter: ${input.adapterId}`);
     }
+    const project = await this.detail(slug);
     if (input.adapterId === 'sentry') {
       const org = (input.config?.org as string | undefined) ?? '';
       const proj = (input.config?.project as string | undefined) ?? '';
-      if (!org || !proj) {
+      if (!/^[A-Za-z0-9._-]+$/.test(org) || !/^[A-Za-z0-9._-]+$/.test(proj)) {
         throw new ValidationError('sentry requires config.org and config.project slugs');
       }
+      // Inbound Sentry webhooks are routed by `sentryProjectId`, which
+      // is only ever set here, from Sentry's answer to the tenant's own
+      // token. A client-supplied value is discarded.
+      const { sentryProjectId: _ignored, ...config } = input.config;
+      const token =
+        input.token && input.token.length > 0
+          ? input.token
+          : await this.getSecretPlaintext(project.id, ERROR_TRACKER_TOKEN_SECRET);
+      if (token) {
+        config.sentryProjectId = await this.verifySentryProject(org, proj, token);
+      }
+      input = { ...input, config };
     }
-    const project = await this.detail(slug);
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.errorTarget.upsert({
         where: { projectId: project.id },
@@ -751,6 +772,30 @@ export class ProjectService {
       provider: input.adapterId,
     });
     return target;
+  }
+
+  /** Overridable in tests. */
+  fetchImpl: typeof fetch = (...args) => fetch(...args);
+
+  /**
+   * Prove the tenant's Sentry token can read `org/project` and return
+   * Sentry's numeric project id (what inbound webhooks are routed by).
+   */
+  private async verifySentryProject(org: string, project: string, token: string): Promise<string> {
+    const url = `https://sentry.io/api/0/projects/${encodeURIComponent(org)}/${encodeURIComponent(project)}/`;
+    let r: Response;
+    try {
+      r = await this.fetchImpl(url, { headers: { authorization: `Bearer ${token}` } });
+    } catch {
+      throw new ValidationError('could not reach Sentry to verify the project');
+    }
+    if (!r.ok) {
+      throw new ValidationError(`the Sentry token cannot access ${org}/${project} (HTTP ${r.status})`);
+    }
+    const j = (await r.json().catch(() => null)) as { id?: unknown } | null;
+    const id = j?.id != null ? String(j.id) : '';
+    if (!/^\d+$/.test(id)) throw new ValidationError('unexpected response from Sentry while verifying the project');
+    return id;
   }
 
   async deleteErrorTarget(slug: string) {

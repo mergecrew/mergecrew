@@ -34,7 +34,24 @@ import type {
 } from './types.js';
 import { parseUnifiedPatch } from './parse-patch.js';
 
-interface GitHubProviderConfig {
+/**
+ * The only supported way to build a {@link GitHubProvider} outside this
+ * package. `authorizeInstallation` is mandatory: it runs before every
+ * installation-token mint and must throw for an installation that the
+ * caller's org doesn't own. Apps wire it to the org binding
+ * (`org_github_installations`); a repo-wide test fails on any other
+ * `new GitHubProvider(...)`.
+ */
+export function createBoundGitHubProvider(
+  cfg: GitHubProviderConfig & { authorizeInstallation: (installationId: string) => Promise<void> },
+): GitHubProvider {
+  if (typeof cfg.authorizeInstallation !== 'function') {
+    throw new Error('createBoundGitHubProvider: authorizeInstallation is required');
+  }
+  return new GitHubProvider(cfg);
+}
+
+export interface GitHubProviderConfig {
   appId: string;
   privateKey: string;
   clientId?: string;

@@ -8,9 +8,8 @@ import crypto from 'node:crypto';
 import { Body, Controller, MiddlewareConsumer, Module, NestModule, Post, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 
-jest.mock('@mergecrew/adapters-vcs', () => ({
-  getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
-  GitHubProvider: class {
+jest.mock('@mergecrew/adapters-vcs', () => {
+  class GitHubProvider {
     parseWebhookEvent(headers: Record<string, string>, body: Buffer) {
       const json = JSON.parse(body.toString('utf8'));
       if (headers['x-github-event'] === 'installation') {
@@ -18,8 +17,13 @@ jest.mock('@mergecrew/adapters-vcs', () => ({
       }
       return { kind: 'unknown', raw: json };
     }
-  },
-}));
+  }
+  return {
+    getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
+    GitHubProvider,
+    createBoundGitHubProvider: () => new GitHubProvider(),
+  };
+});
 
 import { applyBodyParsers } from '../../common/body-parsers';
 import { QueueService } from '../../common/queue.service';
@@ -44,6 +48,9 @@ describe('webhook controllers over HTTP', () => {
   let base: string;
   const add = jest.fn(async () => ({}));
   const handleInstallationEvent = jest.fn(async () => {});
+  const handleRepositoriesRemoved = jest.fn(async () => 1);
+  const handleRepositoryTransferred = jest.fn(async () => 1);
+  const handleInstallationTargetRenamed = jest.fn(async () => {});
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
@@ -51,7 +58,15 @@ describe('webhook controllers over HTTP', () => {
       controllers: [GitHubWebhookController, LinearWebhookController, SentryWebhookController, EchoController],
       providers: [
         { provide: QueueService, useValue: { get: () => ({ add }) } },
-        { provide: GitHubInstallationService, useValue: { handleInstallationEvent } },
+        {
+          provide: GitHubInstallationService,
+          useValue: {
+            handleInstallationEvent,
+            handleRepositoriesRemoved,
+            handleRepositoryTransferred,
+            handleInstallationTargetRenamed,
+          },
+        },
       ],
     })
     class TestModule implements NestModule {
@@ -130,6 +145,46 @@ describe('webhook controllers over HTTP', () => {
       });
       expect(r.status).toBe(201);
       expect(handleInstallationEvent).toHaveBeenCalledWith('deleted', '777');
+    });
+
+    const signed = (event: string, payload: unknown) => {
+      const body = JSON.stringify(payload);
+      return post('/v1/webhooks/github', body, {
+        'x-github-event': event,
+        'x-hub-signature-256': `sha256=${hmac('gh-secret', body)}`,
+      });
+    };
+
+    it('drops connected repos on installation_repositories.removed', async () => {
+      const r = await signed('installation_repositories', {
+        action: 'removed',
+        installation: { id: 777 },
+        repositories_removed: [{ id: 42, full_name: 'acme/shop' }],
+      });
+      expect(r.status).toBe(201);
+      expect(handleRepositoriesRemoved).toHaveBeenCalledWith('777', [{ id: '42', fullName: 'acme/shop' }]);
+    });
+
+    it('ignores installation_repositories.added', async () => {
+      handleRepositoriesRemoved.mockClear();
+      await signed('installation_repositories', { action: 'added', installation: { id: 777 }, repositories_added: [] });
+      expect(handleRepositoriesRemoved).not.toHaveBeenCalled();
+    });
+
+    it('disables connected repos on repository.transferred', async () => {
+      const r = await signed('repository', { action: 'transferred', installation: { id: 777 }, repository: { id: 42 } });
+      expect(r.status).toBe(201);
+      expect(handleRepositoryTransferred).toHaveBeenCalledWith('42');
+    });
+
+    it('tracks account renames on installation_target.renamed', async () => {
+      const r = await signed('installation_target', {
+        action: 'renamed',
+        installation: { id: 777 },
+        account: { login: 'acme-new' },
+      });
+      expect(r.status).toBe(201);
+      expect(handleInstallationTargetRenamed).toHaveBeenCalledWith('777', 'acme-new');
     });
   });
 

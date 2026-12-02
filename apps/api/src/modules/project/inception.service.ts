@@ -2,12 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
+import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { ValidationError } from '@mergecrew/domain';
 import { runInception, type InceptionResult } from '@mergecrew/inception';
 import { PrismaService } from '../../common/prisma.service.js';
-import { installationAuthorizer } from '../../common/installation-authorizer.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 /**
@@ -50,7 +50,7 @@ export class InceptionService {
       );
     }
 
-    const vcs = new GitHubProvider({ ...creds, authorizeInstallation: installationAuthorizer(this.prisma, t.organizationId) });
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, creds);
 
     const workspace = await mkdtemp(path.join(tmpdir(), 'mergecrew-inception-'));
     try {

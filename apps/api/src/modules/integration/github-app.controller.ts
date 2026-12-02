@@ -27,7 +27,9 @@ import {
   exchangeCodeForUserToken,
   findUserInstallation,
   githubOAuthConfigFromEnv,
+  userAdministersInstallation,
   type FetchLike,
+  type UserInstallation,
 } from './github-install-verifier.js';
 import { GitHubInstallationService } from './github-installation.service.js';
 
@@ -145,16 +147,23 @@ export class GitHubAppController {
       return { url: buildAuthorizeUrl(oauth, signInstallState(pinned)), statusCode: 302 };
     }
 
-    let found: { installationId: string; accountLogin: string | null } | null;
+    let found: UserInstallation | null;
+    let isAdmin = false;
     try {
       const userToken = await exchangeCodeForUserToken(oauth, code, this.fetchImpl);
       found = await findUserInstallation(oauth, userToken, installationId, this.fetchImpl);
+      // Listing isn't ownership: require that the user administers the
+      // account the App is installed on. The token is dropped after this.
+      if (found) isAdmin = await userAdministersInstallation(oauth, userToken, found, this.fetchImpl);
     } catch (err) {
       this.logger.warn(`GitHub App install verification failed: ${(err as Error).message}`);
       return errorRedirect(webBase, claims, 'github_verify_failed');
     }
     if (!found) {
       return errorRedirect(webBase, claims, 'installation_not_accessible');
+    }
+    if (!isAdmin) {
+      return errorRedirect(webBase, claims, 'installation_admin_required');
     }
     const grant = signInstallGrant({
       userId: claims.userId,
@@ -164,6 +173,8 @@ export class GitHubAppController {
       from: claims.from,
       installationId,
       accountLogin: found.accountLogin,
+      accountType: found.accountType,
+      adminVerified: true,
       setupAction: pinned.setupAction,
     });
     return {
@@ -180,6 +191,7 @@ class ConfirmInstallationDto {
 }
 
 @Controller('v1/orgs/:slug/github/installations')
+@UseGuards(RoleGuard)
 export class GitHubInstallationController {
   constructor(
     private tenant: TenantContextService,

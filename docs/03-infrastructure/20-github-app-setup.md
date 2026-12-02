@@ -74,13 +74,28 @@ permissions above are the ceiling; individual tokens never carry more.
 Tokens are passed to git per invocation and are never written into the
 workspace's `.git/config`.
 
-**Organization permissions** — none required for basic install.
+**Organization permissions**
+
+| Permission | Access |
+|---|---|
+| Members | Read-only. Needed so the install callback can check that the person installing on a GitHub **organization** is an admin of it (`GET /user/memberships/orgs/{org}`). Without it, installs on organizations fail with `installation_admin_required`; installs on personal accounts still work. |
 
 **Subscribe to events**: at minimum `pull_request`, `push`,
-`workflow_run`. (`installation` events are always delivered to GitHub
-Apps; mergecrew uses them to drop the org binding when the App is
-uninstalled and to pause it while the installation is suspended.) Add `check_run`, `check_suite`, `issues` if you want
-mergecrew to react to CI failures and external issue activity.
+`workflow_run` and `repository`. `installation`,
+`installation_repositories` and `installation_target` events are always
+delivered to GitHub Apps. Mergecrew uses them to keep bindings and
+connected repos in sync:
+
+- uninstall drops the binding;
+- suspend pauses the binding;
+- a repo removed from the installation drops its connected repo and
+  tracker;
+- an account rename updates the binding.
+
+`repository.transferred` disables the connected repo of a repo that
+moved to another account. Add `check_run`, `check_suite` and `issues`
+if you want mergecrew to react to CI failures and external issue
+activity.
 
 ## 3. Generate the private key
 
@@ -153,18 +168,42 @@ installation belongs to the person who started it:
 2. GitHub redirects to the callback with `installation_id`. That
    parameter can be spoofed, so the callback pins it into a fresh signed
    state and sends the user through the App's user authorization step.
-3. With the returned `code`, the API obtains a user access token and
-   requires the installation to appear in `GET /user/installations`
-   for that GitHub user. The token is used once and discarded.
+3. With the returned `code`, the API obtains a user access token. The
+   installation has to appear in `GET /user/installations` for that
+   GitHub user, and the user has to **administer** the account it is
+   installed on. Listing alone isn't enough, because a collaborator who
+   can merely see the installation is listed too.
+   - Personal account: the GitHub user must be that account.
+   - Organization: the user must be an active org admin. This check
+     needs the Members read permission.
+
+   The token is used for these calls only and then discarded.
 4. The API issues a 10-minute signed grant and redirects to the web tier
    (`/orgs/<slug>/github-install/complete`), which redeems it via
    `POST /v1/orgs/:slug/github/installations/confirm` with the signed-in
    user's session. The binding is saved only if the grant was issued to
    that same user and org.
 
-An installation can belong to one org only; installing it for a second
-org returns `?github_install_error=installation_bound_to_other_org`.
-Reinstalling / reconfiguring from the owning org refreshes the binding.
+An installation can belong to one org only.
+- If another org holds an admin-verified binding, installing it for a
+  second org returns `?github_install_error=installation_bound_to_other_org`.
+- If the other org's binding was never admin-verified (it was created
+  before this check existed, or by the backfill), a verified admin
+  **re-claims** it. The previous org's connected repos, GitHub Issues
+  trackers and GitHub Actions deploy targets on that installation are
+  disabled.
+- Reinstalling or reconfiguring from the owning org refreshes the
+  binding.
+
+Bindings that were never proven through this flow are **unverified**:
+`verified_at` is NULL, as on rows created by the backfill migration.
+Nothing can use them until the owner runs **Install GitHub App** again.
+The `20261202000000_installation_binding_hardening` migration marks
+these rows. It also sets `disabled_at` / `disabled_reason` on
+connected repos, trackers and GitHub Actions deploy targets whose
+installation isn't verified-bound to the same org. The runner ignores
+disabled rows, and saving the row again from project settings clears
+the flag.
 
 **Upgrading an existing deployment.** The migration
 `20261126100000_org_github_installations` backfills a binding for every

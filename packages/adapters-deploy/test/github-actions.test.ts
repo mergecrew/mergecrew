@@ -30,7 +30,7 @@ vi.mock('@octokit/rest', () => ({
   Octokit: vi.fn().mockImplementation(() => kitMock),
 }));
 
-import { GitHubActionsProvider } from '../src/github-actions.js';
+import { GitHubActionsProvider, createBoundGitHubActionsProvider } from '../src/github-actions.js';
 import {
   expectValidHandle,
   expectValidStatus,
@@ -318,6 +318,17 @@ describe('GitHubActionsProvider — installation binding + token scope', () => {
       /not bound/,
     );
     expect(authCalls).toHaveLength(0);
+  });
+});
+
+describe('createBoundGitHubActionsProvider', () => {
+  it('requires an authorizeInstallation hook', () => {
+    expect(() => createBoundGitHubActionsProvider({ appId: '1', privateKey: 'TEST' } as any)).toThrow(
+      /authorizeInstallation is required/,
+    );
+    expect(
+      createBoundGitHubActionsProvider({ appId: '1', privateKey: 'TEST', authorizeInstallation: async () => {} }),
+    ).toBeInstanceOf(GitHubActionsProvider);
   });
 });
 

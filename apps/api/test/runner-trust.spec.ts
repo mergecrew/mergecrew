@@ -99,4 +99,24 @@ describe('built-in runner trust keyed on org id', () => {
     );
     await expect(svc.update({ kind: 'instance_builtin' })).resolves.toBeDefined();
   });
+
+  it('fargate_byo (operator AWS credentials assume the role) is refused for untrusted orgs', async () => {
+    process.env.MERGECREW_OWNER_ORG_ID = ORG_A;
+    const tx = {
+      runnerProfile: {
+        findUnique: jest.fn(async () => ({ kind: 'none', awsExternalId: null, githubTokenCiphertext: null })),
+        upsert: jest.fn(async ({ update }: any) => ({ organizationId: ORG_B, ...update })),
+      },
+      auditLogEntry: { create: jest.fn(async () => ({})) },
+    };
+    const svc = new RunnerProfileService(
+      fakePrisma(tx),
+      fakeTenant({ organizationId: ORG_B, organizationSlug: 'b', role: 'admin' }),
+      {} as CryptoService,
+    );
+    await expect(
+      svc.update({ kind: 'fargate_byo', awsRoleArn: 'arn:aws:iam::111111111111:role/x' } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.runnerProfile.upsert).not.toHaveBeenCalled();
+  });
 });

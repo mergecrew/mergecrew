@@ -12,7 +12,7 @@
 export interface InstallationBindingReader {
   orgGithubInstallation: {
     findFirst(args: {
-      where: { organizationId: string; installationId: string; suspendedAt: null };
+      where: { organizationId: string; installationId: string; suspendedAt: null; verifiedAt: { not: null } };
       select: { id: true };
     }): Promise<{ id: string } | null>;
   };
@@ -27,8 +27,10 @@ export class InstallationNotBoundError extends Error {
 }
 
 /**
- * True when `installationId` is bound (and not suspended) to
- * `organizationId`. Malformed ids are never bound.
+ * True when `installationId` is bound to `organizationId`, the binding
+ * was verified through the install flow (`verifiedAt`; unverified
+ * backfilled rows never count) and it isn't suspended. Malformed ids are
+ * never bound.
  */
 export async function isInstallationBoundToOrg(
   tx: InstallationBindingReader,
@@ -37,7 +39,7 @@ export async function isInstallationBoundToOrg(
 ): Promise<boolean> {
   if (!organizationId || !installationId || !/^\d+$/.test(installationId)) return false;
   const row = await tx.orgGithubInstallation.findFirst({
-    where: { organizationId, installationId, suspendedAt: null },
+    where: { organizationId, installationId, suspendedAt: null, verifiedAt: { not: null } },
     select: { id: true },
   });
   return row !== null;

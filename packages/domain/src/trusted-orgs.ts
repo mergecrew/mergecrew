@@ -51,3 +51,23 @@ export function legacyTrustedSlugEnvSet(env: Env = process.env): boolean {
     (env.MERGECREW_TRUSTED_ORG_SLUGS ?? '').trim() || (env.MERGECREW_OWNER_ORG_SLUG ?? '').trim(),
   );
 }
+
+/**
+ * Deploy adapters that act with the operator's own credentials (env
+ * tokens / the AWS default credential chain) against whatever target the
+ * deploy-target config names. Tenant config must never be able to steer
+ * those, so they are restricted to trusted orgs: the API refuses to save
+ * them for other orgs and the runner refuses to build them.
+ */
+export const OPERATOR_CREDENTIAL_DEPLOY_ADAPTERS = [
+  'aws-direct',
+  'vercel',
+  'netlify',
+  'render',
+  'fly',
+  'railway',
+] as const;
+
+export function usesOperatorDeployCredentials(adapterId: string | null | undefined): boolean {
+  return (OPERATOR_CREDENTIAL_DEPLOY_ADAPTERS as readonly string[]).includes(String(adapterId ?? ''));
+}
