@@ -6,6 +6,7 @@ import {
   ValidationError,
   findStockLifecycleTemplate,
   isTrustedOrgId,
+  isValidApprovalLabel,
   usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -403,7 +404,13 @@ export class ProjectService {
         where: { projectId: project.id },
         update: {
           adapterId: 'github-issues',
-          config: { repoFullName: repo.repoFullName } as any,
+          // Keep a configured intake approval label across reconnects.
+          config: {
+            repoFullName: repo.repoFullName,
+            ...((existing?.config as { approvalLabel?: string } | null)?.approvalLabel
+              ? { approvalLabel: (existing!.config as { approvalLabel: string }).approvalLabel }
+              : {}),
+          } as any,
           disabledAt: null,
           disabledReason: null,
         },
@@ -647,8 +654,22 @@ export class ProjectService {
           { reason: 'TRACKER_REPO_NOT_CONNECTED_REPO' },
         );
       }
+      // Trusted-only intake approval label (blank → default
+      // `mergecrew:ready`).
+      const rawLabel = input.config?.approvalLabel;
+      let approvalLabel: string | undefined;
+      if (rawLabel !== undefined && rawLabel !== null && String(rawLabel).trim() !== '') {
+        if (!isValidApprovalLabel(rawLabel)) {
+          throw new ValidationError('approvalLabel must be a GitHub label name (1–50 characters, no commas)');
+        }
+        approvalLabel = String(rawLabel).trim();
+      }
+      const { approvalLabel: _drop, ...rest } = input.config;
       // Store GitHub's canonical casing.
-      input = { ...input, config: { ...input.config, repoFullName: connected.repoFullName } };
+      input = {
+        ...input,
+        config: { ...rest, repoFullName: connected.repoFullName, ...(approvalLabel ? { approvalLabel } : {}) },
+      };
     }
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.trackerTarget.upsert({
@@ -697,7 +718,11 @@ export class ProjectService {
     if (!token) return null;
     if (target.adapterId === 'github-issues') {
       const repoFullName = (target.config as any)?.repoFullName ?? '';
-      return new GitHubIssuesProvider({ installationToken: token, repoFullName });
+      return new GitHubIssuesProvider({
+        installationToken: token,
+        repoFullName,
+        approvalLabel: (target.config as any)?.approvalLabel ?? null,
+      });
     }
     return null;
   }

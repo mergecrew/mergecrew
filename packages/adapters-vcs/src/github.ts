@@ -33,6 +33,13 @@ import type {
   VcsProvider,
 } from './types.js';
 import { parseUnifiedPatch } from './parse-patch.js';
+import {
+  GitHubTrustGate,
+  IneligibleGitHubItemError,
+  type GitHubIssueEvent,
+  type GitHubTrustPolicy,
+  type TrustCache,
+} from '@mergecrew/domain';
 
 /**
  * The only supported way to build a {@link GitHubProvider} outside this
@@ -72,6 +79,11 @@ export interface GitHubProviderConfig {
    * installations that aren't bound to the repo's org.
    */
   authorizeInstallation?: (installationId: string) => Promise<void>;
+  /**
+   * Trusted-only intake for pull requests (see `@mergecrew/domain`
+   * github-trust): approval label + per-run permission cache.
+   */
+  trustPolicy?: GitHubTrustPolicy & { cache?: TrustCache };
 }
 
 export class GitHubProvider implements VcsProvider {
@@ -82,10 +94,12 @@ export class GitHubProvider implements VcsProvider {
   private apiUrl: string;
   private host: string;
   private authorizeInstallation?: (installationId: string) => Promise<void>;
+  private trustPolicy: GitHubTrustPolicy & { cache?: TrustCache };
 
   constructor(cfg: GitHubProviderConfig) {
     this.appId = cfg.appId;
     this.authorizeInstallation = cfg.authorizeInstallation;
+    this.trustPolicy = cfg.trustPolicy ?? {};
     this.privateKey = cfg.privateKey;
     const { apiUrl, host } = resolveBaseUrls(cfg.baseUrl);
     this.apiUrl = apiUrl;
@@ -207,6 +221,51 @@ export class GitHubProvider implements VcsProvider {
       branch: opts.head,
       state: r.data.state === 'closed' ? (r.data.merged_at ? 'merged' : 'closed') : 'open',
     };
+  }
+
+  /**
+   * Trusted-only intake for a PR: opened by someone with write access
+   * (or this App's bot), or approved with the label by such a person.
+   * Fail-closed on any API error.
+   */
+  async assertPullRequestEligible(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
+    const kit = await this.kit(repo, { pull_requests: 'read', issues: 'read', metadata: 'read' });
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const gate = new GitHubTrustGate(
+      {
+        getPermission: async (login) => {
+          const r = await kit.request('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
+            owner,
+            repo: name,
+            username: login,
+          });
+          const d = r.data as { role_name?: string | null; permission?: string | null };
+          return d.role_name ?? d.permission ?? null;
+        },
+        listIssueEvents: async (number) =>
+          (await kit.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', {
+            owner,
+            repo: name,
+            issue_number: number,
+            per_page: 100,
+          })) as GitHubIssueEvent[],
+      },
+      this.trustPolicy,
+      this.trustPolicy.cache,
+    );
+    let pr: any;
+    try {
+      pr = (await kit.pulls.get({ owner, repo: name, pull_number: prNumber })).data;
+    } catch {
+      throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
+    }
+    const e = await gate.eligibility({
+      number: prNumber,
+      user: pr.user,
+      author_association: pr.author_association,
+      labels: pr.labels,
+    });
+    if (!e.eligible) throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
   }
 
   async commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void> {

@@ -378,6 +378,9 @@ const repoCommentPr: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs) throw new ValidationError('repo.git.comment_pr: vcs adapter required');
     const { connectedRepo } = readWorkspaceMeta(ctx);
+    // Trusted-only intake: no acting on PRs from outside contributors
+    // unless a maintainer approved them with the label.
+    await ctx.adapters.vcs.assertPullRequestEligible?.(connectedRepo, input.number);
     await ctx.adapters.vcs.commentOnPullRequest(connectedRepo, input.number, input.body);
     return { output: { ok: true }, brief: `commented on #${input.number}` };
   },
@@ -397,6 +400,7 @@ const repoRevertPr: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs) throw new ValidationError('repo.git.revert_pr: vcs adapter required');
     const { connectedRepo } = readWorkspaceMeta(ctx);
+    await ctx.adapters.vcs.assertPullRequestEligible?.(connectedRepo, input.number);
     const r = await ctx.adapters.vcs.revertPullRequest(connectedRepo, input.number);
     return { output: r, brief: `revert PR #${input.number} → #${r.revertPrNumber}` };
   },

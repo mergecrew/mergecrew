@@ -6,6 +6,27 @@ export interface Issue {
   url?: string;
   labels: string[];
   createdAt: string;
+  /** Issue author's login (GitHub Issues). */
+  author?: string;
+  /**
+   * Why a GitHub issue was allowed through trusted-only intake: opened by
+   * a maintainer (`author`) or approved with the label (`approval_label`).
+   */
+  trustedVia?: 'author' | 'approval_label';
+}
+
+export interface IssueComment {
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface IssueDetail extends Issue {
+  /** Only comments from trusted authors (see `@mergecrew/domain` github-trust). */
+  comments: IssueComment[];
+  hiddenComments: number;
+  /** e.g. "3 comments from other users hidden". */
+  note?: string;
 }
 
 export interface ListIssuesQuery {
@@ -22,6 +43,8 @@ export interface CreateIssueInput {
 export interface TrackerProvider {
   readonly id: 'linear' | 'github-issues';
   listIssues(q: ListIssuesQuery): Promise<Issue[]>;
+  /** Single issue with its (trusted) comments; not every tracker supports it. */
+  getIssue?(id: string): Promise<IssueDetail>;
   createIssue(input: CreateIssueInput): Promise<Issue>;
   commentIssue(id: string, body: string): Promise<void>;
 }

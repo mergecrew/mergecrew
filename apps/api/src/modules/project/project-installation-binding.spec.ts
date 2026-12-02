@@ -196,6 +196,25 @@ describe('github-issues tracker is limited to the connected repo', () => {
     ]);
   });
 
+  it('stores a valid trusted-intake approval label and rejects a malformed one', async () => {
+    const ok = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+    await ok.svc.upsertTracker('p', {
+      adapterId: 'github-issues',
+      config: { repoFullName: 'acme/shop', approvalLabel: '  ai:approved ' },
+    });
+    expect(ok.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop', approvalLabel: 'ai:approved' });
+
+    const blank = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+    await blank.svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'acme/shop', approvalLabel: '' } });
+    expect(blank.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop' });
+
+    const bad = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+    await expect(
+      bad.svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'acme/shop', approvalLabel: 'a,b' } }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(bad.writes).toEqual([]);
+  });
+
   it('leaves non-GitHub trackers alone', async () => {
     const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
     await svc.upsertTracker('p', { adapterId: 'linear', config: { teamId: 't' } });

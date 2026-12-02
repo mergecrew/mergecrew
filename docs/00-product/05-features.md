@@ -148,7 +148,7 @@ Observation:
 - `web.fetch_url`, `web.screenshot_url`, `web.lighthouse`, `errors.list_recent` (Sentry-shaped), `analytics.event_counts` (Posthog-shaped, Planned).
 
 Tracker:
-- `tracker.list_issues`, `tracker.create_issue`, `tracker.comment_issue`.
+- `tracker.list_issues`, `tracker.get_issue`, `tracker.create_issue`, `tracker.comment_issue`. GitHub Issues applies trusted-only intake: only issues opened by a maintainer (or mergecrew), or approved with the `mergecrew:ready` label by one, reach agents (see docs/03-infrastructure/20-github-app-setup.md).
 
 Comms:
 - `slack.post`, `email.send_to_org_owner`.

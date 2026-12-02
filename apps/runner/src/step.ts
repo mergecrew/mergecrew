@@ -71,6 +71,7 @@ import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mer
 
 import { skillOutput } from './skill-output.js';
 import { mintTrackerInstallationToken } from './tracker-token.js';
+import { intakePolicyForRun } from './intake.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -388,8 +389,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // goes through this check: refuse installations not bound to the
   // run's org in org_github_installations.
   const authorizeInstallation = installationAuthorizerForOrg(organizationId, withTenant);
+  // Trusted-only intake (issues + PRs): the project's approval label and
+  // a per-run permission cache, shared by the VCS and tracker adapters.
+  const intakeTarget = await withTenant(organizationId, (tx) =>
+    tx.trackerTarget.findFirst({ where: { projectId, disabledAt: null }, select: { config: true } }),
+  );
+  const intake = intakePolicyForRun(runId, intakeTarget?.config);
   if (ghCreds) {
-    vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation });
+    vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation, trustPolicy: intake });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -621,9 +628,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           }
         }
         if (issuesToken) {
+          // Trusted-only intake is enforced inside the adapter for both
+          // the App token and a user-supplied TRACKER_TOKEN.
           tracker = new GitHubIssuesProvider({
             installationToken: issuesToken,
             repoFullName,
+            approvalLabel: intake.approvalLabel,
+            appBotLogin: intake.appBotLogin,
+            trustCache: intake.cache,
           });
         }
       }
