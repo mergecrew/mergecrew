@@ -23,3 +23,4 @@ export * from './github-trust.js';
 export * from './path-glob.js';
 export * from './conditional-agents.js';
 export * from './budget-profiles.js';
+export * from './task-intent.js';

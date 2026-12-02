@@ -435,6 +435,27 @@ export class GitHubProvider implements VcsProvider {
     return { contentBase64: data.content };
   }
 
+  /**
+   * Every path in the repo at `ref` (one recursive tree call). GitHub
+   * cuts very large trees short and says so with `truncated`. Used by the
+   * "New task" context picker; read-only, repo-scoped token.
+   */
+  async listTree(
+    repo: ConnectedRepoRef,
+    ref: string,
+  ): Promise<{ entries: Array<{ path: string; type: 'file' | 'dir' }>; truncated: boolean }> {
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const r = await kit.git.getTree({ owner, repo: name, tree_sha: ref, recursive: 'true' });
+    const entries: Array<{ path: string; type: 'file' | 'dir' }> = [];
+    for (const e of r.data.tree) {
+      if (!e.path) continue;
+      if (e.type === 'tree') entries.push({ path: e.path, type: 'dir' });
+      else if (e.type === 'blob') entries.push({ path: e.path, type: 'file' });
+    }
+    return { entries, truncated: Boolean(r.data.truncated) };
+  }
+
   async getPullRequestFiles(
     repo: ConnectedRepoRef,
     prNumber: number,

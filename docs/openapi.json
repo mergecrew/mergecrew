@@ -1665,6 +1665,48 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/options": {
+      "get": {
+        "operationId": "IntentInboxController_options",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/repo-tree": {
+      "get": {
+        "operationId": "IntentInboxController_repoTree",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/{intentId}/cancel": {
+      "post": {
+        "operationId": "IntentInboxController_cancel",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/activity": {
       "get": {
         "operationId": "ActivityController_activity",
