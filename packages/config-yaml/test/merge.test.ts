@@ -26,7 +26,9 @@ lifecycle:
     - id: pm
       agents: [my_pm]
       out: []
-agents: {}
+agents:
+  my_pm:
+    kind: PM
 skills: {}`).parsed;
 
     const merged = mergeWithDefault(project);

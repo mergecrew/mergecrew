@@ -9,9 +9,12 @@ import {
 } from '@mergecrew/db';
 import {
   AutoPromoteRule,
+  applyBudgetProfile,
   autoPromoteMatches,
   checkBlastRadius,
   clampBudgetForRun,
+  evaluateRunWhen,
+  runBudgetReached,
   computeRiskScore,
   isTrustedOrgId,
   parsePackageJsonDiff,
@@ -72,6 +75,15 @@ import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mer
 import { skillOutput } from './skill-output.js';
 import { mintTrackerInstallationToken } from './tracker-token.js';
 import { intakePolicyForRun } from './intake.js';
+import {
+  allApplicableReviewersApproved,
+  changedPathsForRun,
+  closeRunChangesetsForBudget,
+  loadRunSpend,
+  resolveRunBudgetProfile,
+  runBudgetStopReason,
+  skipStepForRunWhen,
+} from './run-gates.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -485,6 +497,88 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     return { kind: 'failed', reason: bootstrap.reason };
   }
 
+  // Conditional agents (`runWhen`). Evaluated right before the agent
+  // would start, against the run branch diffed with the base branch in
+  // this run's workspace. No matching path: the step completes as
+  // skipped (no sandbox, no model call); a skipped Reviewer approves.
+  // When the diff can't be read (remote-agent executor, git error) the
+  // agent runs.
+  if (agentDef.runWhen) {
+    const changed =
+      executor === 'agent' ? null : await changedPathsForRun({ organizationId, projectId, runId, workspacePath });
+    const decision = evaluateRunWhen(agentDef.runWhen, changed);
+    logger.info({ stepId, agentRef, run: decision.run, reason: decision.reason }, 'runWhen evaluated');
+    if (!decision.run) {
+      if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+      stopHeartbeat();
+      return skipStepForRunWhen({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        stepId,
+        agentRef,
+        agentDef,
+        decision,
+        eventlog,
+      });
+    }
+  }
+
+  // Budget profile (per-task budgets) and the per-agent run clamp
+  // (#351). The profile's agent overrides replace this agent's budgets
+  // for this run only; its `run` cap bounds the whole run. A run that
+  // already reached its cap stops here, before any model call: the
+  // orchestrator fails it on the `run_budget_exhausted` reason.
+  const runBudgetProfile = await resolveRunBudgetProfile({
+    organizationId,
+    projectId,
+    runId,
+    workflowRunId,
+    stepId,
+    cfg,
+    eventlog,
+  });
+  const profiledBudget = applyBudgetProfile(agentDef, agentRef, runBudgetProfile?.profile);
+  const agentBudgetSpec = await computeEffectiveBudget({
+    organizationId,
+    workflowRunId,
+    agentKind: agentDef.kind,
+    agentRef,
+    perStep: profiledBudget.budget,
+    runBudget: profiledBudget.runBudget,
+  });
+  const runCap = runBudgetProfile?.profile.run;
+  let effectiveBudgetSpec = agentBudgetSpec;
+  // Which dimensions the run cap (not the agent's own budget) bounds.
+  const runCapBinding = { tokens: false, usd: false };
+  if (runBudgetProfile && runCap) {
+    const runSpent = await loadRunSpend(organizationId, runId);
+    if (runBudgetReached(runCap, runSpent)) {
+      const reason = runBudgetStopReason(runBudgetProfile.name, runCap, runSpent);
+      await closeRunChangesetsForBudget({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        vcs,
+        reason,
+        eventlog,
+        logger,
+      });
+      if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+      stopHeartbeat();
+      return { kind: 'budget_exhausted', reason };
+    }
+    effectiveBudgetSpec = clampBudgetForRun({ perStep: agentBudgetSpec, runBudget: runCap, prior: runSpent });
+    runCapBinding.usd =
+      effectiveBudgetSpec?.usd !== undefined &&
+      (agentBudgetSpec?.usd === undefined || effectiveBudgetSpec.usd < agentBudgetSpec.usd);
+    runCapBinding.tokens =
+      effectiveBudgetSpec?.tokens !== undefined &&
+      (agentBudgetSpec?.tokens === undefined || effectiveBudgetSpec.tokens < agentBudgetSpec.tokens);
+  }
+
   // Devcontainer build (#570). Disabled unless the operator sets
   // MERGECREW_ENABLE_DEVCONTAINER_BUILD=1 (it builds tenant Dockerfiles
   // on the host daemon — unsafe on shared hosts). When enabled, the
@@ -726,19 +820,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     stagedPathsProvider: () => gitStageAllAndList(workspacePath),
   });
 
-  // Per-kind run budget enforcement (#351). When the agentDef declares
-  // a `runBudget`, clamp this step's effective budget so cumulative
-  // spend by this kind across the workflow run stays under the cap. A
-  // kind that's already at/over its runBudget gets an exhausted
-  // tracker — the step short-circuits to budget_exhausted before any
-  // model turn fires.
-  const effectiveBudgetSpec = await computeEffectiveBudget({
-    organizationId,
-    workflowRunId,
-    agentKind: agentDef.kind,
-    perStep: agentDef.budget,
-    runBudget: agentDef.runBudget,
-  });
+  // Per-agent run budget enforcement (#351) and the budget profile's
+  // whole-run cap: `effectiveBudgetSpec` is computed above, before the
+  // sandbox starts.
   const budget = new BudgetTracker(effectiveBudgetSpec);
   const abortController = new AbortController();
   // Hook into the runner-wide cancellation coordinator so a `run-cancel`
@@ -1084,6 +1168,29 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     },
   });
 
+  // Whole-run cap hit mid-step: the step's budget was the run's
+  // remaining budget and it ran out. Rename the reason so the
+  // orchestrator fails the run, and close what the run opened. The
+  // transcript is still persisted below.
+  if (outcome.kind === 'budget_exhausted' && runBudgetProfile && runCap) {
+    const spent = await loadRunSpend(organizationId, runId);
+    const bound =
+      outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
+    if (bound || runBudgetReached(runCap, spent)) {
+      outcome.reason = runBudgetStopReason(runBudgetProfile.name, runCap, spent);
+      await closeRunChangesetsForBudget({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        vcs,
+        reason: outcome.reason,
+        eventlog,
+        logger,
+      });
+    }
+  }
+
   // Coder agents (#333) get an out-of-scope edit guard. After the
   // step finishes, we compare the file paths touched by any changesets
   // produced in this run against the planner's "Files to touch" list.
@@ -1213,10 +1320,31 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
             const label = verdict === 'approve' ? 'Approved' : 'Changes requested';
             await vcs.postReview(repoRef, prNumber, {
               event: 'comment',
-              body: `**Mergecrew reviewer: ${label}**\n\n${reviewBody}`,
+              body: `**Mergecrew ${agentRef === 'reviewer' ? 'reviewer' : agentRef}: ${label}**\n\n${reviewBody}`,
             });
           });
-          if (verdict === 'approve') {
+          // Specialist reviewers: the PR is ready only once every
+          // applicable reviewer of the workflow approved this diff.
+          const readiness =
+            verdict === 'approve'
+              ? await allApplicableReviewersApproved({
+                  organizationId,
+                  workflowRunId,
+                  agentRef,
+                  cfg,
+                  changedPaths:
+                    executor === 'agent'
+                      ? null
+                      : await changedPathsForRun({ organizationId, projectId, runId, workspacePath }),
+                })
+              : { ready: false, pending: [] as string[] };
+          if (verdict === 'approve' && !readiness.ready) {
+            logger.info(
+              { prNumber, pendingReviewers: readiness.pending },
+              'review: approved, but other applicable reviewers still have to approve; PR stays draft',
+            );
+          }
+          if (verdict === 'approve' && readiness.ready) {
             await vcs.markReadyForReview(repoRef, cs.prNumber).catch((err: unknown) => {
               // Already-ready PRs throw from the GraphQL mutation; that's
               // not an error, just a no-op state. Log at info, not warn.
@@ -1239,7 +1367,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
               prNumber: cs.prNumber,
               prUrl: cs.prUrl,
               verdict,
-              flippedToReady: verdict === 'approve',
+              agentRef,
+              flippedToReady: verdict === 'approve' && readiness.ready,
+              ...(readiness.pending.length > 0 ? { pendingReviewers: readiness.pending } : {}),
             },
           });
         }
@@ -3365,25 +3495,34 @@ async function computeEffectiveBudget(opts: {
   organizationId: string;
   workflowRunId: string;
   agentKind: string;
+  /**
+   * Prior spend is counted per agent, not per kind: specialist
+   * reviewers share the `Reviewer` kind with the main reviewer but each
+   * has its own runBudget.
+   */
+  agentRef: string;
   perStep?: { tokens?: number; usd?: number };
   runBudget?: { tokens?: number; usd?: number };
 }): Promise<{ tokens?: number; usd?: number } | undefined> {
-  const { organizationId, workflowRunId, agentKind, perStep, runBudget } = opts;
+  const { organizationId, workflowRunId, agentKind, agentRef, perStep, runBudget } = opts;
   if (!runBudget) return perStep;
 
-  const priorTurns = await withTenant(organizationId, (tx) =>
-    tx.modelTurn.findMany({
-      where: { step: { workflowRunId, agentKind } },
-      select: {
-        inputTokens: true,
-        outputTokens: true,
-        cacheReadTokens: true,
-        cacheWriteTokens: true,
-        thinkingTokens: true,
-        usdEstimate: true,
-      },
-    }),
-  );
+  const priorTurns = (
+    await withTenant(organizationId, (tx) =>
+      tx.modelTurn.findMany({
+        where: { step: { workflowRunId, agentKind } },
+        select: {
+          inputTokens: true,
+          outputTokens: true,
+          cacheReadTokens: true,
+          cacheWriteTokens: true,
+          thinkingTokens: true,
+          usdEstimate: true,
+          step: { select: { input: true } },
+        },
+      }),
+    )
+  ).filter((t) => ((t.step?.input as { agentRef?: string } | null)?.agentRef ?? agentRef) === agentRef);
   const priorTokens = priorTurns.reduce(
     (sum, t) =>
       sum +

@@ -82,6 +82,22 @@ lifecycle:
       - "**/migrations/**"
       - "**/.env*"
 agents:
+  # Conditional agents: give any agent a runWhen and it only runs when the
+  # run's changed paths (run branch vs base, repo-relative picomatch globs)
+  # match; otherwise its step is recorded as skipped with no model call.
+  # A Reviewer-kind agent listed in a careful/custom workflow after the
+  # reviewer becomes a specialist reviewer: it runs after the reviewer
+  # approves, its request_changes goes back to the coder under the same
+  # REVIEW_LOOP_CAP, and the PR is marked ready only once every applicable
+  # reviewer approved. See docs/03-infrastructure/18-multi-agent.md.
+  #
+  #   electrical-reviewer:
+  #     kind: Reviewer
+  #     skills: [repo.read_file, repo.list_paths, repo.search]
+  #     runWhen:
+  #       changedPaths: ["src/power/**", "src/**/wiring*.ts"]
+  #     budget: { usd: 1 }
+  #
   # Trusted-only intake (GitHub Issues). tracker.list_issues /
   # tracker.get_issue / tracker.comment_issue only see issues that were
   #   (a) opened by someone with admin, maintain or write access to the
@@ -374,4 +390,19 @@ agents:
       - llm.draft_release_notes
       - repo.git.commit
 skills: {}
+# Budget profiles: per-task budgets. A task picks one with a leading tag in
+# its intent body ("[research] Compare roof fans"); untagged tasks use
+# "default" when it is defined, otherwise agent budgets apply unchanged.
+# Agent overrides apply to that run only ({ usd, tokens } caps the agent
+# per step and per run; or give { budget, runBudget }). "run" caps the whole
+# run: when it is hit the run stops as failed (run_budget_exhausted) and any
+# PR it opened is closed.
+#
+# budgetProfiles:
+#   default: {}
+#   research:
+#     run: { usd: 4 }
+#     agents:
+#       pm: { usd: 1 }
+#       backend_engineer: { usd: 3 }
 `;

@@ -132,6 +132,9 @@ export default async function RunPage({
 
   const streamUrl = `/api/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/timeline/stream`;
   const totals = computeTotals(detail);
+  const budgetProfile = runBudgetProfile(detail.run.metadata);
+  const runFailureReason =
+    typeof detail.run.metadata?.failureReason === 'string' ? detail.run.metadata.failureReason : null;
   const density = await getDensity();
   const dc = densityClasses(density);
   const canForceCancel = await hasRole(slug, session, 'admin');
@@ -203,6 +206,24 @@ export default async function RunPage({
             </span>
             {totals.usd > 0 && (
               <span className="font-mono text-ink">· ${totals.usd.toFixed(4)}</span>
+            )}
+            {budgetProfile && (
+              <span
+                className="font-mono text-muted"
+                title={
+                  budgetProfile.source === 'intent-tag'
+                    ? `Picked by the [${budgetProfile.name}] tag on the task`
+                    : budgetProfile.unknownTag
+                      ? `No profile named "${budgetProfile.unknownTag}"; using the default profile`
+                      : 'Default budget profile'
+                }
+              >
+                · budget profile <span className="text-ink">{budgetProfile.name}</span>
+                {budgetProfile.runUsd !== null && <> (run cap ${budgetProfile.runUsd.toFixed(2)})</>}
+              </span>
+            )}
+            {runFailureReason && (
+              <span className="font-mono text-energy-deep">· {runFailureReason.replace(/_/g, ' ')}</span>
             )}
             {replayMode && (
               <span className="bg-warn/20 px-[8px] py-[2px] font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink">
@@ -289,6 +310,7 @@ function AgentPanel({ detail }: { detail: RunDetail }) {
   const byKind = new Map<
     string,
     {
+      kind: string;
       stepCount: number;
       inputTokens: number;
       outputTokens: number;
@@ -299,8 +321,9 @@ function AgentPanel({ detail }: { detail: RunDetail }) {
   >();
   for (const w of detail.workflows) {
     for (const s of w.agentSteps) {
-      const k = s.agentKind;
+      const k = stepLabel(s);
       const row = byKind.get(k) ?? {
+        kind: s.agentKind,
         stepCount: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -323,9 +346,12 @@ function AgentPanel({ detail }: { detail: RunDetail }) {
   // custom kinds in alpha order. So a careful-profile run reads
   // top-to-bottom matching the actual execution sequence.
   const CANONICAL = ['Planner', 'Coder', 'Reviewer'];
+  // Specialist reviewers ("Reviewer · source-checker") sort right after
+  // the reviewer they share a kind with.
   const kinds = Array.from(byKind.keys()).sort((a, b) => {
-    const ai = CANONICAL.indexOf(a);
-    const bi = CANONICAL.indexOf(b);
+    const ai = CANONICAL.indexOf(byKind.get(a)!.kind);
+    const bi = CANONICAL.indexOf(byKind.get(b)!.kind);
+    if (ai !== -1 && ai === bi) return a.length - b.length || a.localeCompare(b);
     if (ai !== -1 && bi !== -1) return ai - bi;
     if (ai !== -1) return -1;
     if (bi !== -1) return 1;
@@ -340,7 +366,7 @@ function AgentPanel({ detail }: { detail: RunDetail }) {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
         {kinds.map((kind) => {
           const r = byKind.get(kind)!;
-          const ic = agentIcon(kind);
+          const ic = agentIcon(r.kind);
           return (
             <Card key={kind}>
               <div className="flex items-baseline justify-between">
@@ -499,7 +525,7 @@ function WorkflowCard({ workflow }: { workflow: Workflow }) {
   const stageUsd = workflow.agentSteps.reduce((acc, s) => acc + Number(s.totalUsdEstimate ?? 0), 0);
   const stageInTok = workflow.agentSteps.reduce((acc, s) => acc + (s.totalInputTokens ?? 0), 0);
   const stageOutTok = workflow.agentSteps.reduce((acc, s) => acc + (s.totalOutputTokens ?? 0), 0);
-  const agentKinds = Array.from(new Set(workflow.agentSteps.map((s) => s.agentKind)));
+  const agentKinds = Array.from(new Set(workflow.agentSteps.map((s) => stepLabel(s))));
   const label = STAGE_LABELS[workflow.workflowId] ?? workflow.workflowId;
   const stageIcon = STAGE_ICONS[workflow.workflowId];
   return (
@@ -557,14 +583,15 @@ function AgentStepCard({ step }: { step: AgentStep }) {
   const dur = fmtDuration(step.startedAt, step.finishedAt);
   const activity = interleaveActivity(step.modelTurns, step.toolCalls);
   const ic = agentIcon(step.agentKind);
+  const skipped = stepSkipReason(step);
   return (
     <div className="border border-hair p-3 ">
-      <details open>
+      <details open={!skipped}>
         <summary className="flex cursor-pointer list-none items-baseline justify-between">
           <div className="flex items-start gap-2">
             <ic.Icon className={`mt-0.5 h-4 w-4 shrink-0 ${ic.accent}`} aria-hidden />
             <div>
-              <div className="font-medium">{step.agentKind}</div>
+              <div className="font-medium">{stepLabel(step)}</div>
               <div className="text-xs text-muted">
                 {step.modelTurns.length} model turn(s) · {step.toolCalls.length} tool call(s) ·{' '}
                 {step.totalInputTokens.toLocaleString()} in /{' '}
@@ -574,11 +601,16 @@ function AgentStepCard({ step }: { step: AgentStep }) {
             </div>
           </div>
           <div className="flex items-baseline gap-3 text-xs">
-            <StatusPill status={step.status} />
+            <StatusPill status={skipped ? 'skipped' : step.status} />
             {dur && <span className="font-mono text-muted">{dur}</span>}
           </div>
         </summary>
         <div className="mt-3 space-y-3">
+          {skipped && (
+            <div className="border border-hair bg-bg-2 px-3 py-2 text-[13px] text-ink-2">
+              <strong>Skipped:</strong> {skipped}. No model call; counts as an approval.
+            </div>
+          )}
           {step.failureReason && (
             <div className="border border-energy bg-energy-soft px-3 py-2 text-[13px] text-energy-deep">
               <strong>Failed:</strong> {step.failureReason}
@@ -722,6 +754,45 @@ function JsonBlock({ value }: { value: unknown }) {
       {body}
     </pre>
   );
+}
+
+/**
+ * Specialist agents share a kind with a stock agent (several Reviewers
+ * in one run), so the timeline names them by their lifecycle ref:
+ * "Reviewer · source-checker". Stock refs (`reviewer`, `backend_engineer`)
+ * just show the kind.
+ */
+function stepLabel(step: AgentStep): string {
+  const ref = (step.input as { agentRef?: unknown } | null)?.agentRef;
+  if (typeof ref !== 'string') return step.agentKind;
+  const norm = (v: string) => v.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  return norm(ref) === norm(step.agentKind) ? step.agentKind : `${step.agentKind} · ${ref}`;
+}
+
+/** Why a conditional agent (`runWhen`) was skipped, or null if it ran. */
+function stepSkipReason(step: AgentStep): string | null {
+  const out = step.output as { skipped?: unknown; skipReason?: unknown } | null;
+  if (!out || typeof out !== 'object' || out.skipped !== true) return null;
+  return typeof out.skipReason === 'string' ? out.skipReason : 'runWhen did not match';
+}
+
+/** The budget profile the runner recorded on the run (budget profiles). */
+function runBudgetProfile(metadata: Record<string, unknown> | undefined): {
+  name: string;
+  source: string;
+  unknownTag: string | null;
+  runUsd: number | null;
+} | null {
+  const bp = metadata?.budgetProfile as
+    | { name?: unknown; source?: unknown; unknownTag?: unknown; run?: { usd?: unknown } }
+    | undefined;
+  if (!bp || typeof bp.name !== 'string') return null;
+  return {
+    name: bp.name,
+    source: typeof bp.source === 'string' ? bp.source : 'default',
+    unknownTag: typeof bp.unknownTag === 'string' ? bp.unknownTag : null,
+    runUsd: typeof bp.run?.usd === 'number' ? bp.run.usd : null,
+  };
 }
 
 function StatusPill({ status }: { status: string }) {
