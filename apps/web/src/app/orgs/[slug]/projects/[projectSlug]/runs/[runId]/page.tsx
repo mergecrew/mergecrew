@@ -40,6 +40,7 @@ interface ModelTurn {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   latencyMs: number;
   usdEstimate: number;
   occurredAt: string;
@@ -634,7 +635,8 @@ function ModelTurnRow({ turn }: { turn: ModelTurn }) {
       <span className="font-mono text-ink">{turn.modelId}</span>
       <span className="text-muted">
         {turn.inputTokens.toLocaleString()} in / {turn.outputTokens.toLocaleString()} out
-        {turn.cacheReadTokens > 0 && ` · ${turn.cacheReadTokens.toLocaleString()} cache`} ·{' '}
+        {turn.cacheReadTokens > 0 && ` · ${turn.cacheReadTokens.toLocaleString()} cache read`}
+        {turn.cacheWriteTokens > 0 && ` · ${turn.cacheWriteTokens.toLocaleString()} cache write`} ·{' '}
         {turn.latencyMs}ms
         {turn.usdEstimate > 0 && ` · $${turn.usdEstimate.toFixed(6)}`}
       </span>

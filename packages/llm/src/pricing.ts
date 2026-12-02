@@ -1,7 +1,7 @@
 import { withTenant } from '@mergecrew/db';
 import type { Usage } from './types.js';
 
-interface PriceRow {
+export interface PriceRow {
   inputPerMillionUsd: number;
   outputPerMillionUsd: number;
   cacheReadPerMillionUsd: number | null;
@@ -38,16 +38,23 @@ export async function priceFor(
   return out;
 }
 
+/**
+ * USD for one model call. `usage.inputTokens` is the uncached remainder
+ * (see `extractUsage`), so the three input buckets are disjoint and each
+ * is priced once: uncached input at the input rate, cache reads at the
+ * cache-read rate (~0.1x on Anthropic), cache writes at the cache-write
+ * rate (1.25x for the 5-minute TTL). A price row without a cache rate
+ * charges those tokens at the input rate, so a missing row never makes a
+ * call look cheaper than it was.
+ */
 export function estimateUsd(price: PriceRow, usage: Usage): number {
   const m = (n: number, perM: number): number => (n / 1_000_000) * perM;
+  const cacheRead = usage.cacheReadTokens ?? 0;
+  const cacheWrite = usage.cacheWriteTokens ?? 0;
   let total = 0;
   total += m(usage.inputTokens, price.inputPerMillionUsd);
   total += m(usage.outputTokens, price.outputPerMillionUsd);
-  if (usage.cacheReadTokens && price.cacheReadPerMillionUsd) {
-    total += m(usage.cacheReadTokens, price.cacheReadPerMillionUsd);
-  }
-  if (usage.cacheWriteTokens && price.cacheWritePerMillionUsd) {
-    total += m(usage.cacheWriteTokens, price.cacheWritePerMillionUsd);
-  }
+  total += m(cacheRead, price.cacheReadPerMillionUsd ?? price.inputPerMillionUsd);
+  total += m(cacheWrite, price.cacheWritePerMillionUsd ?? price.inputPerMillionUsd);
   return total;
 }

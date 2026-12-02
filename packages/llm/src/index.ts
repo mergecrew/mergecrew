@@ -8,3 +8,4 @@ export * from './chat.js';
 export * from './probe.js';
 export * from './vision.js';
 export * from './provider-config.js';
+export * from './prompt-cache.js';

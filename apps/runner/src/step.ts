@@ -36,6 +36,7 @@ import {
   chat as chatLlm,
   estimateUsd,
   priceFor,
+  promptTokens,
   providerConfigFromRow,
   type LlmProfile,
 } from '@mergecrew/llm';
@@ -1000,7 +1001,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         tx.agentStep.update({
           where: { id: stepId },
           data: {
-            totalInputTokens: { increment: turn.usage.inputTokens },
+            // The whole prompt (uncached + cache read + cache write), so
+            // a step's "in" count doesn't shrink when caching kicks in.
+            // model_turns keeps the three buckets apart.
+            totalInputTokens: { increment: promptTokens(turn.usage) },
             totalOutputTokens: { increment: turn.usage.outputTokens },
             totalUsdEstimate: { increment: usd },
           },

@@ -170,7 +170,7 @@ Three layered budgets enforced by `BudgetTracker` (`packages/agent-runtime/src/b
 
 Each agent step produces:
 
-- **`ModelTurn` rows** — one per LLM call. `recordModelTurn()` receives `{providerId, modelId, usage, latencyMs, usdEstimate}`. `usage` is extracted from LangChain's `usage_metadata` (input/output/total tokens plus `cache_read` / `cache_creation` from `input_token_details`).
+- **`ModelTurn` rows** — one per LLM call. `recordModelTurn()` receives `{providerId, modelId, usage, latencyMs, usdEstimate}`. `usage` comes from `extractUsage()` in `@mergecrew/llm`: uncached input, output, cache-read and cache-write tokens, kept apart so each is priced at its own rate. The loop builds its model with `promptCaching: true`, so on Anthropic each turn reads the previous turn's prefix from the prompt cache (see [AI abstraction layer § Prompt caching](05-ai-abstraction-layer.md#prompt-caching)).
 - **`ToolCall` rows** — one per skill invocation: `{sequence, skillName, input, output, isError, sideEffectClass, startedAt, finishedAt}`.
 - **`TimelineEvent`s** — `AGENT_TOOL_CALL` per tool call; agent-step lifecycle events emitted by the runner.
 - **Transcript blob** — the message array is captured for replay (object storage).

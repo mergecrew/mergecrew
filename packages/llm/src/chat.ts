@@ -120,22 +120,35 @@ function messageText(msg: AIMessage): string {
 
 /**
  * Extract a normalized `Usage` from a LangChain AIMessage's `usage_metadata`.
- * LangChain has settled on this field across providers; older releases used
- * provider-specific keys, hence the defensive `?.`.
+ *
+ * LangChain reports `input_tokens` as the *whole* prompt: for Anthropic and
+ * Bedrock it adds cache reads and cache writes back in, and OpenAI's
+ * `prompt_tokens` already includes cached tokens. `Usage.inputTokens` is
+ * the uncached remainder (the API's own `input_tokens`), so each token is
+ * counted once and priced at its own rate: uncached input, cache read and
+ * cache write are disjoint and sum to the prompt size.
  */
 export function extractUsage(msg: AIMessage): Usage {
   const meta = (msg as unknown as { usage_metadata?: Record<string, any> }).usage_metadata ?? {};
-  const inputTokens = Number(meta.input_tokens ?? 0);
+  const promptTokens = Number(meta.input_tokens ?? 0);
   const outputTokens = Number(meta.output_tokens ?? 0);
-  const totalTokens = Number(meta.total_tokens ?? inputTokens + outputTokens);
+  const totalTokens = Number(meta.total_tokens ?? promptTokens + outputTokens);
   const inputDetails = meta.input_token_details ?? {};
   const outputDetails = meta.output_token_details ?? {};
+  const cacheReadTokens = Number(inputDetails.cache_read ?? 0);
+  const cacheWriteTokens = Number(inputDetails.cache_creation ?? 0);
+  const reasoning = outputDetails.reasoning;
   return {
-    inputTokens,
+    inputTokens: Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens),
     outputTokens,
-    cacheReadTokens: inputDetails.cache_read,
-    cacheWriteTokens: inputDetails.cache_creation,
-    thinkingTokens: outputDetails.reasoning,
+    cacheReadTokens,
+    cacheWriteTokens,
+    ...(reasoning != null ? { thinkingTokens: Number(reasoning) } : {}),
     totalTokens,
   };
+}
+
+/** Whole prompt size: uncached input plus cache reads and writes. */
+export function promptTokens(usage: Usage): number {
+  return usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
 }
