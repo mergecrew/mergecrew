@@ -13,8 +13,8 @@ import {
 import { matchChangedPaths, validatePathGlob } from '../src/path-glob.js';
 import { MergecrewConfig } from '../src/lifecycle.js';
 
-const ELECTRICAL = ['src/modules/power.ts', 'src/modules/bunk.ts', 'src/engine/energy*.ts'];
-const SOURCES = ['docs/vans/**', 'src/vans/**', 'data/catalog*.csv'];
+const SECURITY = ['src/auth/session.ts', 'src/auth/login.ts', 'src/billing/charge*.ts'];
+const SOURCES = ['docs/specs/**', 'src/specs/**', 'data/prices*.csv'];
 
 const cfg = MergecrewConfig.parse({
   version: 1,
@@ -22,12 +22,12 @@ const cfg = MergecrewConfig.parse({
     workflows: [
       {
         id: 'multi-agent',
-        agents: ['planner', 'coder', 'reviewer', 'electrical-structural-reviewer', 'source-checker'],
+        agents: ['planner', 'coder', 'reviewer', 'security-reviewer', 'source-checker'],
       },
     ],
   },
   agents: {
-    'electrical-structural-reviewer': { kind: 'Reviewer', runWhen: { changedPaths: ELECTRICAL } },
+    'security-reviewer': { kind: 'Reviewer', runWhen: { changedPaths: SECURITY } },
     'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: SOURCES } },
   },
 });
@@ -38,7 +38,7 @@ describe('evaluateRunWhen', () => {
   });
 
   it('skips when no changed path matches, with the reason', () => {
-    const d = evaluateRunWhen({ changedPaths: ELECTRICAL }, ['src/pages/home.tsx', 'README.md']);
+    const d = evaluateRunWhen({ changedPaths: SECURITY }, ['src/pages/home.tsx', 'README.md']);
     expect(d.run).toBe(false);
     expect(d.reason).toBe('none of the 2 changed path(s) match runWhen.changedPaths');
   });
@@ -49,21 +49,21 @@ describe('evaluateRunWhen', () => {
   });
 
   it('runs when a path matches, and names the matches', () => {
-    const d = evaluateRunWhen({ changedPaths: ELECTRICAL }, ['README.md', 'src/engine/energy-budget.ts']);
+    const d = evaluateRunWhen({ changedPaths: SECURITY }, ['README.md', 'src/billing/charge-refund.ts']);
     expect(d.run).toBe(true);
-    expect(d.matchedPaths).toEqual(['src/engine/energy-budget.ts']);
-    expect(d.reason).toContain('src/engine/energy-budget.ts');
+    expect(d.matchedPaths).toEqual(['src/billing/charge-refund.ts']);
+    expect(d.reason).toContain('src/billing/charge-refund.ts');
   });
 
   it('matches ** globs across directories and dotfiles', () => {
-    expect(matchChangedPaths(SOURCES, ['docs/vans/transit/.notes.md', 'data/catalog-2026.csv'])).toEqual([
-      'docs/vans/transit/.notes.md',
-      'data/catalog-2026.csv',
+    expect(matchChangedPaths(SOURCES, ['docs/specs/queue/.notes.md', 'data/prices-2026.csv'])).toEqual([
+      'docs/specs/queue/.notes.md',
+      'data/prices-2026.csv',
     ]);
   });
 
   it('fails open (runs) when changed paths are unknown', () => {
-    const d = evaluateRunWhen({ changedPaths: ELECTRICAL }, null);
+    const d = evaluateRunWhen({ changedPaths: SECURITY }, null);
     expect(d.run).toBe(true);
     expect(d.reason).toContain('unavailable');
   });
@@ -71,9 +71,9 @@ describe('evaluateRunWhen', () => {
 
 describe('validatePathGlob', () => {
   it.each([
-    ['src/modules/power.ts'],
-    ['docs/vans/**'],
-    ['data/catalog*.csv'],
+    ['src/auth/session.ts'],
+    ['docs/specs/**'],
+    ['data/prices*.csv'],
     ['src/{a,b}/*.ts'],
     ['src/[ab]*.ts'],
   ])('accepts %s', (g) => {
@@ -97,7 +97,7 @@ describe('review chain', () => {
   it('lists the workflow reviewers in order', () => {
     expect(workflowReviewerRefs(cfg, 'multi-agent')).toEqual([
       'reviewer',
-      'electrical-structural-reviewer',
+      'security-reviewer',
       'source-checker',
     ]);
     expect(workflowReviewerRefs(cfg, 'nope')).toEqual([]);
@@ -105,22 +105,22 @@ describe('review chain', () => {
 
   it('specialists are the reviewers not bound to a graph node', () => {
     expect(specialistReviewerRefs(cfg, 'multi-agent', ['planner', 'coder', 'reviewer'])).toEqual([
-      'electrical-structural-reviewer',
+      'security-reviewer',
       'source-checker',
     ]);
   });
 
   it('walks the chain: graph reviewer → each specialist → done', () => {
-    const chain = ['electrical-structural-reviewer', 'source-checker'];
-    expect(nextSpecialistReviewer(chain, 'reviewer')).toBe('electrical-structural-reviewer');
-    expect(nextSpecialistReviewer(chain, 'electrical-structural-reviewer')).toBe('source-checker');
+    const chain = ['security-reviewer', 'source-checker'];
+    expect(nextSpecialistReviewer(chain, 'reviewer')).toBe('security-reviewer');
+    expect(nextSpecialistReviewer(chain, 'security-reviewer')).toBe('source-checker');
     expect(nextSpecialistReviewer(chain, 'source-checker')).toBeNull();
     expect(nextSpecialistReviewer([], 'reviewer')).toBeNull();
   });
 
   it('only applicable, not-yet-approved reviewers block ready', () => {
-    const others = ['reviewer', 'electrical-structural-reviewer', 'source-checker'];
-    const changed = ['src/vans/transit.ts'];
+    const others = ['reviewer', 'security-reviewer', 'source-checker'];
+    const changed = ['src/specs/queue.ts'];
     expect(
       reviewersStillPending({ reviewerRefs: others, agents: cfg.agents, changedPaths: changed, approvedRefs: new Set() }),
     ).toEqual(['reviewer', 'source-checker']);
@@ -140,6 +140,6 @@ describe('review chain', () => {
         changedPaths: null,
         approvedRefs: new Set(['reviewer']),
       }),
-    ).toEqual(['electrical-structural-reviewer', 'source-checker']);
+    ).toEqual(['security-reviewer', 'source-checker']);
   });
 });

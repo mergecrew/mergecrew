@@ -48,16 +48,16 @@ const cfg = MergecrewConfig.parse({
     workflows: [
       {
         id: 'multi-agent',
-        agents: ['planner', 'coder', 'reviewer', 'electrical-structural-reviewer', 'source-checker'],
+        agents: ['planner', 'coder', 'reviewer', 'security-reviewer', 'source-checker'],
       },
     ],
   },
   agents: {
-    'electrical-structural-reviewer': {
+    'security-reviewer': {
       kind: 'Reviewer',
-      runWhen: { changedPaths: ['src/modules/power.ts', 'src/engine/energy*.ts'] },
+      runWhen: { changedPaths: ['src/auth/session.ts', 'src/billing/charge*.ts'] },
     },
-    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/vans/**'] } },
+    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/specs/**'] } },
   },
   budgetProfiles: {
     default: {},
@@ -163,7 +163,7 @@ async function workspaceWithChanges(runBranch: string, files: string[]): Promise
   const env = gitEnv(root);
   const seedDir = path.join(root, 'seed');
   execFileSync('git', ['init', '-q', '-b', 'main', seedDir], { env });
-  await fs.writeFile(path.join(seedDir, 'README.md'), 'van\n');
+  await fs.writeFile(path.join(seedDir, 'README.md'), 'hello\n');
   execFileSync('git', ['add', '-A'], { cwd: seedDir, env });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: seedDir, env });
   execFileSync('git', ['clone', '-q', '--bare', seedDir, path.join(root, 'origin.git')], { env });
@@ -219,23 +219,23 @@ describe.skipIf(!hasDb)('conditional agents (runWhen)', () => {
       },
     });
     const branch = `mergecrew/${s.runId}`;
-    const ws = await workspaceWithChanges(branch, ['src/pages/home.tsx', 'docs/vans/transit.md']);
+    const ws = await workspaceWithChanges(branch, ['src/pages/home.tsx', 'docs/specs/queue.md']);
     const changed = await changedPathsForRun({ ...s, workspacePath: ws });
-    expect(changed?.sort()).toEqual(['docs/vans/transit.md', 'src/pages/home.tsx']);
+    expect(changed?.sort()).toEqual(['docs/specs/queue.md', 'src/pages/home.tsx']);
 
-    const electrical = cfg.agents['electrical-structural-reviewer']!;
+    const security = cfg.agents['security-reviewer']!;
     const sourceChecker = cfg.agents['source-checker']!;
     expect(evaluateRunWhen(sourceChecker.runWhen, changed).run).toBe(true);
-    const decision = evaluateRunWhen(electrical.runWhen, changed);
+    const decision = evaluateRunWhen(security.runWhen, changed);
     expect(decision.run).toBe(false);
 
-    const row = await step(s, 'electrical-structural-reviewer', 'Reviewer', { status: 'running' });
+    const row = await step(s, 'security-reviewer', 'Reviewer', { status: 'running' });
     events.length = 0;
     const outcome = await skipStepForRunWhen({
       ...s,
       stepId: row.id,
-      agentRef: 'electrical-structural-reviewer',
-      agentDef: electrical,
+      agentRef: 'security-reviewer',
+      agentDef: security,
       decision,
       eventlog,
     });
@@ -252,7 +252,7 @@ describe.skipIf(!hasDb)('conditional agents (runWhen)', () => {
         type: 'AGENT_STEP_SKIPPED',
         agentStepId: row.id,
         payload: {
-          agentRef: 'electrical-structural-reviewer',
+          agentRef: 'security-reviewer',
           agentKind: 'Reviewer',
           reason: 'none of the 2 changed path(s) match runWhen.changedPaths',
         },
@@ -269,15 +269,15 @@ describe.skipIf(!hasDb)('conditional agents (runWhen)', () => {
     const s = await seed('ready');
     const t = (min: number) => new Date(Date.UTC(2026, 11, 2, 10, min));
     const approve = { verdict: 'approve', reasoning: 'ok', requestedChanges: [] };
-    const changed = ['src/modules/power.ts', 'docs/vans/transit.md'];
+    const changed = ['src/auth/session.ts', 'docs/specs/queue.md'];
     await step(s, 'coder', 'Coder', { finishedAt: t(1) });
     await step(s, 'reviewer', 'Reviewer', { output: approve, finishedAt: t(2) });
 
     // Main reviewer approved, both specialists apply: not ready.
     let r = await allApplicableReviewersApproved({ ...s, agentRef: 'reviewer', cfg, changedPaths: changed });
-    expect(r).toEqual({ ready: false, pending: ['electrical-structural-reviewer', 'source-checker'] });
+    expect(r).toEqual({ ready: false, pending: ['security-reviewer', 'source-checker'] });
 
-    await step(s, 'electrical-structural-reviewer', 'Reviewer', { output: approve, finishedAt: t(3) });
+    await step(s, 'security-reviewer', 'Reviewer', { output: approve, finishedAt: t(3) });
     // source-checker is the last applicable reviewer: when it approves, ready.
     r = await allApplicableReviewersApproved({ ...s, agentRef: 'source-checker', cfg, changedPaths: changed });
     expect(r).toEqual({ ready: true, pending: [] });
@@ -285,16 +285,16 @@ describe.skipIf(!hasDb)('conditional agents (runWhen)', () => {
     // A specialist that doesn't apply never blocks.
     r = await allApplicableReviewersApproved({
       ...s,
-      agentRef: 'electrical-structural-reviewer',
+      agentRef: 'security-reviewer',
       cfg,
-      changedPaths: ['src/modules/power.ts'],
+      changedPaths: ['src/auth/session.ts'],
     });
     expect(r.ready).toBe(true);
 
     // Rework after the approvals: they no longer count.
     await step(s, 'coder', 'Coder', { finishedAt: t(4) });
     r = await allApplicableReviewersApproved({ ...s, agentRef: 'source-checker', cfg, changedPaths: changed });
-    expect(r.pending).toEqual(['reviewer', 'electrical-structural-reviewer']);
+    expect(r.pending).toEqual(['reviewer', 'security-reviewer']);
   });
 });
 
@@ -302,7 +302,7 @@ describe.skipIf(!hasDb)('budget profiles', () => {
   it('picks the profile from the intent tag, records it, and reuses it on later steps', async () => {
     const s = await seed('tag');
     await prisma.intentInboxItem.create({
-      data: { organizationId: s.organizationId, projectId: s.projectId, body: '[research] Transit roof rib spacing' },
+      data: { organizationId: s.organizationId, projectId: s.projectId, body: '[research] API rate limits' },
     });
     events.length = 0;
     const first = await resolveRunBudgetProfile({ ...s, stepId: (await step(s, 'planner', 'Planner')).id, cfg, eventlog });
@@ -334,7 +334,7 @@ describe.skipIf(!hasDb)('budget profiles', () => {
   it('untagged task → default profile', async () => {
     const s = await seed('default');
     await prisma.intentInboxItem.create({
-      data: { organizationId: s.organizationId, projectId: s.projectId, body: '[bug] fix the bunk rail' },
+      data: { organizationId: s.organizationId, projectId: s.projectId, body: '[bug] fix the login redirect' },
     });
     const p = await resolveRunBudgetProfile({ ...s, stepId: (await step(s, 'planner', 'Planner')).id, cfg, eventlog });
     expect(p).toMatchObject({ name: 'default', source: 'default', unknownTag: 'bug' });
@@ -380,7 +380,7 @@ describe.skipIf(!hasDb)('budget profiles', () => {
         projectId: s.projectId,
         dailyRunId: s.runId,
         workflowRunId: s.workflowRunId,
-        title: 'research: rib spacing',
+        title: 'research: rate limits',
         branch: `mergecrew/${s.runId}`,
         status: 'pr_open',
         prNumber: 77,

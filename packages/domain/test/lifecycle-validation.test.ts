@@ -21,7 +21,7 @@ const base = {
     workflows: [{ id: 'multi-agent', agents: ['planner', 'coder', 'reviewer', 'source-checker'] }],
   },
   agents: {
-    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/vans/**', 'data/catalog*.csv'] } },
+    'source-checker': { kind: 'Reviewer', runWhen: { changedPaths: ['docs/specs/**', 'data/prices*.csv'] } },
   },
 };
 
@@ -30,17 +30,17 @@ describe('conditional agents: schema', () => {
     expect(issues(base)).toEqual([]);
     const parsed = MergecrewConfig.parse(base);
     expect(parsed.agents['source-checker']!.runWhen).toEqual({
-      changedPaths: ['docs/vans/**', 'data/catalog*.csv'],
+      changedPaths: ['docs/specs/**', 'data/prices*.csv'],
     });
   });
 
   it('rejects a bad glob at its index', () => {
     const bad = structuredClone(base);
-    bad.agents['source-checker'].runWhen.changedPaths = ['docs/vans/**', 'src/{vans/*.ts'];
+    bad.agents['source-checker'].runWhen.changedPaths = ['docs/specs/**', 'src/{specs/*.ts'];
     expect(issues(bad)).toEqual([
       {
         path: 'agents.source-checker.runWhen.changedPaths.1',
-        message: 'invalid glob "src/{vans/*.ts": unbalanced "{}"',
+        message: 'invalid glob "src/{specs/*.ts": unbalanced "{}"',
       },
     ]);
   });
@@ -56,12 +56,12 @@ describe('conditional agents: schema', () => {
 
   it('rejects a workflow naming an unknown agent', () => {
     const bad = structuredClone(base);
-    bad.lifecycle.workflows[0]!.agents.push('electrical-reviewr');
+    bad.lifecycle.workflows[0]!.agents.push('security-reviewr');
     expect(issues(bad)).toEqual([
       {
         path: 'lifecycle.workflows.0.agents.4',
         message:
-          'workflow "multi-agent" names unknown agent "electrical-reviewr"; define it under agents: (defined: source-checker)',
+          'workflow "multi-agent" names unknown agent "security-reviewr"; define it under agents: (defined: source-checker)',
       },
     ]);
   });
