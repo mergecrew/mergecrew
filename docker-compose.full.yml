@@ -51,8 +51,13 @@ services:
   # S3-compatible object store for transcripts + artifacts. Default
   # credentials are well-known + dev-only; rotate or replace with real
   # AWS in production. Web console exposed on :9001 for debugging.
+  #
+  # MinIO stopped publishing images (minio/minio and minio/mc are gone
+  # from Docker Hub, and quay.io/minio needs auth), so this uses
+  # pgsty's community builds of the same server and client, pinned to
+  # a release tag. Drop-in: same CLI, ports, env vars and curl.
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: mergecrew-minio
     command: server /data --console-address ":9001"
     environment:
@@ -73,7 +78,7 @@ services:
   # app service waits on this completing successfully via depends_on so
   # the transcript-store never writes against a missing bucket.
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
     container_name: mergecrew-minio-init
     networks: [internal]
     depends_on:
