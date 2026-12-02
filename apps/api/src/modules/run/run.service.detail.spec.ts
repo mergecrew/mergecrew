@@ -1,3 +1,10 @@
+// run.service imports the GitHub adapter (runs list PR states); stub it so
+// jest doesn't load the ESM-only Octokit packages.
+jest.mock('@mergecrew/adapters-vcs', () => ({
+  getGitHubAppCredentials: jest.fn(() => null),
+  createBoundGitHubProvider: jest.fn(),
+}));
+
 import { RunService } from './run.service';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
