@@ -394,7 +394,7 @@ export class RunService {
       }),
     );
     const stepIds = steps.map((s) => s.id);
-    const [turns, tools] = await Promise.all([
+    const [turns, tools, intent] = await Promise.all([
       this.prisma.withTenant(t.organizationId, (tx) =>
         tx.modelTurn.findMany({
           where: { agentStepId: { in: stepIds } },
@@ -405,6 +405,14 @@ export class RunService {
         tx.toolCall.findMany({
           where: { agentStepId: { in: stepIds } },
           orderBy: [{ agentStepId: 'asc' }, { sequence: 'asc' }],
+        }),
+      ),
+      // The task this run picked up, so the run page can say what it was for.
+      this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.intentInboxItem.findFirst({
+          where: { pickedUpRunId: run.id, organizationId: t.organizationId },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, body: true, sourceKey: true, createdAt: true },
         }),
       ),
     ]);
@@ -430,6 +438,7 @@ export class RunService {
 
     return {
       run,
+      intent: intent ?? null,
       workflows: workflows.map((w) => ({
         ...w,
         agentSteps: (stepsByWf.get(w.id) ?? []).map((s) => ({
