@@ -20,13 +20,21 @@ const stsSendMock = vi.fn();
 const ecsSendMock = vi.fn();
 
 vi.mock('@aws-sdk/client-sts', () => ({
-  STSClient: vi.fn().mockImplementation(() => ({ send: stsSendMock })),
-  AssumeRoleCommand: vi.fn().mockImplementation((args: unknown) => ({ kind: 'AssumeRole', args })),
+  STSClient: vi.fn().mockImplementation(function () {
+    return { send: stsSendMock };
+  }),
+  AssumeRoleCommand: vi.fn().mockImplementation(function (args: unknown) {
+    return { kind: 'AssumeRole', args };
+  }),
 }));
 
 vi.mock('@aws-sdk/client-ecs', () => ({
-  ECSClient: vi.fn().mockImplementation(() => ({ send: ecsSendMock })),
-  RunTaskCommand: vi.fn().mockImplementation((args: unknown) => ({ kind: 'RunTask', args })),
+  ECSClient: vi.fn().mockImplementation(function () {
+    return { send: ecsSendMock };
+  }),
+  RunTaskCommand: vi.fn().mockImplementation(function (args: unknown) {
+    return { kind: 'RunTask', args };
+  }),
 }));
 
 afterEach(() => {

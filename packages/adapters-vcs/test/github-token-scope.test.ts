@@ -23,7 +23,7 @@ const kit = {
   apps: { listReposAccessibleToInstallation: vi.fn() },
   paginate: vi.fn(async () => []),
 };
-vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(() => kit) }));
+vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function () { return kit; }) }));
 
 const safeGit = vi.hoisted(() => ({
   gitClone: vi.fn(async () => {}),
