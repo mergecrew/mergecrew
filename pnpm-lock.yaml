@@ -596,9 +596,6 @@ importers:
         specifier: ^10.1.4
         version: 10.1.4
     devDependencies:
-      '@types/nodemailer':
-        specifier: ^6.4.16
-        version: 6.4.23
       typescript:
         specifier: ^5.6.2
         version: 5.9.3
@@ -3152,9 +3149,6 @@ packages:
 
   '@types/node@25.9.1':
     resolution: {integrity: sha512-xfrlY7UD5rMJk3ZVJP8BNzS28J36YJg+xp+LPXV1TdWxr8uMH5A860QNxYDGQe/ylDSgjxE52Q9VnO7p75tJxg==}
-
-  '@types/nodemailer@6.4.23':
-    resolution: {integrity: sha512-aFV3/NsYFLSx9mbb5gtirBSXJnAlrusoKNuPbxsASWc7vrKLmIrTQRpdcxNcSFL3VW2A2XpeLEavwb2qMi6nlQ==}
 
   '@types/pg@8.20.0':
     resolution: {integrity: sha512-bEPFOaMAHTEP1EzpvHTbmwR8UsFyHSKsRisLIHVMXnpNefSbGA1bD6CVy+qKjGSqmZqNqBDV2azOBo8TgkcVow==}
@@ -9053,10 +9047,6 @@ snapshots:
   '@types/node@25.9.1':
     dependencies:
       undici-types: 7.24.6
-
-  '@types/nodemailer@6.4.23':
-    dependencies:
-      '@types/node': 25.9.1
 
   '@types/pg@8.20.0':
     dependencies:
