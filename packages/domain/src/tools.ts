@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const ToolSpec = z.object({
   name: z.string(),
   description: z.string(),
-  inputSchema: z.record(z.unknown()),
+  inputSchema: z.record(z.string(), z.unknown()),
 });
 export type ToolSpec = z.infer<typeof ToolSpec>;
 
