@@ -285,7 +285,8 @@ export const BUDGET_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
 /**
  * Agent refs a lifecycle may use without defining them: the careful
  * stock agents (resolved by `resolveAgentByRef`) and the default
- * roster agents that `mergeWithDefault` adds. Kept in sync by
+ * roster agents (the runner falls back to their definitions in the
+ * default lifecycle). Kept in sync by
  * packages/domain/test/lifecycle-validation.test.ts.
  */
 export const BUILTIN_AGENT_REFS: readonly string[] = [
