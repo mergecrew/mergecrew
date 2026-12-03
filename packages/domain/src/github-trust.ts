@@ -143,25 +143,47 @@ export class GitHubTrustGate {
     return hit;
   }
 
-  /**
-   * (b): the approval label is on the item now, and the latest
-   * `labeled` event for it was by a trusted actor. Fail-closed.
-   */
-  async hasTrustedApproval(item: Pick<TrustCheckable, 'number' | 'labels'>): Promise<boolean> {
+  /** True when `user` is the mergecrew App's own bot. */
+  isAppBot(user: GitHubActor | null | undefined): boolean {
+    const login = user?.login?.trim().toLowerCase();
+    return !!login && login === this.appBotLogin;
+  }
+
+  /** True when the item carries the approval label right now. */
+  hasApprovalLabel(item: Pick<TrustCheckable, 'labels'>): boolean {
     const want = this.approvalLabel.toLowerCase();
-    if (!labelNames(item.labels).some((n) => n.toLowerCase() === want)) return false;
+    return labelNames(item.labels).some((n) => n.toLowerCase() === want);
+  }
+
+  /**
+   * Who applied the approval label most recently, when it is on the
+   * item now. Null when it isn't, when no `labeled` event is found, or
+   * on any API error (fail-closed).
+   */
+  async approvalLabeler(item: Pick<TrustCheckable, 'number' | 'labels'>): Promise<GitHubActor | null> {
+    if (!this.hasApprovalLabel(item)) return null;
+    const want = this.approvalLabel.toLowerCase();
     let events: GitHubIssueEvent[];
     try {
       events = await this.api.listIssueEvents(item.number);
     } catch {
-      return false;
+      return null;
     }
     let last: GitHubIssueEvent | undefined;
     for (const e of events) {
       if (e?.event === 'labeled' && (e.label?.name ?? '').toLowerCase() === want) last = e;
     }
-    if (!last) return false;
-    return this.isTrustedActor(last.actor ?? null);
+    return last?.actor ?? null;
+  }
+
+  /**
+   * (b): the approval label is on the item now, and the latest
+   * `labeled` event for it was by a trusted actor. Fail-closed.
+   */
+  async hasTrustedApproval(item: Pick<TrustCheckable, 'number' | 'labels'>): Promise<boolean> {
+    const actor = await this.approvalLabeler(item);
+    if (!actor) return false;
+    return this.isTrustedActor(actor);
   }
 
   async eligibility(item: TrustCheckable): Promise<Eligibility> {

@@ -7,6 +7,10 @@ import {
   findStockLifecycleTemplate,
   isTrustedOrgId,
   isValidApprovalLabel,
+  isValidIssueLabel,
+  MAX_ISSUES_PER_RUN_LIMIT,
+  DEFAULT_APPROVAL_LABEL,
+  DEFAULT_PROPOSED_LABEL,
   usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -404,12 +408,11 @@ export class ProjectService {
         where: { projectId: project.id },
         update: {
           adapterId: 'github-issues',
-          // Keep a configured intake approval label across reconnects.
+          // Keep the configured intake / issue-backlog settings across
+          // reconnects.
           config: {
             repoFullName: repo.repoFullName,
-            ...((existing?.config as { approvalLabel?: string } | null)?.approvalLabel
-              ? { approvalLabel: (existing!.config as { approvalLabel: string }).approvalLabel }
-              : {}),
+            ...keptIssueSettings(existing?.config),
           } as any,
           disabledAt: null,
           disabledReason: null,
@@ -664,11 +667,23 @@ export class ProjectService {
         }
         approvalLabel = String(rawLabel).trim();
       }
-      const { approvalLabel: _drop, ...rest } = input.config;
+      const issueSettings = parseIssueBacklogSettings(input.config, approvalLabel);
+      const {
+        approvalLabel: _drop,
+        proposedLabel: _p,
+        autoQueueMaintainerIssues: _a,
+        maxIssuesPerRun: _m,
+        ...rest
+      } = input.config;
       // Store GitHub's canonical casing.
       input = {
         ...input,
-        config: { ...rest, repoFullName: connected.repoFullName, ...(approvalLabel ? { approvalLabel } : {}) },
+        config: {
+          ...rest,
+          repoFullName: connected.repoFullName,
+          ...(approvalLabel ? { approvalLabel } : {}),
+          ...issueSettings,
+        },
       };
     }
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
@@ -1043,4 +1058,52 @@ export class ProjectService {
       return { ok: false, error: String(e?.message ?? e) };
     }
   }
+}
+
+/** Issue-backlog keys of a GitHub Issues tracker config. */
+const ISSUE_SETTING_KEYS = ['approvalLabel', 'proposedLabel', 'autoQueueMaintainerIssues', 'maxIssuesPerRun'] as const;
+
+/** The issue-backlog settings of a stored tracker config, to keep across a repo reconnect. */
+export function keptIssueSettings(config: unknown): Record<string, unknown> {
+  const c = (config ?? {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of ISSUE_SETTING_KEYS) if (c[k] !== undefined && c[k] !== null && c[k] !== '') out[k] = c[k];
+  return out;
+}
+
+/**
+ * Validate the issue-backlog settings sent with a GitHub Issues tracker
+ * (everything but the approval label, checked by the caller). Blank or
+ * missing values fall back to the defaults and aren't stored.
+ */
+export function parseIssueBacklogSettings(
+  config: Record<string, unknown> | undefined,
+  approvalLabel: string | undefined,
+): { proposedLabel?: string; autoQueueMaintainerIssues?: boolean; maxIssuesPerRun?: number } {
+  const out: { proposedLabel?: string; autoQueueMaintainerIssues?: boolean; maxIssuesPerRun?: number } = {};
+  const rawProposed = config?.proposedLabel;
+  if (rawProposed !== undefined && rawProposed !== null && String(rawProposed).trim() !== '') {
+    if (!isValidIssueLabel(rawProposed)) {
+      throw new ValidationError('proposedLabel must be a GitHub label name (1–50 characters, no commas)');
+    }
+    out.proposedLabel = String(rawProposed).trim();
+  }
+  const proposed = (out.proposedLabel ?? DEFAULT_PROPOSED_LABEL).toLowerCase();
+  if (proposed === (approvalLabel ?? DEFAULT_APPROVAL_LABEL).toLowerCase()) {
+    throw new ValidationError('The proposed label must differ from the approval label.');
+  }
+  const auto = config?.autoQueueMaintainerIssues;
+  if (auto !== undefined && auto !== null) {
+    if (typeof auto !== 'boolean') throw new ValidationError('autoQueueMaintainerIssues must be true or false');
+    if (auto) out.autoQueueMaintainerIssues = true;
+  }
+  const max = config?.maxIssuesPerRun;
+  if (max !== undefined && max !== null && max !== '') {
+    const n = typeof max === 'string' ? Number(max) : max;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_ISSUES_PER_RUN_LIMIT) {
+      throw new ValidationError(`maxIssuesPerRun must be a whole number from 0 to ${MAX_ISSUES_PER_RUN_LIMIT}`);
+    }
+    out.maxIssuesPerRun = n;
+  }
+  return out;
 }

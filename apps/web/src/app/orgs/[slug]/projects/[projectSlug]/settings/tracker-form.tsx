@@ -6,6 +6,11 @@ import { upsertTrackerAction, deleteTrackerAction, testTrackerAction } from './t
 
 /** Mirrors `DEFAULT_APPROVAL_LABEL` in @mergecrew/domain (github-trust). */
 const DEFAULT_APPROVAL_LABEL = 'mergecrew:ready';
+/** Mirrors `DEFAULT_PROPOSED_LABEL` in @mergecrew/domain (github-issue-intake). */
+const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
+
+const INPUT_CLASS =
+  'mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono';
 
 interface TrackerState {
   id: string;
@@ -32,6 +37,8 @@ export function TrackerForm({
   );
   const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
   const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
+  const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
+  const [autoQueue, setAutoQueue] = useState(initial?.config?.autoQueueMaintainerIssues === true);
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
     null | { ok: true; sample?: unknown } | { ok: false; error: string }
@@ -44,7 +51,13 @@ export function TrackerForm({
     setTestResult(null);
     startTransition(async () => {
       const config: Record<string, unknown> = isGithub
-        ? { repoFullName, ...(approvalLabel.trim() ? { approvalLabel: approvalLabel.trim() } : {}) }
+        ? {
+            ...initial?.config,
+            repoFullName,
+            approvalLabel: approvalLabel.trim(),
+            proposedLabel: proposedLabel.trim(),
+            autoQueueMaintainerIssues: autoQueue,
+          }
         : { ...(teamId ? { teamId } : {}) };
       await upsertTrackerAction(slug, projectSlug, {
         adapterId,
@@ -155,6 +168,49 @@ export function TrackerForm({
             is skipped.
           </p>
         </div>
+      )}
+
+      {isGithub && (
+        <fieldset className="space-y-3 border-t border-hair pt-3">
+          <legend className="text-sm text-ink-2">Issues as the backlog</legend>
+          <p className="text-xs text-muted">
+            A maintainer adding the{' '}
+            <span className="font-mono">{approvalLabel.trim() || DEFAULT_APPROVAL_LABEL}</span> label
+            to an issue queues it as a task. Closing the issue or removing the label cancels a task no
+            run has picked up yet, and editing the issue updates it. Labelling only queues work: runs
+            still start only from <strong>Run now</strong> or the project&apos;s schedule, and nothing
+            starts while runs are paused.
+          </p>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoQueue}
+              onChange={(e) => setAutoQueue(e.target.checked)}
+            />
+            <span>
+              <span className="block text-ink-2">Auto-queue issues opened by maintainers</span>
+              <span className="block text-xs text-muted">
+                Off by default. When on, every issue opened by someone with admin, maintain or write
+                access is queued without the label.
+              </span>
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">Proposed label</span>
+            <input
+              className={`${INPUT_CLASS} sm:w-1/2`}
+              placeholder={DEFAULT_PROPOSED_LABEL}
+              maxLength={50}
+              value={proposedLabel}
+              onChange={(e) => setProposedLabel(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Issues agents file get this label and are never queued on their own: a maintainer adds
+              the approval label to accept one.
+            </span>
+          </label>
+        </fieldset>
       )}
 
       <label className="block text-sm">

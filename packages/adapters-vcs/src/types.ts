@@ -231,6 +231,7 @@ export type VcsEvent =
   | { kind: 'workflow_run'; action: string; runId: number; repoFullName: string; raw: unknown }
   | { kind: 'check_run'; action: string; repoFullName: string; raw: unknown }
   | { kind: 'installation'; action: string; installationId: string; raw: unknown }
+  | { kind: 'issues'; action: string; issueNumber: number; repoFullName: string; raw: unknown }
   | { kind: 'unknown'; raw: unknown };
 
 export interface VcsProvider {

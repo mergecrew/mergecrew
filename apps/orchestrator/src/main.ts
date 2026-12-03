@@ -9,6 +9,7 @@ import { HeartbeatSweeper } from './heartbeat-sweeper.js';
 import { markTick, startObservabilityServer } from './observability.js';
 import { withSystem } from '@mergecrew/db';
 import { downgradeUntrustedBuiltinProfiles } from './runner-trust.js';
+import { ISSUES_QUEUE, runReconcileJob } from './github-issue-sync.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -56,6 +57,15 @@ const webhookWorker = new Worker(
   'webhook.inbound',
   async (job: Job) => orchestrator.handleWebhook(job.name, job.data),
   { connection: conn, concurrency: 8 },
+);
+
+// Issues as the backlog: worker-cron's periodic reconcile pass (one
+// GitHub list call per project, no LLM calls). Concurrency 1 keeps the
+// GitHub traffic gentle; webhooks are handled on webhook.inbound.
+const issuesWorker = new Worker(
+  ISSUES_QUEUE,
+  async (job: Job) => (job.name === 'reconcile' ? runReconcileJob(job.data, { logger, redis: conn }) : null),
+  { connection: conn, concurrency: 1 },
 );
 
 const stepReplyWorker = new Worker(
@@ -168,6 +178,7 @@ async function shutdown() {
     gateWorker.close(),
     rateWorker.close(),
     webhookWorker.close(),
+    issuesWorker.close(),
     stepReplyWorker.close(),
     orgCapWaitWorker.close(),
     digestWorker.close(),
