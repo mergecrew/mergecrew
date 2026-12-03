@@ -152,3 +152,129 @@ export async function walkWorkspace(
   const { root, dir } = await safeResolveWorkspaceDir(workspacePath, rel).catch(toValidation);
   await walkWorkspaceFiles(root, dir, (_abs, relPath) => visit(relPath), opts);
 }
+
+// ─── hints for paths that do not exist ──────────────────────────────────────
+//
+// Agents that guess a wrong path otherwise get a bare ENOENT (with a host
+// path in it) and retry blindly. These helpers turn it into one sentence
+// that names the nearest existing folder and what is in it.
+
+/** True for the raw "path does not exist" errors fs throws. */
+export function isMissingPathError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/** `./a//b/` → `a/b`; `.` or empty → ``. */
+export function normalizeWorkspaceRel(rel: string): string {
+  return String(rel ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((s) => s.length > 0 && s !== '.')
+    .join('/');
+}
+
+/**
+ * Immediate entries of a workspace directory (names only, directories
+ * suffixed with `/`), skipping symlinks and git metadata like the walker.
+ * Returns null when `rel` is not an existing directory inside the
+ * workspace.
+ */
+export async function listWorkspaceDirEntries(workspacePath: string, rel: string): Promise<string[] | null> {
+  let dir: string;
+  try {
+    ({ dir } = await safeResolveWorkspaceDir(workspacePath, rel));
+  } catch {
+    return null;
+  }
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return null;
+  return entries
+    .filter((e) => !e.isSymbolicLink() && !isGitMetadataPath(e.name) && (e.isDirectory() || e.isFile()))
+    .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+    .sort();
+}
+
+/**
+ * One short, actionable message for a workspace path that does not
+ * exist: the nearest existing parent folder, a few of its entries
+ * (closest names first) and, for file names, up to three files with the
+ * same name elsewhere in the repository.
+ */
+export async function describeMissingPath(
+  workspacePath: string,
+  rel: string,
+  opts: { skipDirs?: ReadonlySet<string> } = {},
+): Promise<string> {
+  const norm = normalizeWorkspaceRel(rel);
+  const segments = norm.split('/').filter(Boolean);
+  const parts = [`${norm || rel} does not exist.`];
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const parent = segments.slice(0, i).join('/');
+    const entries = await listWorkspaceDirEntries(workspacePath, parent || '.');
+    if (!entries) continue;
+    const ranked = rankByNameSimilarity(segments[i] ?? '', entries);
+    const shown = ranked.slice(0, 8);
+    const more = entries.length > shown.length ? `, … (${entries.length - shown.length} more)` : '';
+    parts.push(
+      `Nearest existing folder: ${parent || '. (repository root)'}, which contains: ${
+        shown.length ? shown.join(', ') + more : '(nothing)'
+      }.`,
+    );
+    break;
+  }
+  const base = segments[segments.length - 1];
+  if (base && base.includes('.')) {
+    const found: string[] = [];
+    let visited = 0;
+    await walkWorkspace(
+      workspacePath,
+      '.',
+      async (p) => {
+        visited++;
+        if (path.basename(p) === base) found.push(p.split(path.sep).join('/'));
+        return found.length < 3 && visited < 20_000;
+      },
+      opts,
+    ).catch(() => undefined);
+    if (found.length) parts.push(`Files with that name elsewhere: ${found.join(', ')}.`);
+  }
+  return parts.join(' ');
+}
+
+/** Entries with names close to `target` first; the rest keep their order. */
+function rankByNameSimilarity(target: string, names: string[]): string[] {
+  const t = target.toLowerCase();
+  const score = (n: string): number => {
+    const s = n.replace(/\/$/, '').toLowerCase();
+    if (s === t) return 3;
+    if (t && (s.startsWith(t) || t.startsWith(s))) return 2;
+    const d = diceSimilarity(s, t);
+    return d >= 0.4 ? d : 0;
+  };
+  return names
+    .map((n, i) => ({ n, i, s: score(n) }))
+    .sort((a, b) => b.s - a.s || a.i - b.i)
+    .map((x) => x.n);
+}
+
+/** Bigram Dice coefficient in [0, 1]: a cheap fuzzy match for hints. */
+export function diceSimilarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const g = a.slice(i, i + 2);
+    grams.set(g, (grams.get(g) ?? 0) + 1);
+  }
+  let hits = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const g = b.slice(i, i + 2);
+    const n = grams.get(g) ?? 0;
+    if (n > 0) {
+      grams.set(g, n - 1);
+      hits++;
+    }
+  }
+  return (2 * hits) / (a.length - 1 + b.length - 1);
+}
