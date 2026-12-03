@@ -17,17 +17,19 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
-import { MergecrewConfig, evaluateRunWhen, runBudgetReached } from '@mergecrew/domain';
+import { MergecrewConfig, effectiveRunCap, evaluateRunWhen, runBudgetReached, runCapSource } from '@mergecrew/domain';
 import type { Eventlog } from '@mergecrew/eventlog';
 import type { VcsProvider } from '@mergecrew/adapters-vcs';
 import {
   allApplicableReviewersApproved,
   changedPathsForRun,
   closeRunChangesetsForBudget,
+  loadRunOptions,
   loadRunSpend,
   resolveRunBudgetProfile,
   runBudgetStopReason,
   skipStepForRunWhen,
+  withRunInstruction,
 } from '../src/run-gates.js';
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -331,6 +333,40 @@ describe.skipIf(!hasDb)('budget profiles', () => {
     expect(events).toEqual([]);
   });
 
+  it('a profile picked when the run was started beats the task tag', async () => {
+    const s = await seed('run-option');
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { metadata: { manual: true, runOptions: { budgetProfile: 'research', usdCap: 2 } } },
+    });
+    await prisma.intentInboxItem.create({
+      data: { organizationId: s.organizationId, projectId: s.projectId, body: 'untagged task' },
+    });
+    events.length = 0;
+    const p = await resolveRunBudgetProfile({ ...s, stepId: (await step(s, 'planner', 'Planner')).id, cfg, eventlog });
+    expect(p).toMatchObject({ name: 'research', source: 'run-option' });
+    expect(events[0]?.payload).toMatchObject({ profile: 'research', source: 'run-option' });
+    const opts = await loadRunOptions(s.organizationId, s.runId);
+    expect(opts).toEqual({ budgetProfile: 'research', usdCap: 2 });
+    // The hard cap ($2) is lower than the profile's run cap ($4): it wins.
+    const cap = effectiveRunCap(p?.profile.run, opts.usdCap);
+    expect(cap).toEqual({ usd: 2 });
+    const label = runCapSource({ profileName: p?.name, profileRun: p?.profile.run, usdCap: opts.usdCap });
+    expect(runBudgetStopReason(label, cap!, { tokens: 10, usd: 2.01 })).toBe(
+      'run_budget_exhausted: budget cap reached, run spent $2.01 of $2.00 (run cap $2.00, budget profile "research")',
+    );
+  });
+
+  it('a profile the lifecycle no longer defines falls back to the task tag / default', async () => {
+    const s = await seed('run-option-gone');
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { metadata: { manual: true, runOptions: { budgetProfile: 'removed' } } },
+    });
+    const p = await resolveRunBudgetProfile({ ...s, stepId: (await step(s, 'planner', 'Planner')).id, cfg, eventlog });
+    expect(p).toMatchObject({ name: 'default', source: 'default' });
+  });
+
   it('untagged task → default profile', async () => {
     const s = await seed('default');
     await prisma.intentInboxItem.create({
@@ -392,13 +428,29 @@ describe.skipIf(!hasDb)('budget profiles', () => {
       postReview: async (_r: unknown, n: number) => void calls.push(`comment ${n}`),
       closePullRequest: async (_r: unknown, n: number) => void calls.push(`close ${n}`),
     } as unknown as VcsProvider;
-    const reason = runBudgetStopReason('research', { usd: 4 }, spent);
-    expect(reason).toBe('run_budget_exhausted: run spent $4.00 of $4.00 (budget profile "research")');
+    const reason = runBudgetStopReason('budget profile "research"', { usd: 4 }, spent);
+    expect(reason).toBe('run_budget_exhausted: budget cap reached, run spent $4.00 of $4.00 (budget profile "research")');
     const closed = await closeRunChangesetsForBudget({ ...s, vcs, reason, eventlog, logger });
     expect(closed).toEqual([77]);
     expect(calls).toEqual(['comment 77', 'close 77']);
     const cs = await prisma.changeset.findFirst({ where: { dailyRunId: s.runId } });
     expect(cs?.status).toBe('blocked');
     expect(cs?.blockedReason).toMatchObject({ kind: 'run_budget_exhausted', prClosed: true });
+  });
+});
+
+describe('run instruction', () => {
+  it('adds the instruction next to the agent input without touching the task', () => {
+    const input = { runId: 'r', instruction: 'Plan the task.', seedGoal: 'Add a /health endpoint' };
+    const out = withRunInstruction(input, 'Keep the change under 50 lines.');
+    expect(out.seedGoal).toBe('Add a /health endpoint');
+    expect((out as Record<string, unknown>).runInstruction).toBe('Keep the change under 50 lines.');
+    expect(out.instruction).toMatch(/^Plan the task\. The person who started this run added an instruction/);
+  });
+
+  it('leaves the input alone without an instruction', () => {
+    const input = { runId: 'r', instruction: 'x' };
+    expect(withRunInstruction(input, undefined)).toBe(input);
+    expect(withRunInstruction('text input', 'y')).toBe('text input');
   });
 });

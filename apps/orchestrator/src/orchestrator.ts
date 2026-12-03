@@ -8,7 +8,9 @@ import {
   CAREFUL_GRAPH,
   ROSTER_GRAPH,
   GRAPH_END,
+  INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
+  PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
   findGraphEntryNode,
   findNextGraphNode,
@@ -16,7 +18,10 @@ import {
   newRunIdForDate,
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
+  isPlanningKind,
   resolveAgentByRef,
+  runBatchOf,
+  runOptionsOf,
   runTaskColumns,
   shortId,
   specialistReviewerRefs,
@@ -86,8 +91,10 @@ export class Orchestrator {
   private workspaceCleanupQueue: Queue;
 
   private dispatchQueue: Queue;
+  private runDueQueue: Queue;
 
   constructor(private deps: OrchestratorDeps) {
+    this.runDueQueue = new Queue('run.due', { connection: deps.connection });
     this.runnerInstance = new Queue('runner.step.instance', { connection: deps.connection });
     this.wake = new Queue('orchestrator.rate-limit.resume', { connection: deps.connection });
     this.digestSlack = new Queue('digest.slack', { connection: deps.connection });
@@ -283,13 +290,23 @@ export class Orchestrator {
         'run.due aborted: runs paused',
       );
       if (data.runId) {
+        // Keep what the run was started with (options, batch) next to
+        // the cancel reason.
+        const prior = await withTenant(organizationId, (tx) =>
+          tx.dailyRun.findUnique({ where: { id: data.runId! }, select: { metadata: true } }),
+        );
         await withTenant(organizationId, (tx) =>
           tx.dailyRun.update({
             where: { id: data.runId! },
             data: {
               status: 'cancelled',
               finishedAt: new Date(),
-              metadata: { manual: !!data.manual, cancelReason: 'paused', pauseScope: scope },
+              metadata: {
+                ...((prior?.metadata ?? {}) as Record<string, unknown>),
+                manual: !!data.manual,
+                cancelReason: 'paused',
+                pauseScope: scope,
+              } as any,
             },
           }),
         );
@@ -301,6 +318,9 @@ export class Orchestrator {
           actor: { kind: 'system' },
           payload: { reason: 'paused', scope },
         });
+        // Later runs of the same "Run now" batch would only be cancelled
+        // one by one as each comes due; stop them now.
+        await this.cancelRestOfBatch(organizationId, projectId, data.runId, 'paused');
       }
       return;
     }
@@ -336,12 +356,17 @@ export class Orchestrator {
     // If the API pre-created a pending DailyRun, that row IS this
     // run — pick it up rather than treating it as an inflight blocker.
     // Otherwise apply the usual "one run at a time per project" guard.
-    let run: { id: string; projectId: string; status: string } | null = null;
+    let run: { id: string; projectId: string; status: string; metadata: unknown } | null = null;
     if (data.runId) {
       const preCreated = await withTenant(organizationId, (tx) =>
         tx.dailyRun.findUnique({ where: { id: data.runId! } }),
       );
       if (preCreated && preCreated.status === 'pending') {
+        // A run started on a picked task (Run now options) runs only for
+        // that task: if it was cancelled or taken by another run while
+        // this one waited its turn, skip the run instead of letting the
+        // Planner fall back to some other queued task.
+        if (await this.skipIfTaskGone(organizationId, projectId, preCreated)) return;
         run = await withTenant(organizationId, (tx) =>
           tx.dailyRun.update({
             where: { id: preCreated.id },
@@ -396,7 +421,7 @@ export class Orchestrator {
       dailyRunId: run.id,
       type: 'RUN_STARTED',
       actor: { kind: 'system' },
-      payload: { manual: !!data.manual, lifecycleVersion: lc.version },
+      payload: { manual: !!data.manual, lifecycleVersion: lc.version, ...this.runStartPayload(run) },
     });
 
     const first = cfg.lifecycle.workflows[0];
@@ -445,6 +470,187 @@ export class Orchestrator {
       // Best-effort: a run without a recorded task still runs.
       this.deps.logger.warn({ runId, err: (err as Error)?.message ?? err }, 'run task: could not record');
     }
+  }
+
+  // ─── Run now options (plan-only, batches, picked tasks) ──────────────────
+
+  /** What the run was started with, for the RUN_STARTED event. */
+  private runStartPayload(run: { metadata: unknown }): Record<string, unknown> {
+    const options = runOptionsOf(run.metadata);
+    const batch = runBatchOf(run.metadata);
+    return {
+      ...(Object.keys(options).length > 0
+        ? {
+            runOptions: {
+              ...(options.budgetProfile ? { budgetProfile: options.budgetProfile } : {}),
+              ...(options.usdCap !== undefined ? { usdCap: options.usdCap } : {}),
+              ...(options.planOnly ? { planOnly: true } : {}),
+              ...(options.instruction ? { instruction: true } : {}),
+            },
+          }
+        : {}),
+      ...(batch ? { batch } : {}),
+    };
+  }
+
+  /**
+   * A pending run started on a picked task whose task is no longer
+   * queued (cancelled, or another run took it while this one waited its
+   * turn in a batch): end it as cancelled without spending anything and
+   * move on to the next run of its batch. Returns true when skipped.
+   */
+  private async skipIfTaskGone(
+    organizationId: string,
+    projectId: string,
+    run: { id: string; metadata: unknown; taskIntentId: string | null },
+  ): Promise<boolean> {
+    const meta = (run.metadata ?? {}) as Record<string, unknown>;
+    if (!meta.runOptions || !run.taskIntentId) return false;
+    const task = await withTenant(organizationId, (tx) =>
+      tx.intentInboxItem.findFirst({
+        where: { id: run.taskIntentId!, projectId },
+        select: { status: true },
+      }),
+    );
+    if (task?.status === INTENT_STATUS_QUEUED) return false;
+    const flipped = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.updateMany({
+        where: { id: run.id, status: 'pending' },
+        data: {
+          status: 'cancelled',
+          finishedAt: new Date(),
+          metadata: { ...meta, cancelReason: 'task_unavailable' } as any,
+        },
+      }),
+    );
+    if (flipped.count === 0) return true;
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: run.id,
+      type: 'RUN_CANCELLED',
+      actor: { kind: 'system' },
+      payload: { reason: 'task_unavailable', taskStatus: task?.status ?? 'missing' },
+    });
+    this.deps.logger.info({ runId: run.id }, 'run.due: picked task no longer queued; run skipped');
+    await this.startNextInBatch(organizationId, projectId, run.id);
+    return true;
+  }
+
+  /**
+   * Start the next pending run of the run's batch, if any. A batch runs
+   * one run at a time, in order: each one starts when the one before it
+   * ended (whatever its outcome). A run a person cancelled stops the
+   * rest of its batch instead.
+   */
+  private async startNextInBatch(organizationId: string, projectId: string, runId: string): Promise<void> {
+    try {
+      const run = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true, metadata: true } }),
+      );
+      const batch = runBatchOf(run?.metadata);
+      if (!run || !batch) return;
+      const meta = (run.metadata ?? {}) as Record<string, unknown>;
+      if (run.status === 'cancelled' && meta.cancelReason !== 'task_unavailable') {
+        await this.cancelRestOfBatch(organizationId, projectId, runId, 'batch_cancelled');
+        return;
+      }
+      const inBatch = { path: ['batch', 'id'], equals: batch.id };
+      // Called again for a run that already ended (a late step reply):
+      // another run of the batch is already going, so don't start a
+      // second one next to it.
+      const going = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.count({
+          where: { projectId, status: { in: ['running', 'paused_rate_limit', 'paused_gate'] }, metadata: inBatch },
+        }),
+      );
+      if (going > 0) return;
+      const next = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findFirst({
+          where: { projectId, status: 'pending', metadata: inBatch },
+          orderBy: { scheduledAt: 'asc' },
+          select: { id: true },
+        }),
+      );
+      if (!next) return;
+      await this.runDueQueue.add(
+        'run.due',
+        { organizationId, projectId, runId: next.id, manual: true },
+        // One job per run, so a repeated hand-off can't start it twice.
+        { jobId: `batch-run-${next.id}`, removeOnComplete: 1000, removeOnFail: 1000 },
+      );
+    } catch (err) {
+      this.deps.logger.warn({ runId, err: (err as Error)?.message ?? err }, 'batch: could not start the next run');
+    }
+  }
+
+  /** Cancel the batch's runs that haven't started yet. */
+  private async cancelRestOfBatch(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    reason: 'paused' | 'batch_cancelled',
+  ): Promise<void> {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    );
+    const batch = runBatchOf(run?.metadata);
+    if (!batch) return;
+    const rest = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findMany({
+        where: { projectId, status: 'pending', metadata: { path: ['batch', 'id'], equals: batch.id } },
+        select: { id: true, metadata: true },
+      }),
+    );
+    for (const r of rest) {
+      const flipped = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.updateMany({
+          where: { id: r.id, status: 'pending' },
+          data: {
+            status: 'cancelled',
+            finishedAt: new Date(),
+            metadata: { ...((r.metadata ?? {}) as Record<string, unknown>), cancelReason: reason } as any,
+          },
+        }),
+      );
+      if (flipped.count === 0) continue;
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: r.id,
+        type: 'RUN_CANCELLED',
+        actor: { kind: 'system' },
+        payload: { reason },
+      });
+    }
+  }
+
+  /** True when the run was started as plan-only. */
+  private async isPlanOnly(organizationId: string, runId: string): Promise<boolean> {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    );
+    return runOptionsOf(run?.metadata).planOnly === true;
+  }
+
+  /**
+   * Work that follows a run ending, whatever path ended it: a plan-only
+   * run hands its task back to the queue (it was planned, not built),
+   * and a batch moves on to its next run.
+   */
+  private async afterRunEnded(organizationId: string, projectId: string, runId: string): Promise<void> {
+    if (await this.isPlanOnly(organizationId, runId)) {
+      const released = await withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.updateMany({
+          where: { projectId, pickedUpRunId: runId, status: INTENT_STATUS_PICKED_UP },
+          data: { status: INTENT_STATUS_QUEUED, pickedUpRunId: null },
+        }),
+      ).catch(() => ({ count: 0 }));
+      if (released.count > 0) {
+        this.deps.logger.info({ runId, tasks: released.count }, 'plan-only run: task back in the queue');
+      }
+    }
+    await this.startNextInBatch(organizationId, projectId, runId);
   }
 
   /** True when an agent in this run claims a queued task (Planner or PM). */
@@ -605,6 +811,8 @@ export class Orchestrator {
       }),
     );
     if (!step?.graphNodeKey) return false;
+    // Plan-only run: the plan (or spec) is done; nothing after it runs.
+    if (isPlanningKind(step.agentKind) && (await this.isPlanOnly(organizationId, runId))) return false;
 
     const project = await withTenant(organizationId, (tx) =>
       tx.project.findUnique({
@@ -1235,7 +1443,10 @@ export class Orchestrator {
       tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
     );
     const wf = cfg.lifecycle?.workflows?.find((w) => w.id === wfr.workflowId);
-    const stop = run?.status === 'cancelled' || outcome.status === 'cancelled';
+    const stop =
+      run?.status === 'cancelled' ||
+      outcome.status === 'cancelled' ||
+      (await this.planOnlyPlanned(organizationId, runId));
     const next = stop ? [] : (wf?.out ?? []);
     if (next.length === 0) {
       await this.finalizeRun(organizationId, projectId, runId);
@@ -1244,6 +1455,21 @@ export class Orchestrator {
     for (const n of next) {
       await this.startWorkflow(organizationId, projectId, runId, n);
     }
+  }
+
+  /** A plan-only run whose planning agent finished: no further workflow starts. */
+  private async planOnlyPlanned(organizationId: string, runId: string): Promise<boolean> {
+    if (!(await this.isPlanOnly(organizationId, runId))) return false;
+    const planned = await withTenant(organizationId, (tx) =>
+      tx.agentStep.count({
+        where: {
+          workflowRun: { dailyRunId: runId },
+          agentKind: { in: [...PLANNING_AGENT_KINDS] },
+          status: 'done',
+        },
+      }),
+    );
+    return planned > 0;
   }
 
   /**
@@ -1394,6 +1620,7 @@ export class Orchestrator {
           'workspace-cleanup: enqueue failed; workspace will leak until next sweep',
         ),
       );
+    await this.afterRunEnded(organizationId, projectId, runId);
   }
 
   /**
@@ -1460,6 +1687,7 @@ export class Orchestrator {
         ),
       );
     void telemetry.emit(organizationId, 'run.completed', { status: 'failed' });
+    await this.afterRunEnded(organizationId, projectId, runId);
   }
 
   // ─── 5. Resumes ─────────────────────────────────────────────────────────

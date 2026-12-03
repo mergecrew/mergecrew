@@ -15,6 +15,8 @@ import {
   clampBudgetForRun,
   evaluateRunWhen,
   runBudgetReached,
+  effectiveRunCap,
+  runCapSource,
   computeRiskScore,
   isTrustedOrgId,
   issuesClosedByRun,
@@ -85,7 +87,9 @@ import {
   loadRunSpend,
   resolveRunBudgetProfile,
   runBudgetStopReason,
+  loadRunOptions,
   skipStepForRunWhen,
+  withRunInstruction,
 } from './run-gates.js';
 import { buildPrBody } from './pr-body.js';
 import { issueFilingPolicyForRun } from './issue-filing.js';
@@ -561,14 +565,22 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     perStep: profiledBudget.budget,
     runBudget: profiledBudget.runBudget,
   });
-  const runCap = runBudgetProfile?.profile.run;
+  // The whole-run cap: the profile's `run` cap and the hard USD cap
+  // picked when the run was started, the lower one winning.
+  const runOpts = await loadRunOptions(organizationId, runId);
+  const runCap = effectiveRunCap(runBudgetProfile?.profile.run, runOpts.usdCap);
+  const runCapLabel = runCapSource({
+    profileName: runBudgetProfile?.name,
+    profileRun: runBudgetProfile?.profile.run,
+    usdCap: runOpts.usdCap,
+  });
   let effectiveBudgetSpec = agentBudgetSpec;
   // Which dimensions the run cap (not the agent's own budget) bounds.
   const runCapBinding = { tokens: false, usd: false };
-  if (runBudgetProfile && runCap) {
+  if (runCap) {
     const runSpent = await loadRunSpend(organizationId, runId);
     if (runBudgetReached(runCap, runSpent)) {
-      const reason = runBudgetStopReason(runBudgetProfile.name, runCap, runSpent);
+      const reason = runBudgetStopReason(runCapLabel, runCap, runSpent);
       await closeRunChangesetsForBudget({
         organizationId,
         projectId,
@@ -1027,9 +1039,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     };
   }
 
-  const initialInput = await synthesizeAgentInput(organizationId, projectId, runId, agentRef, agentDef, cfg, (intent) =>
-    // Issue-backed task: the orchestrator comments on the issue once.
-    announceIssueClaim({ intent, organizationId, projectId, runId, workflowRunId, stepId, eventlog, logger }),
+  const initialInput = withRunInstruction(
+    await synthesizeAgentInput(organizationId, projectId, runId, agentRef, agentDef, cfg, (intent) =>
+      // Issue-backed task: the orchestrator comments on the issue once.
+      announceIssueClaim({ intent, organizationId, projectId, runId, workflowRunId, stepId, eventlog, logger }),
+    ),
+    runOpts.instruction,
   );
   // Discovery-mode planner (#492): swap the system prompt so the
   // planner explores instead of asking "what task?". Detected from the
@@ -1206,12 +1221,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // remaining budget and it ran out. Rename the reason so the
   // orchestrator fails the run, and close what the run opened. The
   // transcript is still persisted below.
-  if (outcome.kind === 'budget_exhausted' && runBudgetProfile && runCap) {
+  if (outcome.kind === 'budget_exhausted' && runCap) {
     const spent = await loadRunSpend(organizationId, runId);
     const bound =
       outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
     if (bound || runBudgetReached(runCap, spent)) {
-      outcome.reason = runBudgetStopReason(runBudgetProfile.name, runCap, spent);
+      outcome.reason = runBudgetStopReason(runCapLabel, runCap, spent);
       await closeRunChangesetsForBudget({
         organizationId,
         projectId,

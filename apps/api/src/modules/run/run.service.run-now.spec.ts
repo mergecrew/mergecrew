@@ -75,3 +75,188 @@ describe('RunService.runNow', () => {
     expect(bad.intentFindFirst).not.toHaveBeenCalled();
   });
 });
+
+describe('RunService.runNow with options', () => {
+  const T1 = '00000000-0000-4000-8000-0000000000d1';
+  const T2 = '00000000-0000-4000-8000-0000000000d2';
+  const T3 = '00000000-0000-4000-8000-0000000000d3';
+  const QUEUE = [
+    { id: T1, body: 'Add a CSV export', status: 'queued' },
+    { id: T2, body: '[research] Compare queue libraries\n\nThroughput matters.', status: 'queued' },
+    { id: T3, body: 'Fix the login redirect', status: 'queued' },
+  ];
+
+  function makeOptionsService(
+    opts: {
+      queue?: Array<{ id: string; body: string; status: string }>;
+      parsed?: Record<string, unknown>;
+      graphProfile?: string;
+      projectPaused?: boolean;
+      orgPaused?: boolean;
+    } = {},
+  ) {
+    const queue = opts.queue ?? QUEUE;
+    let n = 0;
+    const create = jest.fn(async (args: any) => ({ id: `run-${++n}`, ...args.data }));
+    const taskCreate = jest.fn(async (args: any) => ({ id: 'task-new', body: args.data.body }));
+    const add = jest.fn(async (..._args: unknown[]) => undefined);
+    const tx = {
+      project: {
+        findFirst: async () => ({
+          id: 'p1',
+          graphProfile: opts.graphProfile ?? 'careful',
+          graphYaml: null,
+          runsPausedAt: opts.projectPaused ? new Date() : null,
+          runsPauseReason: opts.projectPaused ? 'tuning prompts' : null,
+          organization: { runsPausedAt: opts.orgPaused ? new Date() : null, runsPauseReason: null },
+          connectedRepo: { id: 'r1' },
+          deployTargets: [{ kind: 'dev' }],
+        }),
+      },
+      runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+      lifecycle: {
+        findFirst: async () => ({
+          id: 'lc1',
+          parsed: opts.parsed ?? {
+            lifecycle: { workflows: [{ id: 'wf', agents: ['planner', 'coder'], out: [] }] },
+            agents: {},
+            budgetProfiles: { research: { run: { usd: 4 }, agents: {} } },
+          },
+        }),
+      },
+      intentInboxItem: {
+        findFirst: async (args: any) => queue.find((q) => q.id === args.where.id) ?? null,
+        findMany: async (args: any) =>
+          queue
+            .filter((q) => q.status === 'queued')
+            .slice(0, args.take)
+            .map(({ id, body }) => ({ id, body, createdAt: new Date() })),
+        create: taskCreate,
+      },
+      dailyRun: { create },
+    };
+    const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
+    const tenant = { require: () => ({ organizationId: ORG_ID, userId: 'u1' }) } as any;
+    const queueSvc = { get: () => ({ add }) } as any;
+    return { svc: new RunService(prisma, tenant, queueSvc, {} as any, {} as any), create, taskCreate, add };
+  }
+
+  it('one run per picked task, in order, as a batch; only the first is queued', async () => {
+    const { svc, create, add } = makeOptionsService();
+    const out = await svc.runNow('widgets', { intentIds: [T2, T1], usdCap: 1.5, budgetProfile: 'research' });
+    expect(out).toMatchObject({ runId: 'run-1', runIds: ['run-1', 'run-2'] });
+    const rows = create.mock.calls.map((c) => c[0].data);
+    expect(rows.map((r) => r.taskIntentId)).toEqual([T2, T1]);
+    expect(rows[0].taskTitle).toBe('Compare queue libraries');
+    for (const [i, r] of rows.entries()) {
+      expect(r.status).toBe('pending');
+      expect(r.metadata).toMatchObject({
+        manual: true,
+        runOptions: { usdCap: 1.5, budgetProfile: 'research' },
+        batch: { index: i + 1, total: 2 },
+      });
+    }
+    expect(rows[0].metadata.batch.id).toBe(rows[1].metadata.batch.id);
+    expect(rows[1].scheduledAt.getTime()).toBeGreaterThan(rows[0].scheduledAt.getTime());
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0]![1]).toMatchObject({ runId: 'run-1' });
+  });
+
+  it('"next N" takes the oldest queued tasks; fewer when fewer are queued', async () => {
+    const { svc, create } = makeOptionsService();
+    await svc.runNow('widgets', { next: 2, planOnly: true });
+    expect(create.mock.calls.map((c) => c[0].data.taskIntentId)).toEqual([T1, T2]);
+    expect(create.mock.calls[0]![0].data.metadata).toMatchObject({ runOptions: { planOnly: true } });
+
+    const few = makeOptionsService({ queue: [QUEUE[0]!] });
+    const out = await few.svc.runNow('widgets', { next: 3 });
+    expect(out.runIds).toEqual(['run-1']);
+    // A single run is not a batch.
+    expect(few.create.mock.calls[0]![0].data.metadata).not.toHaveProperty('batch');
+  });
+
+  it('an instruction with tasks is extra context on each run; the tasks are untouched', async () => {
+    const { svc, create, taskCreate } = makeOptionsService();
+    await svc.runNow('widgets', { next: 1, instruction: 'Only touch the export module.' });
+    expect(taskCreate).not.toHaveBeenCalled();
+    expect(create.mock.calls[0]![0].data).toMatchObject({
+      taskIntentId: T1,
+      metadata: { runOptions: { instruction: 'Only touch the export module.' } },
+    });
+  });
+
+  it("an instruction with no task becomes the run's task", async () => {
+    const { svc, create, taskCreate } = makeOptionsService({ queue: [] });
+    const out = await svc.runNow('widgets', { next: 1, instruction: 'Bump the Node version in CI\n\nUse 22.' });
+    expect(taskCreate.mock.calls[0]![0].data).toMatchObject({
+      projectId: 'p1',
+      submittedByUserId: 'u1',
+      body: 'Bump the Node version in CI\n\nUse 22.',
+    });
+    expect(out).toMatchObject({ createdTaskId: 'task-new' });
+    const row = create.mock.calls[0]![0].data;
+    expect(row).toMatchObject({ taskIntentId: 'task-new', taskTitle: 'Bump the Node version in CI' });
+    // Not repeated as an instruction: it is the task.
+    expect(row.metadata.runOptions).toEqual({});
+  });
+
+  it('refuses "next N" with nothing queued and no instruction', async () => {
+    const { svc, create } = makeOptionsService({ queue: [] });
+    await expect(svc.runNow('widgets', { next: 1 })).rejects.toThrow('No tasks are queued');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses a budget profile the lifecycle does not define', async () => {
+    const { svc, create } = makeOptionsService();
+    await expect(svc.runNow('widgets', { next: 1, budgetProfile: 'huge' })).rejects.toThrow(
+      'no budget profile named "huge"',
+    );
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses plan-only when the runs have no Planner or PM', async () => {
+    const { svc, create } = makeOptionsService({
+      graphProfile: 'fast',
+      parsed: {
+        lifecycle: { workflows: [{ id: 'wf', agents: ['builder'], out: [] }] },
+        agents: { builder: { kind: 'Coder' } },
+      },
+    });
+    await expect(svc.runNow('widgets', { next: 1, planOnly: true })).rejects.toThrow('needs a Planner or PM');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses a picked task that is no longer queued, before creating any run', async () => {
+    const { svc, create } = makeOptionsService({
+      queue: [QUEUE[0]!, { ...QUEUE[1]!, status: 'picked_up' }],
+    });
+    await expect(svc.runNow('widgets', { intentIds: [T1, T2] })).rejects.toThrow('A run already picked this task up.');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('a paused project or org blocks it with the reason', async () => {
+    const project = makeOptionsService({ projectPaused: true });
+    await expect(project.svc.runNow('widgets', { next: 1 })).rejects.toThrow(
+      'runs paused for this project: tuning prompts',
+    );
+    const org = makeOptionsService({ orgPaused: true });
+    await expect(org.svc.runNow('widgets', { next: 1 })).rejects.toThrow('runs paused org-wide');
+    expect(project.create).not.toHaveBeenCalled();
+    expect(org.create).not.toHaveBeenCalled();
+  });
+
+  it('the dialog options list the queue, profiles, plan-only support and the pause reason', async () => {
+    const { svc } = makeOptionsService({ projectPaused: true });
+    const opts = await svc.runNowOptions('widgets');
+    expect(opts.blockedReason).toBe('runs paused for this project: tuning prompts');
+    expect(opts.queued.map((q) => q.title)).toEqual([
+      'Add a CSV export',
+      'Compare queue libraries',
+      'Fix the login redirect',
+    ]);
+    expect(opts.queued[1]).toMatchObject({ budgetTag: 'research' });
+    expect(opts.budgetProfiles).toEqual([{ name: 'research', runUsd: 4, runTokens: null }]);
+    expect(opts.planOnly).toEqual({ supported: true, agentKind: 'Planner' });
+    expect(opts.limits.maxRuns).toBe(5);
+  });
+});
