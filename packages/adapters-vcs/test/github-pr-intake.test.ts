@@ -26,7 +26,7 @@ const kitMock = {
 };
 
 vi.mock('@octokit/auth-app', () => ({ createAppAuth: () => async () => ({ token: 'gh_test_token' }) }));
-vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(() => kitMock) }));
+vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function () { return kitMock; }) }));
 
 import { GitHubProvider } from '../src/github.js';
 
