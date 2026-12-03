@@ -148,7 +148,10 @@ export function toLiveEvent(e: EventLike): LiveEvent | null {
 export function runTitle(
   intentBodies: Array<{ body: string }>,
   changesets: Array<{ title: string | null }>,
+  taskTitle?: string | null,
 ): string | null {
+  const task = taskTitle?.trim();
+  if (task) return task.length > 200 ? `${task.slice(0, 199)}…` : task;
   const body = intentBodies[0]?.body;
   if (body) {
     const line = body
@@ -184,6 +187,7 @@ type RunRow = {
   startedAt: Date | null;
   finishedAt: Date | null;
   metadata: unknown;
+  taskTitle?: string | null;
   workflowRuns: Array<{ steps: Array<{ totalUsdEstimate: unknown }> }>;
   changesets: Array<{ title: string | null; prUrl: string | null; prNumber: number | null }>;
   intentsPicked: Array<{ body: string }>;
@@ -198,7 +202,7 @@ function runSummary(r: RunRow) {
     startedAt: r.startedAt?.toISOString() ?? null,
     finishedAt: r.finishedAt?.toISOString() ?? null,
     trigger: (r.metadata as { manual?: boolean } | null)?.manual ? 'manual' : 'scheduled',
-    title: runTitle(r.intentsPicked, r.changesets),
+    title: runTitle(r.intentsPicked, r.changesets, r.taskTitle),
     totalUsd: r.workflowRuns.reduce(
       (sum, w) => sum + w.steps.reduce((s, st) => s + Number(st.totalUsdEstimate ?? 0), 0),
       0,

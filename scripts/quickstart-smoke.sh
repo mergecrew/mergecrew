@@ -67,13 +67,21 @@ echo "[quickstart-smoke] ✓ org setup card exposes the wizard CTA"
 API_URL="${API_URL:-http://localhost:4000}"
 if [ -n "${MERGECREW_E2E_LOCAL_API_KEY:-}" ]; then
   echo "[quickstart-smoke] POST ${API_URL}/v1/orgs/${ORG_SLUG}/projects/${PROJECT_SLUG}/runs"
-  run_resp=$(curl -sf -X POST \
+  # No `-f`: a refused run comes back as a 4xx with a JSON error body,
+  # and that body is the diagnosis — print it instead of swallowing it.
+  run_out=$(curl -s -w '\n%{http_code}' -X POST \
     -H "Authorization: Bearer ${MERGECREW_E2E_LOCAL_API_KEY}" \
     -H "Content-Type: application/json" \
     -d '{}' \
     "${API_URL}/v1/orgs/${ORG_SLUG}/projects/${PROJECT_SLUG}/runs" || true)
+  run_status=$(printf '%s' "$run_out" | tail -n 1)
+  run_resp=$(printf '%s' "$run_out" | sed '$d')
+  if [ "${run_status:0:1}" != "2" ]; then
+    echo "::error::runNow failed with HTTP ${run_status:-<no response>}: ${run_resp:-<empty body>}"
+    exit 1
+  fi
   if [ -z "$run_resp" ]; then
-    echo "::error::runNow returned no body"
+    echo "::error::runNow returned HTTP ${run_status} with no body"
     exit 1
   fi
   run_id=$(echo "$run_resp" | grep -o '"runId":"[^"]*"' | head -1 | cut -d'"' -f4)

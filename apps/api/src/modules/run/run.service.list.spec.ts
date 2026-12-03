@@ -237,6 +237,27 @@ describe('RunService.list', () => {
     expect(findMany.mock.calls[1]![0]).toMatchObject({ take: 100, skip: 0 });
   });
 
+  it('titles a run from the task saved on it, with its goal, before anything else', async () => {
+    const { svc, stepFindMany } = makeService([
+      {
+        ...prRun('r1', 31),
+        taskTitle: 'Add a CSV export',
+        taskGoal: '## Why\n- finance asked for it\n- weekly',
+        intentsPicked: [{ body: 'Some other task', sourceKey: null }],
+      },
+      { ...prRun('r2', 32), changesets: [], taskTitle: 'Fix the footer', taskGoal: null },
+      { ...prRun('r3', 33), changesets: [], taskTitle: null, taskGoal: null },
+    ]);
+    const { items } = await svc.list('widgets', {});
+    expect(items.map((r) => [r.title, r.titleSource, r.goal])).toEqual([
+      ['Add a CSV export', 'task', 'Why finance asked for it weekly'],
+      ['Fix the footer', 'task', null],
+      [null, null, null],
+    ]);
+    // Only the run with no task and no change needs the plan lookup.
+    expect((stepFindMany.mock.calls[0] as any)[0].where.workflowRun.dailyRunId.in).toEqual(['r3']);
+  });
+
   it('filters by a known status and ignores unknown ones', async () => {
     const { svc, findMany } = makeService([]);
     await svc.list('widgets', { status: 'failed' });
@@ -262,6 +283,8 @@ describe('runListWhere', () => {
     expect(w.AND).toEqual([
       {
         OR: [
+          { taskTitle: { contains: 'login', mode: 'insensitive' } },
+          { taskGoal: { contains: 'login', mode: 'insensitive' } },
           { intentsPicked: { some: { body: { contains: 'login', mode: 'insensitive' } } } },
           { changesets: { some: { title: { contains: 'login', mode: 'insensitive' } } } },
         ],

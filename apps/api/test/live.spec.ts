@@ -150,6 +150,7 @@ describe('runTitle', () => {
     expect(runTitle([{ body: '[docs]  Fix the README\nbody' }], [])).toBe('Fix the README');
     expect(runTitle([], [{ title: null }, { title: 'feat: x' }])).toBe('feat: x');
     expect(runTitle([], [])).toBeNull();
+    expect(runTitle([{ body: 'Fix the README' }], [], 'Add a CSV export')).toBe('Add a CSV export');
   });
 });
 
