@@ -8,6 +8,9 @@ import { upsertTrackerAction, deleteTrackerAction, testTrackerAction } from './t
 const DEFAULT_APPROVAL_LABEL = 'mergecrew:ready';
 /** Mirrors `DEFAULT_PROPOSED_LABEL` in @mergecrew/domain (github-issue-intake). */
 const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
+/** Mirrors `DEFAULT_MAX_ISSUES_PER_RUN` / `MAX_ISSUES_PER_RUN_LIMIT` in @mergecrew/domain. */
+const DEFAULT_MAX_ISSUES_PER_RUN = 5;
+const MAX_ISSUES_PER_RUN_LIMIT = 50;
 
 const INPUT_CLASS =
   'mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono';
@@ -39,6 +42,9 @@ export function TrackerForm({
   const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
   const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
   const [autoQueue, setAutoQueue] = useState(initial?.config?.autoQueueMaintainerIssues === true);
+  const [maxIssues, setMaxIssues] = useState(
+    initial?.config?.maxIssuesPerRun == null ? '' : String(initial.config.maxIssuesPerRun),
+  );
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
     null | { ok: true; sample?: unknown } | { ok: false; error: string }
@@ -57,6 +63,7 @@ export function TrackerForm({
             approvalLabel: approvalLabel.trim(),
             proposedLabel: proposedLabel.trim(),
             autoQueueMaintainerIssues: autoQueue,
+            maxIssuesPerRun: maxIssues.trim() === '' ? null : Number(maxIssues),
           }
         : { ...(teamId ? { teamId } : {}) };
       await upsertTrackerAction(slug, projectSlug, {
@@ -208,6 +215,24 @@ export function TrackerForm({
             <span className="mt-1 block text-xs text-muted">
               Issues agents file get this label and are never queued on their own: a maintainer adds
               the approval label to accept one.
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">Most issues an agent run may file</span>
+            <input
+              type="number"
+              min={0}
+              max={MAX_ISSUES_PER_RUN_LIMIT}
+              step={1}
+              className={`${INPUT_CLASS} sm:w-1/4`}
+              placeholder={String(DEFAULT_MAX_ISSUES_PER_RUN)}
+              value={maxIssues}
+              onChange={(e) => setMaxIssues(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Agents file follow-ups as issues instead of editing backlog files. A run stops filing
+              after this many, and an issue whose title matches an open issue isn&apos;t filed. 0 turns
+              filing off.
             </span>
           </label>
         </fieldset>

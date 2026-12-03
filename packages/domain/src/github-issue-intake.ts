@@ -281,3 +281,69 @@ export function withClosingKeywords(body: string, issueNumbers: number[]): strin
   const lines = missing.map((n) => `Closes #${n}`).join('\n');
   return body.trimEnd() ? `${body.trimEnd()}\n\n${lines}` : lines;
 }
+
+// ─── Issue titles (dedupe for tracker.create_issue) ─────────────────────
+
+function titleTokens(title: string): Set<string> {
+  return new Set(
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 1),
+  );
+}
+
+/**
+ * Word-overlap (Jaccard) similarity of two issue titles, 0..1. Case,
+ * punctuation and one-letter words are ignored.
+ */
+export function issueTitleSimilarity(a: string, b: string): number {
+  const ta = titleTokens(a);
+  const tb = titleTokens(b);
+  if (ta.size === 0 || tb.size === 0) return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0;
+  let shared = 0;
+  for (const w of ta) if (tb.has(w)) shared++;
+  return shared / (ta.size + tb.size - shared);
+}
+
+/** Titles at or above this similarity count as the same issue. */
+export const DUPLICATE_TITLE_SIMILARITY = 0.8;
+
+/** The first open issue whose title matches `title` closely enough, if any. */
+export function findSimilarIssue<T extends { title: string }>(
+  title: string,
+  open: T[],
+  threshold = DUPLICATE_TITLE_SIMILARITY,
+): T | null {
+  let best: T | null = null;
+  let bestScore = 0;
+  for (const i of open) {
+    const s = issueTitleSimilarity(title, i.title);
+    if (s >= threshold && s > bestScore) {
+      best = i;
+      bestScore = s;
+    }
+  }
+  return best;
+}
+
+// ─── Backlog files ──────────────────────────────────────────────────────
+
+const BACKLOG_FILE_RE = /(?:^|\/)(?:backlog|todos?|roadmap|follow[-_]?ups?)(?:[-_. ][^/]*)?(?:\.(?:md|mdx|markdown|txt|rst|org))?$/i;
+
+/**
+ * Changed paths that look like backlog / TODO / roadmap files. With a
+ * tracker configured, follow-ups belong in issues, so edits to these
+ * files are flagged for reviewers (not blocked). Source files such as
+ * `todo.ts` or `roadmap.tsx` don't count.
+ */
+export function backlogFileEdits(paths: string[]): string[] {
+  return paths.filter((p) => {
+    const name = p.split('/').pop() ?? '';
+    if (/\.(?:[cm]?[jt]sx?|py|rb|go|java|kt|cs|rs|php|swift|vue|svelte|json|ya?ml|css|scss|html?)$/i.test(name)) {
+      return false;
+    }
+    return BACKLOG_FILE_RE.test(p);
+  });
+}

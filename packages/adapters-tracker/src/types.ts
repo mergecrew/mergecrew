@@ -60,5 +60,11 @@ export interface TrackerProvider {
   /** Single issue with its (trusted) comments; not every tracker supports it. */
   getIssue?(id: string): Promise<IssueDetail>;
   createIssue(input: CreateIssueInput): Promise<Issue>;
+  /**
+   * Numbers and titles of open issues (newest first, one page), for
+   * duplicate checks before filing. Not trust-filtered: titles must not
+   * be shown to agents.
+   */
+  listOpenIssueTitles?(max?: number): Promise<Array<{ id: string; title: string }>>;
   commentIssue(id: string, body: string): Promise<void>;
 }
