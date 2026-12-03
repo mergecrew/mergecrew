@@ -42,7 +42,7 @@ jobs:
       # Read by the CLI from the environment, so the token never appears in argv.
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2 # Vercel's ignoreCommand uses HEAD^..HEAD; we need both.
