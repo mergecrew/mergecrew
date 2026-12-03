@@ -222,6 +222,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
       config: {
         repoFullName: 'acme/shop',
         proposedLabel: ' ai:idea ',
+        inProgressLabel: ' ai:working ',
         autoQueueMaintainerIssues: true,
         maxIssuesPerRun: 3,
       },
@@ -229,6 +230,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
     expect(ok.writes[0]!.data.config).toEqual({
       repoFullName: 'acme/shop',
       proposedLabel: 'ai:idea',
+      inProgressLabel: 'ai:working',
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 3,
     });
@@ -237,7 +239,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
     const defaults = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
     await defaults.svc.upsertTracker('p', {
       adapterId: 'github-issues',
-      config: { repoFullName: 'acme/shop', proposedLabel: '', autoQueueMaintainerIssues: false },
+      config: { repoFullName: 'acme/shop', proposedLabel: '', inProgressLabel: ' ', autoQueueMaintainerIssues: false },
     });
     expect(defaults.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop' });
 
@@ -245,6 +247,11 @@ describe('github-issues tracker is limited to the connected repo', () => {
       { proposedLabel: 'a,b' },
       { proposedLabel: 'mergecrew:ready' },
       { approvalLabel: 'go', proposedLabel: 'GO' },
+      { inProgressLabel: 'a,b' },
+      { inProgressLabel: 'mergecrew:ready' },
+      { inProgressLabel: 'Mergecrew:Proposed' },
+      { approvalLabel: 'go', inProgressLabel: 'go' },
+      { proposedLabel: 'idea', inProgressLabel: 'IDEA' },
       { autoQueueMaintainerIssues: 'yes' },
       { maxIssuesPerRun: -1 },
       { maxIssuesPerRun: 1.5 },

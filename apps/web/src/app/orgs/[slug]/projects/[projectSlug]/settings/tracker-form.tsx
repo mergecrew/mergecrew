@@ -8,6 +8,8 @@ import { upsertTrackerAction, deleteTrackerAction, testTrackerAction } from './t
 const DEFAULT_APPROVAL_LABEL = 'mergecrew:ready';
 /** Mirrors `DEFAULT_PROPOSED_LABEL` in @mergecrew/domain (github-issue-intake). */
 const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
+/** Mirrors `DEFAULT_IN_PROGRESS_LABEL` in @mergecrew/domain (github-issue-intake). */
+const DEFAULT_IN_PROGRESS_LABEL = 'mergecrew:in-progress';
 /** Mirrors `DEFAULT_MAX_ISSUES_PER_RUN` / `MAX_ISSUES_PER_RUN_LIMIT` in @mergecrew/domain. */
 const DEFAULT_MAX_ISSUES_PER_RUN = 5;
 const MAX_ISSUES_PER_RUN_LIMIT = 50;
@@ -41,6 +43,7 @@ export function TrackerForm({
   const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
   const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
   const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
+  const [inProgressLabel, setInProgressLabel] = useState(String(initial?.config?.inProgressLabel ?? ''));
   const [autoQueue, setAutoQueue] = useState(initial?.config?.autoQueueMaintainerIssues === true);
   const [maxIssues, setMaxIssues] = useState(
     initial?.config?.maxIssuesPerRun == null ? '' : String(initial.config.maxIssuesPerRun),
@@ -62,6 +65,7 @@ export function TrackerForm({
             repoFullName,
             approvalLabel: approvalLabel.trim(),
             proposedLabel: proposedLabel.trim(),
+            inProgressLabel: inProgressLabel.trim(),
             autoQueueMaintainerIssues: autoQueue,
             maxIssuesPerRun: maxIssues.trim() === '' ? null : Number(maxIssues),
           }
@@ -183,8 +187,9 @@ export function TrackerForm({
           <p className="text-xs text-muted">
             A maintainer adding the{' '}
             <span className="font-mono">{approvalLabel.trim() || DEFAULT_APPROVAL_LABEL}</span> label
-            to an issue queues it as a task. Closing the issue or removing the label cancels a task no
-            run has picked up yet, and editing the issue updates it. Labelling only queues work: runs
+            to an issue queues it as a task. Closing the issue, removing the label or assigning the
+            issue to someone cancels a task no run has picked up yet, and editing the issue updates
+            it. Labelling only queues work: runs
             still start only from <strong>Run now</strong> or the project&apos;s schedule, and nothing
             starts while runs are paused.
           </p>
@@ -215,6 +220,23 @@ export function TrackerForm({
             <span className="mt-1 block text-xs text-muted">
               Issues agents file get this label and are never queued on their own: a maintainer adds
               the approval label to accept one.
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">In-progress label</span>
+            <input
+              className={`${INPUT_CLASS} sm:w-1/2`}
+              placeholder={DEFAULT_IN_PROGRESS_LABEL}
+              maxLength={50}
+              value={inProgressLabel}
+              onChange={(e) => setInProgressLabel(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Added to an issue when a run picks it up, so people and other agents can see it&apos;s
+              taken. It comes off if the run fails, is cancelled or ends without a pull request, and
+              stays while its pull request is open. Issues that are assigned or already carry this
+              label are never queued, and a run that finds its issue taken stops. Must differ from
+              the approval and proposed labels.
             </span>
           </label>
           <label className="block text-sm">

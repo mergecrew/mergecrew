@@ -67,6 +67,7 @@ describe('issue-backed tasks', () => {
   it('says why the issue sync cancelled a task', () => {
     expect(taskStatus('cancelled', null, 'issue_closed').hint).toMatch(/issue was closed/);
     expect(taskStatus('cancelled', null, 'issue_not_approved').hint).toMatch(/approval label was removed/);
+    expect(taskStatus('cancelled', 'cancelled', 'issue_claimed').hint).toMatch(/Someone else took/);
     expect(taskStatus('cancelled', null, 'user').hint).toBe('Withdrawn before a run picked it up.');
   });
 

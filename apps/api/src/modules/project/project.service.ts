@@ -11,6 +11,7 @@ import {
   MAX_ISSUES_PER_RUN_LIMIT,
   DEFAULT_APPROVAL_LABEL,
   DEFAULT_PROPOSED_LABEL,
+  DEFAULT_IN_PROGRESS_LABEL,
   usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -671,6 +672,7 @@ export class ProjectService {
       const {
         approvalLabel: _drop,
         proposedLabel: _p,
+        inProgressLabel: _ip,
         autoQueueMaintainerIssues: _a,
         maxIssuesPerRun: _m,
         ...rest
@@ -1061,7 +1063,13 @@ export class ProjectService {
 }
 
 /** Issue-backlog keys of a GitHub Issues tracker config. */
-const ISSUE_SETTING_KEYS = ['approvalLabel', 'proposedLabel', 'autoQueueMaintainerIssues', 'maxIssuesPerRun'] as const;
+const ISSUE_SETTING_KEYS = [
+  'approvalLabel',
+  'proposedLabel',
+  'inProgressLabel',
+  'autoQueueMaintainerIssues',
+  'maxIssuesPerRun',
+] as const;
 
 /** The issue-backlog settings of a stored tracker config, to keep across a repo reconnect. */
 export function keptIssueSettings(config: unknown): Record<string, unknown> {
@@ -1071,6 +1079,13 @@ export function keptIssueSettings(config: unknown): Record<string, unknown> {
   return out;
 }
 
+type IssueBacklogSettingsInput = {
+  proposedLabel?: string;
+  inProgressLabel?: string;
+  autoQueueMaintainerIssues?: boolean;
+  maxIssuesPerRun?: number;
+};
+
 /**
  * Validate the issue-backlog settings sent with a GitHub Issues tracker
  * (everything but the approval label, checked by the caller). Blank or
@@ -1079,8 +1094,8 @@ export function keptIssueSettings(config: unknown): Record<string, unknown> {
 export function parseIssueBacklogSettings(
   config: Record<string, unknown> | undefined,
   approvalLabel: string | undefined,
-): { proposedLabel?: string; autoQueueMaintainerIssues?: boolean; maxIssuesPerRun?: number } {
-  const out: { proposedLabel?: string; autoQueueMaintainerIssues?: boolean; maxIssuesPerRun?: number } = {};
+): IssueBacklogSettingsInput {
+  const out: IssueBacklogSettingsInput = {};
   const rawProposed = config?.proposedLabel;
   if (rawProposed !== undefined && rawProposed !== null && String(rawProposed).trim() !== '') {
     if (!isValidIssueLabel(rawProposed)) {
@@ -1089,8 +1104,20 @@ export function parseIssueBacklogSettings(
     out.proposedLabel = String(rawProposed).trim();
   }
   const proposed = (out.proposedLabel ?? DEFAULT_PROPOSED_LABEL).toLowerCase();
-  if (proposed === (approvalLabel ?? DEFAULT_APPROVAL_LABEL).toLowerCase()) {
+  const approval = (approvalLabel ?? DEFAULT_APPROVAL_LABEL).toLowerCase();
+  if (proposed === approval) {
     throw new ValidationError('The proposed label must differ from the approval label.');
+  }
+  const rawInProgress = config?.inProgressLabel;
+  if (rawInProgress !== undefined && rawInProgress !== null && String(rawInProgress).trim() !== '') {
+    if (!isValidIssueLabel(rawInProgress)) {
+      throw new ValidationError('inProgressLabel must be a GitHub label name (1–50 characters, no commas)');
+    }
+    out.inProgressLabel = String(rawInProgress).trim();
+  }
+  const inProgress = (out.inProgressLabel ?? DEFAULT_IN_PROGRESS_LABEL).toLowerCase();
+  if (inProgress === approval || inProgress === proposed) {
+    throw new ValidationError('The in-progress label must differ from the approval and proposed labels.');
   }
   const auto = config?.autoQueueMaintainerIssues;
   if (auto !== undefined && auto !== null) {

@@ -58,8 +58,9 @@ export async function handleFanout(
   );
 
   // Issues as the backlog: a run claimed an issue-backed task, or a run
-  // ended badly. The job checks whether the run has any such task (one
-  // query) and comments on the issue once per run.
+  // ended. The job checks whether the run has any such task (one query),
+  // then labels the issue in progress and comments on it once per run,
+  // or takes the label off again when the run ends without a PR.
   if (issuesQueue && result.event.dailyRunId && RUN_COMMENT_EVENTS.has(job.eventType)) {
     await issuesQueue
       .add(

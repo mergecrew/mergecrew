@@ -2,7 +2,7 @@ import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import { withTenant } from '@mergecrew/db';
-import type { Eventlog } from '@mergecrew/eventlog';
+import { RUN_CANCEL_CHANNEL, type Eventlog, type RunCancelMessage } from '@mergecrew/eventlog';
 import type { GraphDefinition, MergecrewConfig } from '@mergecrew/domain';
 import {
   CAREFUL_GRAPH,
@@ -73,7 +73,17 @@ interface OrchestratorDeps {
   connection: Redis;
   eventlog: Eventlog;
   logger: Logger;
+  /** Publishes run cancellations to the runners (RUN_CANCEL_CHANNEL). */
+  pubsub?: { publish(channel: string, payload: unknown): Promise<void> };
 }
+
+/**
+ * Why the system cancelled a run whose next "Run now" batch run should
+ * still start (nobody asked to stop the batch): its task was gone, or
+ * its GitHub issue turned out to be closed or taken by someone else when
+ * the run claimed it.
+ */
+const BATCH_CONTINUES_REASONS = new Set(['task_unavailable', 'issue_claimed', 'issue_closed']);
 
 export class Orchestrator {
   /**
@@ -551,7 +561,7 @@ export class Orchestrator {
       const batch = runBatchOf(run?.metadata);
       if (!run || !batch) return;
       const meta = (run.metadata ?? {}) as Record<string, unknown>;
-      if (run.status === 'cancelled' && meta.cancelReason !== 'task_unavailable') {
+      if (run.status === 'cancelled' && !BATCH_CONTINUES_REASONS.has(String(meta.cancelReason ?? ''))) {
         await this.cancelRestOfBatch(organizationId, projectId, runId, 'batch_cancelled');
         return;
       }
@@ -582,6 +592,55 @@ export class Orchestrator {
     } catch (err) {
       this.deps.logger.warn({ runId, err: (err as Error)?.message ?? err }, 'batch: could not start the next run');
     }
+  }
+
+  /**
+   * Cancel a run that is still going, from the system side: the issue
+   * sync found the run's GitHub issue closed or already taken when the
+   * run claimed it. The run ends `cancelled` with `reason` in its
+   * metadata and a RUN_CANCELLED event, and the runners abort its
+   * in-flight step, as when a person cancels it. The aborted step's
+   * reply then ends the run's workflow as usual (workspace cleanup, and
+   * the next run of a "Run now" batch starts). Returns false when the
+   * run had already ended.
+   */
+  async cancelRunForReason(args: {
+    organizationId: string;
+    projectId: string;
+    runId: string;
+    reason: 'issue_claimed' | 'issue_closed';
+  }): Promise<boolean> {
+    const { organizationId, projectId, runId, reason } = args;
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findFirst({ where: { id: runId, projectId }, select: { metadata: true } }),
+    );
+    if (!run) return false;
+    const flipped = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.updateMany({
+        where: { id: runId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+        data: {
+          status: 'cancelled',
+          finishedAt: new Date(),
+          metadata: { ...((run.metadata ?? {}) as Record<string, unknown>), cancelReason: reason } as any,
+        },
+      }),
+    );
+    if (flipped.count === 0) return false;
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: runId,
+      type: 'RUN_CANCELLED',
+      actor: { kind: 'system' },
+      payload: { reason },
+    });
+    const msg: RunCancelMessage = { organizationId, runId, reason };
+    await this.deps.pubsub?.publish(RUN_CANCEL_CHANNEL, msg).catch((err) =>
+      this.deps.logger.warn({ runId, err: (err as Error)?.message ?? err }, 'run cancel: publish failed'),
+    );
+    this.deps.logger.info({ runId, reason }, 'run cancelled: its GitHub issue was not available');
+    void telemetry.emit(organizationId, 'run.completed', { status: 'cancelled' });
+    return true;
   }
 
   /** Cancel the batch's runs that haven't started yet. */

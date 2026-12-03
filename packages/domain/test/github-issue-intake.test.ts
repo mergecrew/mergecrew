@@ -5,11 +5,14 @@ import {
   backlogFileEdits,
   findSimilarIssue,
   issueTitleSimilarity,
+  CANCEL_REASON_ISSUE_CLAIMED,
   CANCEL_REASON_ISSUE_CLOSED,
   CANCEL_REASON_ISSUE_NOT_APPROVED,
   CANCEL_REASON_USER,
   DEFAULT_MAX_ISSUES_PER_RUN,
+  DEFAULT_IN_PROGRESS_LABEL,
   DEFAULT_PROPOSED_LABEL,
+  issueClaimedElsewhere,
   issueIntakeSettings,
   issueQueueVerdict,
   issuesClosedByRun,
@@ -140,6 +143,38 @@ describe('issueQueueVerdict (trust decisions)', () => {
     expect(v).toEqual({ queue: false, reason: 'closed' });
   });
 
+  it('an issue someone took is never queued, and costs no API call', async () => {
+    const g = gate({ events: [labeledBy(MAINTAINER)] });
+    const approved = { labels: [DEFAULT_APPROVAL_LABEL] };
+    expect(await issueQueueVerdict(g.gate, issue({ ...approved, assignees: [WRITER] }), ON)).toEqual({
+      queue: false,
+      reason: 'claimed',
+    });
+    expect(await issueQueueVerdict(g.gate, issue({ ...approved, assignee: STRANGER }), ON)).toEqual({
+      queue: false,
+      reason: 'claimed',
+    });
+    expect(
+      await issueQueueVerdict(g.gate, issue({ labels: [DEFAULT_APPROVAL_LABEL, { name: 'MergeCrew:In-Progress' }] }), ON),
+    ).toEqual({ queue: false, reason: 'claimed' });
+    expect(g.calls).toEqual({ permission: 0, events: 0 });
+  });
+
+  it('the in-progress label this project holds, or a custom one it does not use, is no claim', async () => {
+    const labels = [DEFAULT_APPROVAL_LABEL, DEFAULT_IN_PROGRESS_LABEL];
+    const g = gate({ events: [labeledBy(MAINTAINER)] }).gate;
+    expect(await issueQueueVerdict(g, issue({ labels }), ON, { heldHere: true })).toEqual({
+      queue: true,
+      via: 'approval_label',
+    });
+    expect(await issueQueueVerdict(g, issue({ labels }), { ...ON, inProgressLabel: 'ai:busy' })).toMatchObject({
+      queue: true,
+    });
+    // An assignee counts even when this project holds the label.
+    expect(issueClaimedElsewhere({ labels, assignees: [MAINTAINER] }, DEFAULT_IN_PROGRESS_LABEL, true)).toBe(true);
+    expect(issueClaimedElsewhere({ labels: [], assignees: [] }, DEFAULT_IN_PROGRESS_LABEL)).toBe(false);
+  });
+
   it('pull requests are not issues', async () => {
     expect(await issueQueueVerdict(gate().gate, issue({ pull_request: {} }), ON)).toEqual({
       queue: false,
@@ -196,6 +231,16 @@ describe('planIssueTask', () => {
     ).toEqual({ kind: 'cancel', ids: ['task-1'], reason: CANCEL_REASON_ISSUE_NOT_APPROVED });
   });
 
+  it('cancels a still-queued task when someone else takes the issue, and requeues once they let go', () => {
+    expect(
+      planIssueTask({ verdict: { queue: false, reason: 'claimed' }, existing: [row({})], body: 'B', trigger: 'passive' }),
+    ).toEqual({ kind: 'cancel', ids: ['task-1'], reason: CANCEL_REASON_ISSUE_CLAIMED });
+    const cancelled = row({ status: 'cancelled', cancelReason: CANCEL_REASON_ISSUE_CLAIMED });
+    expect(planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' })).toEqual({
+      kind: 'create',
+    });
+  });
+
   it('never touches a task a run already took', () => {
     const picked = row({ status: 'picked_up' });
     expect(
@@ -250,12 +295,26 @@ describe('settings, source keys and bodies', () => {
     expect(issueIntakeSettings(null)).toEqual({
       approvalLabel: DEFAULT_APPROVAL_LABEL,
       proposedLabel: DEFAULT_PROPOSED_LABEL,
+      inProgressLabel: DEFAULT_IN_PROGRESS_LABEL,
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
     });
+    expect(DEFAULT_IN_PROGRESS_LABEL).toBe('mergecrew:in-progress');
     expect(
-      issueIntakeSettings({ approvalLabel: ' go ', proposedLabel: 'idea', autoQueueMaintainerIssues: true, maxIssuesPerRun: 2 }),
-    ).toEqual({ approvalLabel: 'go', proposedLabel: 'idea', autoQueueMaintainerIssues: true, maxIssuesPerRun: 2 });
+      issueIntakeSettings({
+        approvalLabel: ' go ',
+        proposedLabel: 'idea',
+        inProgressLabel: ' busy ',
+        autoQueueMaintainerIssues: true,
+        maxIssuesPerRun: 2,
+      }),
+    ).toEqual({
+      approvalLabel: 'go',
+      proposedLabel: 'idea',
+      inProgressLabel: 'busy',
+      autoQueueMaintainerIssues: true,
+      maxIssuesPerRun: 2,
+    });
     expect(issueIntakeSettings({ autoQueueMaintainerIssues: 'yes', maxIssuesPerRun: -1 })).toMatchObject({
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,

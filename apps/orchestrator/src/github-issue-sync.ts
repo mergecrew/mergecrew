@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 import { withSystem, withTenant } from '@mergecrew/db';
 import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
 import {
+  HELD_LABEL_STATES,
   INTENT_STATUS_CANCELLED,
   INTENT_STATUS_QUEUED,
   issueQueueVerdict,
@@ -43,6 +44,9 @@ const SYNC_ACTIONS = new Set([
   'unlabeled',
   'deleted',
   'transferred',
+  // Assigning an issue claims it; unassigning releases it.
+  'assigned',
+  'unassigned',
 ]);
 
 // ─── Task store ─────────────────────────────────────────────────────────
@@ -84,6 +88,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
             body: true,
             cancelReason: true,
             createdAt: true,
+            issueLabelState: true,
             pickedUpRun: { select: { status: true } },
           },
         }),
@@ -95,6 +100,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         cancelReason: r.cancelReason,
         createdAt: r.createdAt,
         runActive: r.pickedUpRun ? !TERMINAL_STATUSES.includes(r.pickedUpRun.status) : false,
+        issueLabelState: r.issueLabelState,
       }));
     },
     async create(task) {
@@ -155,7 +161,10 @@ export async function syncIssue(args: {
   const { target, issue, gate, store, trigger } = args;
   const sourceKey = issueSourceKey(target.repoFullName, issue.number);
   const existing = await store.listForIssue(target.projectId, sourceKey);
-  const verdict = await issueQueueVerdict(gate, issue, target.settings, { labeledBy: args.labeledBy });
+  // The in-progress label this project's own run put on the issue isn't
+  // someone else's claim (e.g. a plan-only run handed the task back).
+  const heldHere = existing.some((t) => HELD_LABEL_STATES.has(t.issueLabelState ?? ''));
+  const verdict = await issueQueueVerdict(gate, issue, target.settings, { labeledBy: args.labeledBy, heldHere });
   const body = issueTaskBody(issue);
   const action = planIssueTask({ verdict, existing, body, trigger });
   switch (action.kind) {
@@ -248,9 +257,11 @@ export async function handleIssuesWebhook(
   for (const target of targets) {
     const store = (deps.storeFor ?? prismaIssueTaskStore)(target.organizationId);
     const approval = target.settings.approvalLabel.toLowerCase();
+    const inProgress = target.settings.inProgressLabel.toLowerCase();
     const labelEvent = action === 'labeled' || action === 'unlabeled';
-    // Other labels don't change whether an issue is queued.
-    if (labelEvent && (p.label?.name ?? '').toLowerCase() !== approval) continue;
+    // Only the approval and in-progress labels change whether an issue is queued.
+    const eventLabel = (p.label?.name ?? '').toLowerCase();
+    if (labelEvent && eventLabel !== approval && eventLabel !== inProgress) continue;
 
     // Skip the GitHub calls when nothing can change: no task for the
     // issue yet, no approval label on it, and either auto-queue is off
@@ -281,7 +292,7 @@ export async function handleIssuesWebhook(
     // Re-applying the approval label is a maintainer's explicit request.
     let trigger: IssueTrigger = 'passive';
     let labeledBy: GitHubActor | null = null;
-    if (action === 'labeled' && p.sender && !(p.sender.login ?? '').endsWith('[bot]')) {
+    if (action === 'labeled' && eventLabel === approval && p.sender && !(p.sender.login ?? '').endsWith('[bot]')) {
       if (await client.trust.isTrustedActor(p.sender)) {
         trigger = 'explicit';
         labeledBy = p.sender;

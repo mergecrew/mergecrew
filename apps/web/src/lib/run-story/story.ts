@@ -496,6 +496,12 @@ function outcomeOf(
     if (why === 'task_unavailable') {
       return 'Skipped: its task was cancelled or taken by another run before this run’s turn. Nothing was spent.';
     }
+    if (why === 'issue_claimed') {
+      return 'Stopped: someone else had already taken its GitHub issue (it was assigned or marked in progress). The issue was left as it was.';
+    }
+    if (why === 'issue_closed') {
+      return 'Stopped: its GitHub issue was closed before work started. The issue was left as it was.';
+    }
     if (why === 'batch_cancelled' || why === 'batch_stopped') {
       return 'Not started: an earlier run started with it was cancelled or stopped.';
     }

@@ -222,6 +222,38 @@ export class GitHubIssuesProvider implements TrackerProvider {
     return { id: r.data.id };
   }
 
+  /**
+   * Put `label` on the issue. Idempotent: adding a label the issue
+   * already has changes nothing. A label the repo doesn't have yet is
+   * created first when GitHub refuses it (GitHub usually creates it on
+   * its own). No trust check: for the issue sync's in-progress label.
+   */
+  async addLabel(number: number, label: string): Promise<void> {
+    const add = () =>
+      this.kit.issues.addLabels({ owner: this.owner, repo: this.name, issue_number: number, labels: [label] });
+    try {
+      await add();
+    } catch (err: any) {
+      if (err?.status !== 404 && err?.status !== 422) throw err;
+      try {
+        await this.kit.issues.createLabel({ owner: this.owner, repo: this.name, name: label, color: 'fbca04' });
+      } catch (createErr: any) {
+        // 422: it exists after all (or was created meanwhile).
+        if (createErr?.status !== 422) throw createErr;
+      }
+      await add();
+    }
+  }
+
+  /** Take `label` off the issue. A label it doesn't carry (404) is fine. */
+  async removeLabel(number: number, label: string): Promise<void> {
+    try {
+      await this.kit.issues.removeLabel({ owner: this.owner, repo: this.name, issue_number: number, name: label });
+    } catch (err: any) {
+      if (err?.status !== 404 && err?.status !== 410) throw err;
+    }
+  }
+
   /** Replace the body of a comment the App posted. Throws on 404 (deleted). */
   async editComment(commentId: number, body: string): Promise<void> {
     await this.kit.issues.updateComment({ owner: this.owner, repo: this.name, comment_id: commentId, body });

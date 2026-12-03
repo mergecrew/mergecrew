@@ -1304,14 +1304,20 @@ model IntentInboxItem {
   issueUrl          String?  @map("issue_url")
   issueNumber       Int?     @map("issue_number")
   /// Why a cancelled task was cancelled: `user` (Tasks page),
-  /// `issue_closed` or `issue_not_approved` (the issue sync). The sync
-  /// requeues only what it cancelled itself.
+  /// `issue_closed`, `issue_claimed` or `issue_not_approved` (the issue
+  /// sync). The sync requeues only what it cancelled itself.
   cancelReason      String?  @map("cancel_reason")
   /// The comment mergecrew posted on the issue for the run that picked
   /// the task up (one per run, edited as the run ends), and what it last
   /// said: `started`, `failed` or `cancelled`.
   issueCommentId    String?  @map("issue_comment_id")
   issueCommentState String?  @map("issue_comment_state")
+  /// The in-progress label (default `mergecrew:in-progress`) the run that
+  /// claimed the task put on the issue: `checked`, `added`, `kept` (run
+  /// finished with a PR that closes the issue), `removed` or `skipped`
+  /// (the issue was already taken; the run was cancelled), and which run.
+  issueLabelState   String?  @map("issue_label_state")
+  issueLabelRunId   String?  @map("issue_label_run_id") @db.Uuid
   pickedUpRunId     String?  @map("picked_up_run_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 

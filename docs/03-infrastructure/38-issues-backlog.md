@@ -32,6 +32,14 @@ doesn't count either. Agents can't feed themselves work.
 | Approval label added by a maintainer | queued | queued |
 | Approval label added by anyone else | not queued | not queued |
 | Closed | not queued | not queued |
+| Assigned to anyone | not queued | not queued |
+| Carries the in-progress label from another run or project | not queued | not queued |
+
+An issue that is **assigned** or carries the **in-progress label**
+(default `mergecrew:in-progress`) is already taken, so it is never
+queued, whatever its other labels. The in-progress label only counts
+as taken when someone else put it there: the label one of this
+project's own runs added doesn't block that project.
 
 ## The task
 
@@ -48,12 +56,15 @@ doesn't count either. Agents can't feed themselves work.
 | Edited | A still-queued task gets the new title and body. |
 | Closed, deleted or transferred | A still-queued task is cancelled. |
 | Approval label removed (and nothing else qualifies it) | A still-queued task is cancelled. |
-| Reopened, or label added again, after the sync cancelled it | Queued again. |
-| Approval label added again by a maintainer after a run took the task, or after someone cancelled it on the Tasks page | Queued again (not while a run is still working on it). |
+| Assigned, or the in-progress label added by another run or project | A still-queued task is cancelled. |
+| Reopened, label added again, unassigned, or the other in-progress label removed, after the sync cancelled it | Queued again. |
+| Approval label added again by a maintainer after a run took the task, or after someone cancelled it on the Tasks page | Queued again (not while a run is still working on it, and not while the issue is taken). |
 
 A task a run already picked up is never changed or cancelled by the
 issue. A task cancelled on the Tasks page stays cancelled until a
-maintainer re-applies the approval label.
+maintainer re-applies the approval label. Re-applying the approval
+label while the issue is assigned or labelled in progress by someone
+else does nothing: re-apply it once they let the issue go.
 
 ## Runs
 
@@ -64,6 +75,24 @@ project), issues still queue, but nothing starts.
 
 ## Runs and the issue
 
+- **Claim re-check.** When a run's Planner / PM claims an issue-backed
+  task, mergecrew re-reads the issue before touching it. If it was
+  closed (or deleted) in the meantime, or someone else took it (it has
+  an assignee, or another run or project put the in-progress label on
+  it), the run is cancelled right away and the issue is left as it is:
+  no label, no comment. The run page and the Tasks page say why, and
+  the task is cancelled with a reason the issue sync owns, so it is
+  queued again by itself once the issue is reopened or let go. The
+  next run of a "Run now" batch still starts.
+- **In-progress label.** Otherwise mergecrew adds the in-progress label
+  (default `mergecrew:in-progress`) so people, other agents and other
+  mergecrew projects on the repo can see the issue is taken. If the
+  repo doesn't have the label yet it is created. The label comes off
+  when the run fails, is cancelled, or finishes without opening a pull
+  request (a plan-only run, for example). When the run finishes with a
+  pull request, the label stays: the PR says `Closes #<n>`, so the issue
+  is still in flight until the PR merges and closes it. If the PR is
+  closed without merging, remove the label by hand to release the issue.
 - **Comment on pickup.** When a run's Planner / PM claims an
   issue-backed task, mergecrew comments on the issue once with a link to
   the run page (when `WEB_BASE_URL` is set) and one line saying it is
@@ -82,9 +111,36 @@ project), issues still queue, but nothing starts.
   run page and the Live page (active runs, recent runs and "Up next").
 
 Comments are product-level only: no failure details, logs or hosts.
-They are driven by `TASK_CLAIMED`, `RUN_FAILED` and `RUN_CANCELLED`
-timeline events and serialized on the orchestrator's `github.issues`
-queue.
+Labels and comments are driven by `TASK_CLAIMED`, `RUN_COMPLETED`,
+`RUN_FAILED` and `RUN_CANCELLED` timeline events and serialized on the
+orchestrator's `github.issues` queue. What each run did with the label
+is stored on the task next to the comment state, so replayed events
+change nothing: a replay never re-checks an issue the run already
+labelled, and never removes a label the run didn't add.
+
+## Working alongside other tools and agents
+
+mergecrew is one of possibly several things picking up issues on a
+repo: people, other AI agents, or another mergecrew project on the same
+repo. To make sure two of them never work the same ticket:
+
+- **Skip issues that are assigned or labelled `mergecrew:in-progress`.**
+  Either one means someone already took the issue.
+- **Assign yourself when you take one.** mergecrew treats any assignee
+  as a claim: it won't queue the issue, cancels a task still waiting
+  for a run, and stops a run that finds the issue assigned when it
+  claims it. Unassign when you let it go, and mergecrew queues it again
+  if it still qualifies.
+- mergecrew can't be assigned (GitHub Apps can't be issue assignees),
+  so it marks its own claims with the in-progress label instead. Tools
+  that can't assign may add that label to claim an issue the same way.
+- Projects sharing a repo should keep the same in-progress label (the
+  default does), so each sees the others' claims.
+
+The check happens when the issue is queued, when it changes, on every
+reconcile pass, and once more when a run claims it, so a claim made
+anywhere in between is respected. It is not a lock: two claims made
+within moments of each other can still both go through.
 
 ## Agents file issues instead of editing backlog files
 
@@ -121,8 +177,9 @@ follow-ups go to the tracker instead:
 ## How it is delivered
 
 - **Webhook.** The GitHub App's `issues` events (opened, edited, closed,
-  reopened, labeled, unlabeled, deleted, transferred) are handled by the
-  orchestrator. Label events for other labels are ignored. An event
+  reopened, labeled, unlabeled, assigned, unassigned, deleted,
+  transferred) are handled by the orchestrator. Label events for labels
+  other than the approval and in-progress labels are ignored. An event
   that can't change anything (no approval label, auto-queue off, no
   queued task for the issue) makes no GitHub call. Otherwise the issue
   is re-read from GitHub before acting on it, since webhooks can arrive
@@ -149,9 +206,11 @@ Project settings → **Issue tracker** (GitHub Issues):
 | Approval label | `approvalLabel` | `mergecrew:ready` |
 | Auto-queue issues opened by maintainers | `autoQueueMaintainerIssues` | off |
 | Proposed label | `proposedLabel` | `mergecrew:proposed` |
+| In-progress label | `inProgressLabel` | `mergecrew:in-progress` |
 | Most issues an agent run may file | `maxIssuesPerRun` | 5 (0 turns filing off, max 50) |
 
-The proposed label must differ from the approval label.
+The proposed label must differ from the approval label, and the
+in-progress label must differ from both.
 
 ## Setup
 
@@ -161,4 +220,5 @@ The proposed label must differ from the approval label.
 2. Connect the repo and keep the GitHub Issues tracker that onboarding
    creates (or pick it under Project settings → Issue tracker).
 3. Create the approval and proposed labels in the repo if you want them
-   to show up in GitHub's label picker.
+   to show up in GitHub's label picker. The in-progress label is created
+   the first time a run claims an issue, if the repo doesn't have it.

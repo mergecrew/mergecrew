@@ -28,7 +28,7 @@ const outboundQueue = new Queue('webhook.outbound', { connection: conn });
 const issuesQueue = new Queue(ISSUES_QUEUE, { connection: conn });
 const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 
-const orchestrator = new Orchestrator({ connection: conn, eventlog, logger });
+const orchestrator = new Orchestrator({ connection: conn, eventlog, logger, pubsub });
 
 // Wakers: when a step times out / rate limit elapses, jobs reappear here.
 const dueWorker = new Worker(
@@ -63,14 +63,18 @@ const webhookWorker = new Worker(
 
 // Issues as the backlog: worker-cron's periodic reconcile pass (one
 // GitHub list call per project, no LLM calls) and the run ↔ issue
-// comments (enqueued by the eventlog fanout). Concurrency 1 keeps the
+// claim label and comments (enqueued by the eventlog fanout). A run
+// whose issue turns out to be closed or taken when it claims it is
+// cancelled through the orchestrator. Concurrency 1 keeps the
 // GitHub traffic gentle and serializes a run's comment updates;
 // webhooks are handled on webhook.inbound.
 const issuesWorker = new Worker(
   ISSUES_QUEUE,
   async (job: Job) => {
     if (job.name === 'reconcile') return runReconcileJob(job.data, { logger, redis: conn });
-    if (job.name === 'run-comments') return syncRunIssueComments(job.data, { logger });
+    if (job.name === 'run-comments') {
+      return syncRunIssueComments(job.data, { logger, cancelRun: (a) => orchestrator.cancelRunForReason(a) });
+    }
     return null;
   },
   { connection: conn, concurrency: 1 },
