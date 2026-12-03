@@ -78,3 +78,28 @@ export async function spendByRunUsd(
   }
   return out;
 }
+
+/** The `_sum` fields usage breakdowns read from llm_invocations. */
+export const USAGE_SUM = {
+  usdEstimate: true,
+  inputTokens: true,
+  outputTokens: true,
+  cacheReadTokens: true,
+  cacheWriteTokens: true,
+} as const;
+
+/**
+ * Spend plus token buckets and call counts per run, in one grouped
+ * query. `_sum.usdEstimate` is the figure `spendByRunUsd` returns, so a
+ * run's cost and its cache metrics come from the same rows. Runs with no
+ * model calls are missing.
+ */
+export async function usageByRun(tx: SpendTx, organizationId: string, runIds: string[]) {
+  if (runIds.length === 0) return [];
+  return tx.llmInvocation.groupBy({
+    by: ['runId'],
+    where: { organizationId, runId: { in: runIds } },
+    _sum: USAGE_SUM,
+    _count: { _all: true },
+  });
+}

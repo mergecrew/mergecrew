@@ -14,7 +14,8 @@ const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
 function makeService(
   rows: unknown[],
   opts: {
-    spendByRun?: Array<{ runId: string; _sum: { usdEstimate: string } }>;
+    spendByRun?: Array<{ runId: string; _sum: Record<string, unknown>; _count?: { _all: number } }>;
+    searches?: Array<{ agentStepId: string; _count: { _all: number } }>;
     projectSpend?: { allTime: string; month: string };
     byStatus?: Array<{ status: string; _count: { _all: number } }>;
     plannerSteps?: unknown[];
@@ -50,6 +51,7 @@ function makeService(
     },
     llmInvocation: { aggregate, groupBy },
     agentStep: { findMany: stepFindMany },
+    toolCall: { groupBy: jest.fn(async () => opts.searches ?? []) },
   };
   const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
   const tenant = { require: () => ({ organizationId: ORG_ID }) } as any;
@@ -75,6 +77,57 @@ const prRun = (id: string, prNumber: number) => ({
     { title: 't', status: 'dev_deployed', prNumber, prUrl: `https://github.com/acme/widgets/pull/${prNumber}`, branch: 'b' },
   ],
   intentsPicked: [],
+});
+
+describe('RunService.list cost metrics', () => {
+  beforeEach(() => {
+    clearPrStateCache();
+    (getGitHubAppCredentials as jest.Mock).mockReturnValue(null);
+  });
+
+  it('splits input by cache bucket per run, from the same rows as the cost column', async () => {
+    const run = (id: string, stepId: string, prStatus?: string) => ({
+      id,
+      status: 'done',
+      startedAt: null,
+      finishedAt: null,
+      metadata: {},
+      workflowRuns: [{ steps: [{ id: stepId, agentKind: 'Coder', status: 'done', failureReason: null, startedAt: null }] }],
+      changesets: prStatus
+        ? [{ title: 't', status: prStatus, prNumber: 7, prUrl: 'https://github.com/acme/widgets/pull/7', branch: 'b' }]
+        : [],
+      intentsPicked: [],
+    });
+    const { svc } = makeService([run('cached', 's1', 'promoted'), run('cold', 's2'), run('idle', 's3')], {
+      spendByRun: [
+        {
+          runId: 'cached',
+          _sum: { usdEstimate: '0.900000', inputTokens: 10_000, cacheWriteTokens: 20_000, cacheReadTokens: 170_000, outputTokens: 4_000 },
+          _count: { _all: 12 },
+        },
+        {
+          runId: 'cold',
+          _sum: { usdEstimate: '1.200000', inputTokens: 300_000, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 6_000 },
+          _count: { _all: 9 },
+        },
+      ],
+      searches: [{ agentStepId: 's1', _count: { _all: 3 } }],
+    });
+    const { items } = await svc.list('widgets', {});
+    const [cached, cold, idle] = items;
+    expect(cached!.totalUsdEstimate).toBeCloseTo(0.9);
+    expect(cached!.cost).toMatchObject({
+      totalUsd: cached!.totalUsdEstimate,
+      calls: 12,
+      input: { uncached: 10_000, cacheWrite: 20_000, cacheRead: 170_000, total: 200_000 },
+      cacheHitShare: 0.85,
+      webSearches: 3,
+      mergedPrs: 1,
+    });
+    expect(cached!.cost.costPerMergedPrUsd).toBeCloseTo(0.9);
+    expect(cold!.cost).toMatchObject({ calls: 9, cacheHitShare: 0, mergedPrs: 0, costPerMergedPrUsd: null });
+    expect(idle!.cost).toMatchObject({ totalUsd: 0, calls: 0, cacheHitShare: null, webSearches: 0 });
+  });
 });
 
 describe('RunService.list', () => {

@@ -38,7 +38,9 @@ import {
   type StoryStep,
   type Tone,
 } from '@/lib/run-story';
+import type { RunCostMetrics } from '@/lib/run-cost';
 import { LiveRefresh } from './live-refresh';
+import { CostPanel } from './cost-panel';
 
 /**
  * The run's default view: what was asked, who did what, how it ended
@@ -50,11 +52,14 @@ export function RunStoryView({
   streamUrl,
   rawHref,
   networkBlocked,
+  costMetrics = null,
 }: {
   story: RunStory;
   streamUrl: string;
   rawHref: string;
   networkBlocked: number;
+  /** Cost and cache numbers from the run's model calls; the per-agent breakdown below is the fallback. */
+  costMetrics?: RunCostMetrics | null;
 }) {
   return (
     <div className="space-y-5">
@@ -98,7 +103,11 @@ export function RunStoryView({
         )}
       </section>
 
-      {story.costs.length > 0 && <CostBreakdown costs={story.costs} total={story.usd} />}
+      {costMetrics ? (
+        <CostPanel metrics={costMetrics} />
+      ) : (
+        story.costs.length > 0 && <CostBreakdown costs={story.costs} total={story.usd} />
+      )}
 
       <p className="text-[13px] text-muted">
         Want every tool call, model turn and raw event?{' '}

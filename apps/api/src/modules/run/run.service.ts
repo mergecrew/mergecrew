@@ -24,7 +24,17 @@ import { isTrustedOrgId } from '../../common/trusted-orgs.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
-import { spendByRunUsd, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
+import { USAGE_SUM, startOfUtcMonth, sumSpendUsd, usageByRun } from '../../common/spend.js';
+import {
+  WEB_SEARCH_SKILL,
+  ZERO_USAGE,
+  costByStep,
+  costSummary,
+  efficiencySummary,
+  mergedPrCount,
+  usageFromGroup,
+  type UsageTotals,
+} from './run-cost.js';
 import {
   durationMs,
   firstLine,
@@ -67,6 +77,45 @@ export interface RunListSummary {
   monthStart: string;
 }
 
+/** Runs the efficiency summary covers by default, and at most. */
+export const EFFICIENCY_DEFAULT_RUNS = 20;
+export const EFFICIENCY_MAX_RUNS = 100;
+
+type RepoRef = {
+  vcsProvider: string;
+  installationId: string;
+  repoId: string;
+  repoFullName: string;
+  defaultBranch: string;
+  basePrBranch: string | null;
+  disabledAt?: Date | null;
+};
+
+const REPO_SELECT = {
+  vcsProvider: true,
+  installationId: true,
+  repoId: true,
+  repoFullName: true,
+  defaultBranch: true,
+  basePrBranch: true,
+  disabledAt: true,
+} as const;
+
+/** Merged PRs among a run's changesets, one per PR number. */
+function mergedPrsOf(
+  changesets: Array<{ status: string; prNumber: number | null; prUrl: string | null }>,
+  states: Map<number, PullRequestState>,
+): number {
+  const seen = new Set<number>();
+  const prs: Array<{ state: string | null; changesetStatus: string }> = [];
+  for (const c of changesets) {
+    if (!c.prUrl || c.prNumber == null || seen.has(c.prNumber)) continue;
+    seen.add(c.prNumber);
+    prs.push({ state: states.get(c.prNumber) ?? null, changesetStatus: c.status });
+  }
+  return mergedPrCount(prs);
+}
+
 const PR_STATE_TTL_MS = 60_000;
 const PR_STATE_TIMEOUT_MS = 2_500;
 const PR_STATE_CACHE = new Map<string, { at: number; states: Map<number, PullRequestState> }>();
@@ -74,6 +123,17 @@ const PR_STATE_CACHE = new Map<string, { at: number; states: Map<number, PullReq
 /** Tests only: forget cached PR states. */
 export function clearPrStateCache(): void {
   PR_STATE_CACHE.clear();
+}
+
+function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const it of items) {
+    const k = key(it);
+    const arr = out.get(k);
+    if (arr) arr.push(it);
+    else out.set(k, [it]);
+  }
+  return out;
 }
 
 function clampInt(v: number | undefined, dflt: number, min: number, max: number): number {
@@ -193,7 +253,7 @@ export class RunService {
             workflowRuns: {
               select: {
                 steps: {
-                  select: { agentKind: true, status: true, failureReason: true, startedAt: true },
+                  select: { id: true, agentKind: true, status: true, failureReason: true, startedAt: true },
                 },
               },
             },
@@ -217,11 +277,21 @@ export class RunService {
     const needPlan = rows
       .filter((r) => !r.taskTitle && r.intentsPicked.length === 0 && r.changesets.length === 0)
       .map((r) => r.id);
-    const [spend, planGoals, summary] = await Promise.all([
-      this.prisma.withTenant(orgId, (tx) => spendByRunUsd(tx, orgId, ids)),
+    const stepRun = new Map<string, string>();
+    for (const r of rows) for (const w of r.workflowRuns) for (const st of w.steps) stepRun.set(st.id, r.id);
+    const [usageRows, searchesByStep, planGoals, summary] = await Promise.all([
+      this.prisma.withTenant(orgId, (tx) => usageByRun(tx, orgId, ids)),
+      this.webSearchesByStep(orgId, [...stepRun.keys()]),
       this.planGoals(orgId, needPlan),
       this.summary(orgId, project.id),
     ]);
+    const usage = new Map<string, UsageTotals>();
+    for (const g of usageRows) if (g.runId) usage.set(g.runId, usageFromGroup(g));
+    const searchesByRun = new Map<string, number>();
+    for (const [stepId, n] of searchesByStep) {
+      const runId = stepRun.get(stepId);
+      if (runId) searchesByRun.set(runId, (searchesByRun.get(runId) ?? 0) + n);
+    }
 
     const repo = project.connectedRepo && !project.connectedRepo.disabledAt ? project.connectedRepo : null;
     const prNumbers = rows.flatMap((r) => r.changesets.filter((c) => c.prUrl).map((c) => c.prNumber ?? 0));
@@ -246,7 +316,12 @@ export class RunService {
         issue: linkedIssue(intentsPicked, repo),
         agents: runAgents(steps),
         durationMs: durationMs(run.startedAt, run.finishedAt),
-        totalUsdEstimate: spend.get(run.id) ?? 0,
+        totalUsdEstimate: usage.get(run.id)?.usd ?? 0,
+        // Same rows as totalUsdEstimate (run-cost.ts has the formulas).
+        cost: costSummary(usage.get(run.id) ?? ZERO_USAGE, {
+          webSearches: searchesByRun.get(run.id) ?? 0,
+          mergedPrs: mergedPrsOf(changesets, prStates),
+        }),
         prCount: prs.length,
         branch: changesets[0]?.branch ?? null,
         trigger: (run.metadata as { manual?: boolean } | null)?.manual ? 'manual' : 'scheduled',
@@ -668,6 +743,171 @@ export class RunService {
       );
     }
     return intent;
+  }
+
+  /** `web.search` tool calls per step, for the given steps. */
+  private async webSearchesByStep(orgId: string, stepIds: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (stepIds.length === 0) return out;
+    const rows = await this.prisma.withTenant(orgId, (tx) =>
+      tx.toolCall.groupBy({
+        by: ['agentStepId'],
+        where: { organizationId: orgId, agentStepId: { in: stepIds }, skillName: WEB_SEARCH_SKILL },
+        _count: { _all: true },
+      }),
+    );
+    for (const r of rows) out.set(r.agentStepId, r._count._all);
+    return out;
+  }
+
+  /**
+   * Cost and prompt-cache numbers for one run, for the run page: the
+   * run's totals (the same figure as the runs list's cost), the input
+   * split uncached / cache write / cache read, the cache hit share, LLM
+   * calls, web searches, cost per merged PR, and the same per step and
+   * per agent. Formulas in run-cost.ts.
+   */
+  async cost(runId: string, projectSlug?: string) {
+    const t = this.tenant.require();
+    const orgId = t.organizationId;
+    const run = await this.get(runId, projectSlug);
+    const [steps, stepUsage, changesets, repo] = await Promise.all([
+      this.prisma.withTenant(orgId, (tx) =>
+        tx.agentStep.findMany({
+          where: { organizationId: orgId, workflowRun: { dailyRunId: run.id } },
+          orderBy: { startedAt: 'asc' },
+          select: { id: true, agentKind: true, status: true, input: true },
+        }),
+      ),
+      this.prisma.withTenant(orgId, (tx) =>
+        tx.llmInvocation.groupBy({
+          by: ['agentStepId'],
+          where: { organizationId: orgId, runId: run.id },
+          _sum: USAGE_SUM,
+          _count: { _all: true },
+        }),
+      ),
+      this.prisma.withTenant(orgId, (tx) =>
+        tx.changeset.findMany({
+          where: { dailyRunId: run.id, organizationId: orgId },
+          select: { status: true, prNumber: true, prUrl: true },
+        }),
+      ),
+      this.prisma.withTenant(orgId, (tx) =>
+        tx.connectedRepo.findFirst({ where: { projectId: run.projectId }, select: REPO_SELECT }),
+      ),
+    ]);
+    const searches = await this.webSearchesByStep(
+      orgId,
+      steps.map((s) => s.id),
+    );
+    const usageByStep = new Map<string, UsageTotals>();
+    let total: UsageTotals = ZERO_USAGE;
+    for (const g of stepUsage) {
+      const u = usageFromGroup(g);
+      total = {
+        usd: total.usd + u.usd,
+        calls: total.calls + u.calls,
+        inputTokens: total.inputTokens + u.inputTokens,
+        cacheWriteTokens: total.cacheWriteTokens + u.cacheWriteTokens,
+        cacheReadTokens: total.cacheReadTokens + u.cacheReadTokens,
+        outputTokens: total.outputTokens + u.outputTokens,
+      };
+      usageByStep.set(g.agentStepId ?? 'unknown', u);
+    }
+    const prStates = await this.prStates(
+      orgId,
+      repo && !repo.disabledAt ? repo : null,
+      changesets.filter((c) => c.prUrl).map((c) => c.prNumber ?? 0),
+    );
+    const totalSearches = [...searches.values()].reduce((a, b) => a + b, 0);
+    const breakdown = costByStep(steps, usageByStep, searches);
+    return {
+      runId: run.id,
+      ...costSummary(total, { webSearches: totalSearches, mergedPrs: mergedPrsOf(changesets, prStates) }),
+      steps: breakdown.steps,
+      agents: breakdown.agents,
+    };
+  }
+
+  /**
+   * Efficiency over the last N runs that ended (done, failed or
+   * cancelled), newest first: average cost per run, cost per merged PR
+   * and cache hit share, as ratios of sums (run-cost.ts). For one
+   * project, or the whole org when `projectSlug` is omitted.
+   */
+  async efficiency(opts: { projectSlug?: string; last?: number } = {}) {
+    const t = this.tenant.require();
+    const orgId = t.organizationId;
+    const last = clampInt(opts.last, EFFICIENCY_DEFAULT_RUNS, 1, EFFICIENCY_MAX_RUNS);
+    let projectId: string | undefined;
+    if (opts.projectSlug !== undefined) {
+      const project = await this.prisma.withTenant(orgId, (tx) =>
+        tx.project.findFirst({ where: { slug: opts.projectSlug, organizationId: orgId }, select: { id: true } }),
+      );
+      if (!project) throw new NotFoundError();
+      projectId = project.id;
+    }
+    const runs = await this.prisma.withTenant(orgId, (tx) =>
+      tx.dailyRun.findMany({
+        where: {
+          organizationId: orgId,
+          ...(projectId ? { projectId } : {}),
+          status: { in: ['done', 'failed', 'cancelled'] },
+        },
+        orderBy: { scheduledAt: 'desc' },
+        take: last,
+        select: {
+          id: true,
+          projectId: true,
+          scheduledAt: true,
+          changesets: { select: { status: true, prNumber: true, prUrl: true } },
+          workflowRuns: { select: { steps: { select: { id: true } } } },
+          project: { select: { connectedRepo: { select: REPO_SELECT } } },
+        },
+      }),
+    );
+    const stepRun = new Map<string, string>();
+    for (const r of runs) for (const w of r.workflowRuns) for (const st of w.steps) stepRun.set(st.id, r.id);
+    const [usageRows, searchesByStep] = await Promise.all([
+      this.prisma.withTenant(orgId, (tx) =>
+        usageByRun(
+          tx,
+          orgId,
+          runs.map((r) => r.id),
+        ),
+      ),
+      this.webSearchesByStep(orgId, [...stepRun.keys()]),
+    ]);
+    const usage = new Map<string, UsageTotals>();
+    for (const g of usageRows) if (g.runId) usage.set(g.runId, usageFromGroup(g));
+    const searchesByRun = new Map<string, number>();
+    for (const [stepId, n] of searchesByStep) {
+      const runId = stepRun.get(stepId);
+      if (runId) searchesByRun.set(runId, (searchesByRun.get(runId) ?? 0) + n);
+    }
+    // One batch PR-state lookup per project (cached for a minute).
+    const statesByProject = new Map<string, Map<number, PullRequestState>>();
+    for (const projectRuns of groupBy(runs, (r) => r.projectId).values()) {
+      const repo = projectRuns[0]!.project.connectedRepo;
+      const numbers = projectRuns.flatMap((r) => r.changesets.filter((c) => c.prUrl).map((c) => c.prNumber ?? 0));
+      statesByProject.set(
+        projectRuns[0]!.projectId,
+        await this.prStates(orgId, repo && !repo.disabledAt ? repo : null, numbers),
+      );
+    }
+    const summary = efficiencySummary(
+      runs.map((r) => ({
+        usage: usage.get(r.id) ?? ZERO_USAGE,
+        webSearches: searchesByRun.get(r.id) ?? 0,
+        mergedPrs: mergedPrsOf(r.changesets, statesByProject.get(r.projectId) ?? new Map()),
+      })),
+    );
+    return {
+      ...summary,
+      requested: last,
+      since: runs.length > 0 ? runs[runs.length - 1]!.scheduledAt.toISOString() : null,
+    };
   }
 
   async cancel(runId: string, projectSlug?: string) {

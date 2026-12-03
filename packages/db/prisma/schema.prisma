@@ -858,6 +858,8 @@ model LlmInvocation {
 
   @@index([organizationId, occurredAt(sort: Desc)])
   @@index([projectId, occurredAt(sort: Desc)])
+  /// Per-run usage (runs list cost and cache columns, run cost panel, efficiency).
+  @@index([runId])
   @@map("llm_invocations")
 }
 

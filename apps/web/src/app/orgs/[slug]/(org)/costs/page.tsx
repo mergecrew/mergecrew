@@ -1,6 +1,7 @@
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, PageHead, Tile as UiTile } from '@/components/ui';
+import { EFFICIENCY_NOTE, efficiencyTiles, type Efficiency } from '@/lib/run-cost';
 
 interface CostRow {
   day: string;
@@ -28,7 +29,10 @@ export default async function CostsPage({
   const sp = await searchParams;
   const session = await requireSession();
   const days = clampDays(sp.days);
-  const costs = await api<CostsResponse>(`/v1/orgs/${slug}/costs?days=${days}`, { session });
+  const [costs, efficiency] = await Promise.all([
+    api<CostsResponse>(`/v1/orgs/${slug}/costs?days=${days}`, { session }),
+    api<Efficiency>(`/v1/orgs/${slug}/runs/efficiency?last=50`, { session }).catch(() => null),
+  ]);
 
   const total = sumUsd(costs.items);
   const totalTokens = sumTokens(costs.items);
@@ -68,6 +72,23 @@ export default async function CostsPage({
           accent
         />
       </section>
+
+      {efficiency && efficiency.runs > 0 && (
+        <section aria-labelledby="org-efficiency-heading" className="mb-6">
+          <h2
+            id="org-efficiency-heading"
+            className="m-0 mb-3 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted"
+          >
+            Run efficiency · last {efficiency.runs} {efficiency.runs === 1 ? 'run' : 'runs'}, all projects
+          </h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {efficiencyTiles(efficiency).map((t) => (
+              <UiTile key={t.k} k={t.k} v={t.v} n={t.n} />
+            ))}
+          </div>
+          <p className="m-0 mt-2 text-[12.5px] text-ink-2">{EFFICIENCY_NOTE}</p>
+        </section>
+      )}
 
       {byDay.items.length > 0 && (
         <section className="mb-6">

@@ -17,6 +17,7 @@ import { hasRole } from '@/lib/role';
 import { Card, PageHead } from '@/components/ui';
 import { DensityToggle } from '@/components/density-toggle';
 import { densityClasses, getDensity } from '@/lib/preferences';
+import type { RunCostMetrics } from '@/lib/run-cost';
 import { LiveTimeline, ReplayTimeline } from './live-timeline';
 import { ForceCancelButton } from './cancel-button';
 import { DiscoveryDirectionsPicker, type DiscoveryDirection } from './discovery-directions-picker';
@@ -141,6 +142,13 @@ export default async function RunPage({
     `/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/network-summary`,
     { session },
   ).catch(() => null);
+
+  const costMetrics =
+    tab === 'story'
+      ? await api<RunCostMetrics>(`/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/cost-metrics`, {
+          session,
+        }).catch(() => null)
+      : null;
 
   const changesets = await api<{ items: StoryChangeset[] }>(
     `/v1/orgs/${slug}/projects/${projectSlug}/changesets?run_id=${encodeURIComponent(runId)}`,
@@ -329,6 +337,7 @@ export default async function RunPage({
             streamUrl={storyStreamUrl}
             rawHref={`${runPath}?tab=raw`}
             networkBlocked={network?.mode === 'enforced' ? network.totals.blocked : 0}
+            costMetrics={costMetrics}
           />
         ) : (
           <RawView>
