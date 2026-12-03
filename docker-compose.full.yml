@@ -168,7 +168,13 @@ services:
         # See docs/03-infrastructure/16-self-host-runbook.md § Trust an
         # org for the instance-builtin runner profile.
         MERGECREW_TRUSTED_ORG_IDS: '${MERGECREW_TRUSTED_ORG_IDS:-}'
-        MERGECREW_OWNER_ORG_ID: '${MERGECREW_OWNER_ORG_ID:-}'
+        # Defaults to the seeded `demo` org's fixed id (DEMO_ORG_ID in
+        # packages/db/src/demo-org-seed.ts) so this trial stack can run
+        # the demo on the built-in runner out of the box. Without it the
+        # orchestrator resets the demo org's runner profile to `none` at
+        # boot and "Run now" is refused. Set your own org's id here once
+        # you create one.
+        MERGECREW_OWNER_ORG_ID: '${MERGECREW_OWNER_ORG_ID:-00000000-0000-4000-8000-00000000de01}'
         # Optional bearer for scraping the API's /metrics from outside the
         # private network (see .env.example § Observability).
         METRICS_TOKEN: '${METRICS_TOKEN:-}'
