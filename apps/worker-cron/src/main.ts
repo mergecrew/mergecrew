@@ -31,6 +31,11 @@ const pubsub = new RedisPubSub(url);
 const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 
 const TICK_MS = Number(process.env.WORKER_CRON_TICK_MS ?? 60_000);
+// A scheduled run doesn't start while the project's previous run is still
+// going: overlapping runs branch from the same main and their PRs conflict.
+// Runs scheduled longer ago than this no longer block (a stuck run must not
+// stop the schedule for good).
+const ACTIVE_RUN_WINDOW_MS = Number(process.env.WORKER_CRON_ACTIVE_RUN_WINDOW_MIN ?? 90) * 60_000;
 
 async function tick() {
   // Pull the project's connectedRepo + deployTargets + run pause state
@@ -134,6 +139,23 @@ async function tick() {
         { projectId: s.projectId, today: dateInTz(now, s.timezone) },
         'skipping run.due: today is in schedule.skipDates',
       );
+      continue;
+    }
+
+    // Leave lastFiredAt alone so the next tick retries and the run starts
+    // as soon as the previous one finishes.
+    const active = await withTenant(s.organizationId, (tx) =>
+      tx.dailyRun.findFirst({
+        where: {
+          projectId: s.projectId,
+          status: { in: ['pending', 'running', 'paused_rate_limit', 'paused_gate'] },
+          scheduledAt: { gte: new Date(now.getTime() - ACTIVE_RUN_WINDOW_MS) },
+        },
+        select: { id: true },
+      }),
+    );
+    if (active) {
+      logger.debug({ projectId: s.projectId, activeRunId: active.id }, 'deferring run.due: previous run still active');
       continue;
     }
 

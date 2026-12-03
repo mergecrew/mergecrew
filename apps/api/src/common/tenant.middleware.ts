@@ -4,12 +4,13 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from './prisma.service.js';
 import { stampUserContextOnRequest } from './tenant-context.service.js';
+import { jwtSecret } from './secrets.js';
 
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {
   private jwt: JwtService;
-  constructor(private prisma: PrismaService, config: ConfigService) {
-    this.jwt = new JwtService({ secret: config.get<string>('JWT_SECRET') ?? 'dev-secret' });
+  constructor(private prisma: PrismaService, _config: ConfigService) {
+    this.jwt = new JwtService({ secret: jwtSecret() });
   }
 
   async use(req: Request, _res: Response, next: NextFunction): Promise<void> {
@@ -25,14 +26,12 @@ export class TenantMiddleware implements NestMiddleware {
         const decoded = this.jwt.verify<{ sub: string }>(auth.slice(7));
         userId = decoded.sub;
       } catch {
-        // fall through; BFF may identify via header
+        // fall through to 401
       }
     }
-    const cookieUid = req.headers['x-mergecrew-user-id'];
-    if (!userId && typeof cookieUid === 'string') userId = cookieUid;
     if (!userId) throw new UnauthorizedException();
 
-    // Validate the JWT/header sub still references a real user. Without
+    // Validate the JWT sub still references a real user. Without
     // this check, a JWT minted before a `docker compose down -v` (signed
     // with the same dev-secret but naming a now-deleted user) would fall
     // through to a downstream Prisma P2003 — e.g. memberships_user_id_fkey

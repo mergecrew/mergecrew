@@ -23,8 +23,12 @@ type AgentDefinition = {
   maxStepsPerRun?: number;        // default 12
   maxToolCallsPerStep?: number;   // default 8
   budget?: { tokens?: number; usd?: number };
+  runBudget?: { tokens?: number; usd?: number };   // this agent's total across one run
+  runWhen?: { changedPaths: string[] };            // run only when the change touches these globs
 };
 ```
+
+`runWhen` makes the agent conditional (specialist reviewers); budget profiles in the lifecycle (`budgetProfiles:`) override `budget` / `runBudget` for one run and can cap the whole run. Both are described in [`18-multi-agent.md`](../03-infrastructure/18-multi-agent.md#specialist-reviewers-conditional-agents).
 
 ## Anatomy of a Skill
 
@@ -164,13 +168,13 @@ Three layered budgets enforced by `BudgetTracker` (`packages/agent-runtime/src/b
 
 - **Per-step.** `maxToolCallsPerStep` (default 8), `maxStepsPerRun` (default 12). Enforced inside the loop.
 - **Per-changeset.** Optional `agent.budget.{tokens,usd}` cap. After every model turn (and every tool call for safety) the tracker is consulted; on exhaustion the loop returns `budget_exhausted`.
-- **Per-run / per-org.** Hard ceilings tracked outside the runtime; the orchestrator pauses dispatch when they are reached.
+- **Per-run / per-org.** Hard ceilings tracked outside the runtime; the orchestrator pauses dispatch when they are reached. A lifecycle [budget profile](../03-infrastructure/18-multi-agent.md#budget-profiles-per-task-budgets) can add a whole-run USD/token cap: each step's tracker gets at most what is left of the run, and a run that reaches the cap stops as failed (`run_budget_exhausted`).
 
 ## Observability per step
 
 Each agent step produces:
 
-- **`ModelTurn` rows** — one per LLM call. `recordModelTurn()` receives `{providerId, modelId, usage, latencyMs, usdEstimate}`. `usage` is extracted from LangChain's `usage_metadata` (input/output/total tokens plus `cache_read` / `cache_creation` from `input_token_details`).
+- **`ModelTurn` rows** — one per LLM call. `recordModelTurn()` receives `{providerId, modelId, usage, latencyMs, usdEstimate}`. `usage` comes from `extractUsage()` in `@mergecrew/llm`: uncached input, output, cache-read and cache-write tokens, kept apart so each is priced at its own rate. The loop builds its model with `promptCaching: true`, so on Anthropic each turn reads the previous turn's prefix from the prompt cache (see [AI abstraction layer § Prompt caching](05-ai-abstraction-layer.md#prompt-caching)).
 - **`ToolCall` rows** — one per skill invocation: `{sequence, skillName, input, output, isError, sideEffectClass, startedAt, finishedAt}`.
 - **`TimelineEvent`s** — `AGENT_TOOL_CALL` per tool call; agent-step lifecycle events emitted by the runner.
 - **Transcript blob** — the message array is captured for replay (object storage).

@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
-import { effectiveBaseBranch, withTenant } from '@mergecrew/db';
+import { effectiveBaseBranch, installationAuthorizerForOrg, withTenant } from '@mergecrew/db';
 import { parseMergecrewYaml, mergeWithDefault } from '@mergecrew/config-yaml';
-import { GitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
+import { createBoundGitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 
 const CONFIG_PATH = 'mergecrew.yaml';
 
@@ -37,11 +37,15 @@ export async function syncLifecycleFromRepo(opts: {
   }
 
   const repo = await withTenant(organizationId, (tx) =>
-    tx.connectedRepo.findUnique({ where: { projectId } }),
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (!repo) return { synced: false, reason: 'no-connected-repo' };
 
-  const vcs = new GitHubProvider(ghCreds);
+  // Refuse installations not bound to this org (org_github_installations).
+  const vcs = createBoundGitHubProvider({
+    ...ghCreds,
+    authorizeInstallation: installationAuthorizerForOrg(organizationId, withTenant),
+  });
 
   let yaml: string;
   try {

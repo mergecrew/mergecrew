@@ -51,8 +51,13 @@ services:
   # S3-compatible object store for transcripts + artifacts. Default
   # credentials are well-known + dev-only; rotate or replace with real
   # AWS in production. Web console exposed on :9001 for debugging.
+  #
+  # MinIO stopped publishing images (minio/minio and minio/mc are gone
+  # from Docker Hub, and quay.io/minio needs auth), so this uses
+  # pgsty's community builds of the same server and client, pinned to
+  # a release tag. Drop-in: same CLI, ports, env vars and curl.
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: mergecrew-minio
     command: server /data --console-address ":9001"
     environment:
@@ -73,7 +78,7 @@ services:
   # app service waits on this completing successfully via depends_on so
   # the transcript-store never writes against a missing bucket.
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
     container_name: mergecrew-minio-init
     networks: [internal]
     depends_on:
@@ -130,6 +135,11 @@ services:
         MERGECREW_DEV_USER_EMAIL: demo@mergecrew.local
         MERGECREW_DEV_USER_NAME: Demo User
         BFF_TRUST_TOKEN: dev-trust-token
+        # Localhost trial stack only: the secrets above are public dev
+        # defaults, and the web image runs with NODE_ENV=production, which
+        # otherwise refuses to boot with them. Never set this on a
+        # deployment reachable by anyone else — generate real secrets.
+        MERGECREW_ALLOW_INSECURE_DEFAULTS: 'true'
         LOG_LEVEL: info
         # Plumbed through for the local-stack e2e (#228). Empty in normal
         # trial use; set to `1` by scripts/e2e-local.sh so the agent loop
@@ -152,18 +162,28 @@ services:
         # via the seed and needs the operator-role token available later.
         MERGECREW_E2E_LOCAL_API_KEY: '${MERGECREW_E2E_LOCAL_API_KEY:-}'
         # Trusted-org allowlist for the instance-builtin runner profile
-        # (ADR-0006). Only listed slugs may pick `instance_builtin` —
-        # everyone else must BYO. Plus the implicit owner slug below.
+        # (ADR-0006). Only listed org UUIDs may use `instance_builtin` —
+        # everyone else must BYO. Plus the implicit owner org id below.
+        # (The old *_SLUG variables are ignored.)
         # See docs/03-infrastructure/16-self-host-runbook.md § Trust an
         # org for the instance-builtin runner profile.
-        MERGECREW_TRUSTED_ORG_SLUGS: '${MERGECREW_TRUSTED_ORG_SLUGS:-}'
-        MERGECREW_OWNER_ORG_SLUG: '${MERGECREW_OWNER_ORG_SLUG:-}'
+        MERGECREW_TRUSTED_ORG_IDS: '${MERGECREW_TRUSTED_ORG_IDS:-}'
+        MERGECREW_OWNER_ORG_ID: '${MERGECREW_OWNER_ORG_ID:-}'
+        # Optional bearer for scraping the API's /metrics from outside the
+        # private network (see .env.example § Observability).
+        METRICS_TOKEN: '${METRICS_TOKEN:-}'
         # Shared supervisor → API mediator secret (V2.ag / ADR-0009).
         # Generate a random 32+ char string per deployment and set
         # the same value here. Leave empty to disable the BYO
         # executor mediator (the stub executor still surfaces a
         # clear error).
         MERGECREW_INTERNAL_TOKEN: '${MERGECREW_INTERNAL_TOKEN:-}'
+      # prisma.config.ts now prefers DATABASE_MIGRATE_URL (#895). This
+      # trial stack has always migrated as the `mergecrew` superuser
+      # (existing volumes hold superuser-owned tables the migrator could
+      # not ALTER), so keep doing that here. Only this one-shot service
+      # sees the override; runtime services keep the shared env.
+      DATABASE_MIGRATE_URL: postgresql://mergecrew:mergecrew@postgres:5432/mergecrew?schema=public
     networks: [internal]
     depends_on:
       postgres: { condition: service_healthy }

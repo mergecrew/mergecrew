@@ -1,16 +1,19 @@
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Button } from '@/components/ui';
-
-type ProfileKind =
-  | 'none'
-  | 'instance_builtin'
-  | 'agent'
-  | 'fargate_byo'
-  | 'github_actions';
+import { publicBaseUrl } from '@/lib/public-url';
+import { safeReturnTo } from '@/lib/return-to';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import {
+  RunnerKindPicker,
+  KIND_LABEL,
+  KIND_DESC,
+  type ProfileKind,
+} from './runner-kind-picker';
 
 interface AgentSummary {
   id: string;
@@ -37,26 +40,6 @@ interface ProfileResponse {
   githubTokenConfigured: boolean;
   agents: AgentSummary[];
 }
-
-const KIND_LABEL: Record<ProfileKind, string> = {
-  none: 'None',
-  instance_builtin: 'Instance built-in',
-  agent: 'BYO agent',
-  fargate_byo: 'AWS Fargate (your account)',
-  github_actions: 'GitHub Actions',
-};
-
-const KIND_DESC: Record<ProfileKind, string> = {
-  none: 'Runs are blocked until you pick a runner profile.',
-  instance_builtin:
-    'Use the deployment\'s built-in runner. Available only to orgs the operator has trusted (MERGECREW_TRUSTED_ORG_SLUGS).',
-  agent:
-    'Run the `mergecrew/runner-agent` container on your own machine or cloud account. The agent pulls jobs over HTTPS and executes them locally.',
-  fargate_byo:
-    'Execute steps as ECS tasks in your own AWS account via STS role assumption. No long-lived AWS keys are stored.',
-  github_actions:
-    'Dispatch steps to a workflow_dispatch trigger in a repo you own. The agent runs inside a GitHub-hosted runner; you pay for nothing on the deployment side.',
-};
 
 function parseCsvList(v: string): string[] {
   return v
@@ -94,6 +77,15 @@ async function updateProfileAction(formData: FormData) {
     session,
   });
   revalidatePath(`/orgs/${slug}/settings/runner`);
+  // Came from the setup wizard: once a substrate is picked the
+  // wizard step is complete, so send the operator straight back to it.
+  // BYO agent still needs an agent enrolled on the Agent tokens page, so
+  // that kind stays here (the "Continue setup" banner remains visible).
+  const returnTo = safeReturnTo(formData.get('returnTo'), slug);
+  if (returnTo && kind !== 'none' && kind !== 'agent') {
+    revalidatePath(`/orgs/${slug}/onboarding`);
+    redirect(returnTo);
+  }
 }
 
 async function updateConcurrencyCapAction(formData: FormData) {
@@ -175,29 +167,27 @@ function StatusBadge({ color, label }: { color: 'green' | 'amber' | 'grey' | 're
 
 export default async function RunnerProfilePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { slug } = await params;
+  const sp = (await searchParams) ?? {};
+  const returnTo = safeReturnTo(sp.returnTo, slug);
   const session = await requireSession();
   const canEdit = await hasRole(slug, session, 'admin');
 
-  const [profile, concurrency] = await Promise.all([
+  const [profile, concurrency, apiUrl] = await Promise.all([
     api<ProfileResponse>(`/v1/orgs/${slug}/runner-profile`, { session }),
     api<{ orgConcurrencyCap: number }>(`/v1/orgs/${slug}/concurrency-cap`, { session }),
+    publicBaseUrl(),
   ]);
-  const allKinds: ProfileKind[] = [
-    'none',
-    'instance_builtin',
-    'agent',
-    'fargate_byo',
-    'github_actions',
-  ];
 
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-6">
       <header>
-        <h1 className="text-xl font-semibold">Runner</h1>
+        <h1 className="text-xl font-semibold">Runner profile</h1>
         <p className="text-sm text-zinc-500">
           Which execution substrate runs this org&apos;s steps. Required for{' '}
           <Link href={`/orgs/${slug}`} className="text-accent underline-offset-[3px] hover:underline">
@@ -206,6 +196,16 @@ export default async function RunnerProfilePage({
           to start.
         </p>
       </header>
+
+      {returnTo && (
+        <ContinueSetupBanner href={returnTo}>
+          {profile.kind === 'none'
+            ? 'You came here from the setup wizard. Pick a runner below and save — you\'ll be taken back to the next step.'
+            : profile.kind === 'agent'
+              ? 'Runner profile saved. Enrol an agent from Agent tokens, then continue setup.'
+              : 'Runner profile saved. Continue with the next setup step.'}
+        </ContinueSetupBanner>
+      )}
 
       <Card>
         <div className="flex items-baseline justify-between gap-3">
@@ -256,198 +256,13 @@ export default async function RunnerProfilePage({
         <Card>
           <h2 className="font-medium">Change profile</h2>
           <form action={updateProfileAction} className="mt-3 space-y-3 text-sm">
-            <input type="hidden" name="slug" value={slug} />
-            <div className="space-y-2">
-              {allKinds.map((k) => {
-                const disabled =
-                  k === 'instance_builtin' && !profile.isTrustedForInstanceBuiltin;
-                return (
-                  <label
-                    key={k}
-                    className={`flex items-start gap-3 rounded border p-3 ${
-                      disabled
-                        ? 'opacity-50 cursor-not-allowed'
-                        : 'cursor-pointer hover:border-accent'
-                    } ${profile.kind === k ? 'border-accent' : 'border-zinc-200 dark:border-zinc-700'}`}
-                  >
-                    <input
-                      type="radio"
-                      name="kind"
-                      value={k}
-                      defaultChecked={profile.kind === k}
-                      disabled={disabled}
-                      className="mt-1"
-                    />
-                    <div>
-                      <div className="font-medium">
-                        {KIND_LABEL[k]}
-                        {disabled && (
-                          <span className="ml-2 text-xs text-zinc-500">
-                            (not trusted — contact operator)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500">{KIND_DESC[k]}</div>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-            <details className="text-xs text-zinc-500">
-              <summary className="cursor-pointer">
-                Fargate-BYO configuration (required for the <code>fargate_byo</code> kind)
-              </summary>
-              <div className="mt-2 space-y-2">
-                <label className="block">
-                  <span>AWS role ARN</span>
-                  <input
-                    name="awsRoleArn"
-                    defaultValue={profile.awsRoleArn ?? ''}
-                    placeholder="arn:aws:iam::123456789012:role/mergecrew-runner"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>AWS region</span>
-                  <input
-                    name="awsRegion"
-                    defaultValue={profile.awsRegion ?? ''}
-                    placeholder="us-east-1"
-                    className="mt-1 w-full rounded border px-2 py-1 dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>Fargate cluster</span>
-                  <input
-                    name="fargateCluster"
-                    defaultValue={profile.fargateCluster ?? ''}
-                    className="mt-1 w-full rounded border px-2 py-1 dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>Task definition ARN</span>
-                  <input
-                    name="fargateTaskDefinition"
-                    defaultValue={profile.fargateTaskDefinition ?? ''}
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>Subnets (comma-separated)</span>
-                  <input
-                    name="fargateSubnets"
-                    defaultValue={(profile.fargateSubnets ?? []).join(', ')}
-                    placeholder="subnet-aaa, subnet-bbb"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>Security groups (comma-separated, optional)</span>
-                  <input
-                    name="fargateSecurityGroups"
-                    defaultValue={(profile.fargateSecurityGroups ?? []).join(', ')}
-                    placeholder="sg-aaa"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                {profile.awsExternalId && (
-                  <div className="space-y-1">
-                    <p>
-                      External ID:{' '}
-                      <code className="font-mono text-ink">{profile.awsExternalId}</code>{' '}
-                      — paste this into your role&apos;s trust policy. Generated once per
-                      org and never rotated.
-                    </p>
-                    <details>
-                      <summary className="cursor-pointer">Trust policy snippet</summary>
-                      <pre className="mt-2 overflow-auto rounded bg-zinc-50 p-3 text-[11px] dark:bg-zinc-900">
-                        {trustPolicySnippet(profile.awsExternalId)}
-                      </pre>
-                      <p className="mt-1">
-                        Replace <code>&lt;deployment-aws-account-id&gt;</code> with the
-                        operator&apos;s AWS account ID. See{' '}
-                        <Link
-                          href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/35-runner-fargate-byo.md"
-                          className="text-accent underline-offset-[3px] hover:underline"
-                        >
-                          35-runner-fargate-byo.md
-                        </Link>{' '}
-                        for the IAM least-privilege list.
-                      </p>
-                    </details>
-                  </div>
-                )}
-                <p className="text-zinc-500">
-                  Dispatch flow: supervisor mints a per-step agent token, performs{' '}
-                  <code>sts:AssumeRole</code> with the external ID above, and launches an
-                  ECS task running <code>mergecrew/runner-agent</code> with the token in env.
-                  No long-lived AWS keys are stored on the deployment.
-                </p>
-              </div>
-            </details>
-            <details className="text-xs text-zinc-500">
-              <summary className="cursor-pointer">
-                GitHub Actions configuration (required for the <code>github_actions</code> kind)
-              </summary>
-              <div className="mt-2 space-y-2">
-                <label className="block">
-                  <span>Repo (owner/repo)</span>
-                  <input
-                    name="githubRepoFullName"
-                    defaultValue={profile.githubRepoFullName ?? ''}
-                    placeholder="acme/my-repo"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>Workflow file</span>
-                  <input
-                    name="githubWorkflowFileName"
-                    defaultValue={profile.githubWorkflowFileName ?? ''}
-                    placeholder="mergecrew-runner.yml"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <label className="block">
-                  <span>
-                    GitHub PAT
-                    {profile.githubTokenConfigured ? (
-                      <span className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-[11px] text-green-800 dark:bg-green-900/30 dark:text-green-300">
-                        configured
-                      </span>
-                    ) : null}
-                  </span>
-                  <input
-                    type="password"
-                    name="githubPat"
-                    placeholder={
-                      profile.githubTokenConfigured
-                        ? 'leave blank to keep the existing token'
-                        : 'ghp_… (repo + workflow scopes)'
-                    }
-                    autoComplete="off"
-                    className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-                  />
-                </label>
-                <p className="text-zinc-500">
-                  Dispatch flow: supervisor mints a per-step agent token, calls{' '}
-                  <code>workflow_dispatch</code> on the repo with{' '}
-                  <code>mergecrewStepId</code>, <code>mergecrewAgentToken</code>, and{' '}
-                  <code>mergecrewApiUrl</code> as inputs. The workflow runs{' '}
-                  <code>mergecrew/runner-agent</code> with those inputs as env. See{' '}
-                  <Link
-                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/36-runner-github-actions.md"
-                    className="text-accent underline-offset-[3px] hover:underline"
-                  >
-                    36-runner-github-actions.md
-                  </Link>{' '}
-                  for the example workflow YAML.
-                </p>
-              </div>
-            </details>
-            <Button variant="primary" type="submit">
-              Save
-            </Button>
+            {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
+            <RunnerKindPicker
+              slug={slug}
+              profile={profile}
+              publicBaseUrl={apiUrl}
+              trustPolicySnippet={trustPolicySnippet(profile.awsExternalId ?? '')}
+            />
           </form>
         </Card>
       )}
@@ -462,7 +277,7 @@ export default async function RunnerProfilePage({
                 href={`/orgs/${slug}/settings/runner-agents`}
                 className="text-accent underline-offset-[3px] hover:underline"
               >
-                Settings → Runner agents
+                Settings → Agent tokens
               </Link>{' '}
               to enrol one.
             </p>

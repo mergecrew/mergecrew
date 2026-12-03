@@ -34,6 +34,9 @@ const kitMock = {
     get: vi.fn(),
     getContent: vi.fn(),
   },
+  git: {
+    getTree: vi.fn(),
+  },
   paginate: vi.fn(async (method: any, opts: any) => {
     const r = await method(opts);
     return r.data;
@@ -49,7 +52,7 @@ vi.mock('@octokit/rest', () => ({
   Octokit: vi.fn().mockImplementation(() => kitMock),
 }));
 
-import { GitHubProvider } from '../src/github.js';
+import { GitHubProvider, createBoundGitHubProvider } from '../src/github.js';
 import {
   expectValidMergeResult,
   expectValidPullRequest,
@@ -238,6 +241,37 @@ describe('GitHubProvider — conformance (PR operations)', () => {
     }
   });
 
+  it('getPullRequestStates maps merged, closed, draft and open PRs from one list call', async () => {
+    kitMock.pulls.list.mockResolvedValueOnce({
+      data: [
+        { number: 9, state: 'open', draft: true, merged_at: null },
+        { number: 8, state: 'open', draft: false, merged_at: null },
+        { number: 7, state: 'closed', merged_at: null },
+        { number: 6, state: 'closed', merged_at: '2026-12-01T00:00:00Z' },
+        { number: 5, state: 'closed', merged_at: '2026-12-01T00:00:00Z' },
+      ],
+    });
+    const states = await provider.getPullRequestStates(repo, [6, 7, 8, 9]);
+    expect(Object.fromEntries(states)).toEqual({ 6: 'merged', 7: 'closed', 8: 'open', 9: 'draft' });
+    expect(kitMock.pulls.list).toHaveBeenCalledTimes(1);
+    expect(kitMock.pulls.list.mock.calls[0][0]).toMatchObject({ state: 'all', sort: 'created', direction: 'desc' });
+  });
+
+  it('getPullRequestStates pages until it passes the oldest wanted PR, then stops', async () => {
+    const page = (from: number) => ({
+      data: Array.from({ length: 100 }, (_, i) => ({ number: from - i, state: 'open', merged_at: null })),
+    });
+    kitMock.pulls.list.mockResolvedValueOnce(page(250)).mockResolvedValueOnce(page(150));
+    const states = await provider.getPullRequestStates(repo, [240, 120]);
+    expect(states.get(240)).toBe('open');
+    expect(states.get(120)).toBe('open');
+    expect(kitMock.pulls.list).toHaveBeenCalledTimes(2);
+    // No numbers to look up: no API call at all.
+    kitMock.pulls.list.mockClear();
+    expect((await provider.getPullRequestStates(repo, [])).size).toBe(0);
+    expect(kitMock.pulls.list).not.toHaveBeenCalled();
+  });
+
   it('getDefaultBranch returns the branch name string', async () => {
     kitMock.repos.get.mockResolvedValueOnce({ data: { default_branch: 'main' } });
     const b = await provider.getDefaultBranch(repo);
@@ -257,6 +291,30 @@ describe('GitHubProvider — conformance (file fetch)', () => {
   it('getFileAt rejects when the path resolves to a directory', async () => {
     kitMock.repos.getContent.mockResolvedValueOnce({ data: [] });
     await expect(provider.getFileAt(repo, 'main', 'src/')).rejects.toThrow(/not a file/);
+  });
+
+  it('listTree returns files and folders and passes truncation through', async () => {
+    kitMock.git.getTree.mockResolvedValueOnce({
+      data: {
+        truncated: true,
+        tree: [
+          { path: 'docs', type: 'tree' },
+          { path: 'docs/MISSION.md', type: 'blob' },
+          { path: 'vendor/lib', type: 'commit' },
+        ],
+      },
+    });
+    const r = await provider.listTree(repo, 'main');
+    expect(kitMock.git.getTree).toHaveBeenCalledWith(
+      expect.objectContaining({ tree_sha: 'main', recursive: 'true' }),
+    );
+    expect(r).toEqual({
+      truncated: true,
+      entries: [
+        { path: 'docs', type: 'dir' },
+        { path: 'docs/MISSION.md', type: 'file' },
+      ],
+    });
   });
 
   it('getPullRequestFiles returns a parsed PullRequestFile list', async () => {
@@ -319,6 +377,17 @@ describe('GitHubProvider — conformance (webhooks)', () => {
 
   it('verifyWebhookSignature rejects when the header is missing', async () => {
     const ok = await provider.verifyWebhookSignature({}, Buffer.from('{}'), SECRET);
+    expect(ok).toBe(false);
+  });
+
+  it('verifyWebhookSignature fails closed when the secret is empty', async () => {
+    const body = Buffer.from('{"hello":"world"}');
+    // Even a signature computed with the empty key must not verify.
+    const ok = await provider.verifyWebhookSignature(
+      { 'x-hub-signature-256': sign(body, '') },
+      body,
+      '',
+    );
     expect(ok).toBe(false);
   });
 
@@ -403,5 +472,53 @@ describe('GitHubProvider — GHES base URL (#205)', () => {
     // explicitly when it isn't needed would be drift, so the
     // happy-path code path passes only `auth` here.
     expect(lastCallOpts.baseUrl).toBe('https://api.github.com');
+  });
+});
+
+describe('createBoundGitHubProvider', () => {
+  it('requires an authorizeInstallation hook and runs it before minting', async () => {
+    expect(() => createBoundGitHubProvider({ appId: '1', privateKey: 'TEST' } as any)).toThrow(
+      /authorizeInstallation is required/,
+    );
+    const p = createBoundGitHubProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async () => {
+        throw new Error('installation not bound to org');
+      },
+    });
+    await expect(p.getInstallationToken('123')).rejects.toThrow(/not bound/);
+  });
+});
+
+describe('GitHubProvider — authorizeInstallation hook', () => {
+  it('mints a token when the hook allows the installation', async () => {
+    const seen: string[] = [];
+    const p = new GitHubProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async (id) => {
+        seen.push(id);
+      },
+    });
+    await expect(p.getInstallationToken('123')).resolves.toBe('gh_test_token');
+    expect(seen).toEqual(['123']);
+  });
+
+  it('refuses every token-backed operation when the hook throws', async () => {
+    const p = new GitHubProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async (id) => {
+        throw new Error(`installation ${id} not bound`);
+      },
+    });
+    await expect(p.getInstallationToken('999')).rejects.toThrow(/not bound/);
+    await expect(p.listInstallationRepos('999')).rejects.toThrow(/not bound/);
+    await expect(
+      p.listOpenPullRequests(makeRepoRef({ installationId: '999' })),
+    ).rejects.toThrow(/not bound/);
+    expect(kitMock.paginate).not.toHaveBeenCalled();
+    expect(kitMock.pulls.list).not.toHaveBeenCalled();
   });
 });

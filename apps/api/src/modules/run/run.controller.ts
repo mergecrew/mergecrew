@@ -8,8 +8,21 @@ export class RunController {
   constructor(private runs: RunService) {}
 
   @Get()
-  async list(@Param('projectSlug') projectSlug: string, @Query('limit') limit?: string) {
-    return { items: await this.runs.list(projectSlug, { limit: limit ? Number(limit) : undefined }) };
+  async list(
+    @Param('projectSlug') projectSlug: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('hasPr') hasPr?: string,
+    @Query('q') q?: string,
+  ) {
+    return this.runs.list(projectSlug, {
+      limit: limit ? Number(limit) : undefined,
+      page: page ? Number(page) : undefined,
+      status,
+      hasPr: hasPr === 'true' || hasPr === '1' ? true : hasPr === 'false' || hasPr === '0' ? false : undefined,
+      q: typeof q === 'string' ? q : undefined,
+    });
   }
 
   @Post()
@@ -19,29 +32,33 @@ export class RunController {
   }
 
   @Get(':runId')
-  async detail(@Param('runId') runId: string) {
-    return this.runs.get(runId);
+  async detail(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
+    return this.runs.get(runId, projectSlug);
   }
 
   @Get(':runId/full')
-  async full(@Param('runId') runId: string) {
-    return this.runs.detail(runId);
+  async full(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
+    return this.runs.detail(runId, projectSlug);
   }
 
   @Post(':runId/cancel')
   @RequireRole('operator')
-  async cancel(@Param('runId') runId: string) {
-    return this.runs.cancel(runId);
+  async cancel(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
+    return this.runs.cancel(runId, projectSlug);
   }
 
   @Get(':runId/timeline')
-  async timeline(@Param('runId') runId: string, @Query('after') after?: string) {
-    return { items: await this.runs.timeline(runId, after) };
+  async timeline(
+    @Param('projectSlug') projectSlug: string,
+    @Param('runId') runId: string,
+    @Query('after') after?: string,
+  ) {
+    return { items: await this.runs.timeline(runId, after, projectSlug) };
   }
 
   @Get(':runId/network-summary')
-  async networkSummary(@Param('runId') runId: string) {
-    return this.runs.networkSummary(runId);
+  async networkSummary(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
+    return this.runs.networkSummary(runId, projectSlug);
   }
 
   @Post(':runId/intent')

@@ -153,21 +153,20 @@ interface Usage {
 }
 ```
 
-The runtime extracts it from LangChain's `usage_metadata` (`packages/agent-runtime/src/loop.ts:294-307`):
+`extractUsage()` (`packages/llm/src/chat.ts`, used by both `chat()` and the agent loop) builds it from LangChain's `usage_metadata`. LangChain reports `input_tokens` as the whole prompt (it adds Anthropic's cache reads and writes back in; OpenAI's `prompt_tokens` already includes cached tokens), so `extractUsage` subtracts them: `inputTokens` is the uncached remainder, and `inputTokens + cacheReadTokens + cacheWriteTokens` is the prompt size (`promptTokens(usage)`).
 
-```ts
-const meta = (msg as any).usage_metadata ?? {};
-const details = meta.input_token_details ?? {};
-return {
-  inputTokens:      meta.input_tokens ?? 0,
-  outputTokens:     meta.output_tokens ?? 0,
-  totalTokens:      meta.total_tokens ?? inputTokens + outputTokens,
-  cacheReadTokens:  details.cache_read ?? 0,
-  cacheWriteTokens: details.cache_creation ?? 0,
-};
-```
+`priceFor(orgId, providerKind, modelId, occurredAt)` (`packages/llm/src/pricing.ts`) reads the latest matching row from `model_price_table` (versioned by `effectiveAt`). `estimateUsd(price, usage)` prices each input bucket once: uncached input at the input rate, cache reads at `cache_read_per_million_usd` (~0.1x input on Anthropic) and cache writes at `cache_write_per_million_usd` (1.25x, 5-minute TTL). A row without a cache rate charges those tokens at the input rate. Historical cost is computed against the price effective at the time of invocation.
 
-`priceFor(orgId, providerKind, modelId, occurredAt)` (`packages/llm/src/pricing.ts`) reads the latest matching row from `model_price_table` (versioned by `effectiveAt`). `estimateUsd(price, usage)` multiplies tokens by the per-million price for input, output, and (optionally) cache reads/writes. Historical cost is computed against the price effective at the time of invocation.
+`model_turns` / `llm_invocations` store the three input buckets in `input_tokens`, `cache_read_tokens` and `cache_write_tokens`. `agent_steps.total_input_tokens` counts the whole prompt.
+
+## Prompt caching
+
+`buildChatModel(cfg, modelId, { promptCaching: true })` returns a `PromptCachingChatAnthropic` for `anthropic` providers. It rewrites the final Messages API request (`applyPromptCaching`, `packages/llm/src/prompt-cache.ts`) with two `cache_control: {type: "ephemeral"}` breakpoints:
+
+- the last system block, which caches tools + system together and gives other steps of the same agent a read point;
+- the last cacheable block of the newest message (walking back past `thinking` blocks), which moves forward every turn so the next turn reads the whole conversation so far.
+
+Caller-placed markers are kept and the total never exceeds the API's four. Earlier blocks, including thinking blocks and their signatures, go out exactly as the API returned them, so the prefix is byte-identical between turns. The agent loop turns this on; one-shot `chat()` calls leave it off, since a cache write nobody reads costs 1.25x. Prompts under the model's minimum (512 tokens on the Claude 5.5 models) are not cached and do not error. Bedrock (`cachePoint`) is not wired yet.
 
 ## Embeddings
 
@@ -192,6 +191,6 @@ The Memory skills currently insert documents into `memory_documents` without pop
 
 ## What we deliberately do not abstract
 
-- **Per-provider safety/system features** (Anthropic prompt caching markers, OpenAI strict function-call mode) when they materially help. We expose them via LangChain's provider options, not via a lowest-common-denominator wrapper.
+- **Per-provider safety/system features** (Anthropic prompt caching markers, OpenAI strict function-call mode) when they materially help. We expose them per provider (see Prompt caching above), not via a lowest-common-denominator wrapper.
 - **Token counting**. Each provider's tokenizer is its own; we trust the `usage_metadata` returned with the response and don't pre-count.
 - **Fine-tuning / batch APIs**. Out of scope.

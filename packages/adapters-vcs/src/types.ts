@@ -5,6 +5,43 @@ export interface ConnectedRepoRef {
   defaultBranch: string;
 }
 
+/**
+ * Down-scoping for minted installation tokens. GitHub tokens are limited
+ * to the connected repository and to the permissions the operation
+ * needs; adapters with static tokens (GitLab / Gitea) ignore it.
+ */
+export interface InstallationTokenScope {
+  /** Numeric provider repository id (preferred). */
+  repoId?: string;
+  /** `owner/name`; used when `repoId` is unknown. */
+  repoFullName?: string;
+  /** e.g. `{ contents: 'read' }`. */
+  permissions?: Record<string, 'read' | 'write'>;
+}
+
+export interface CommitOpts {
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  signoff?: boolean;
+  /**
+   * Called with the actually-staged paths (after `git add -A`) before
+   * the commit is created; throw to refuse. The commit contains exactly
+   * the index the guard inspected.
+   */
+  guardStagedPaths?: (paths: string[]) => void | Promise<void>;
+}
+
+export interface PushOpts {
+  /** Branches that must never be pushed (base / default / release). */
+  protectedBranches?: readonly string[];
+  /**
+   * Allow branch names outside the `mergecrew/` namespace. Only for
+   * supervisor flows whose branch names are generated in code.
+   */
+  allowAnyBranchPrefix?: boolean;
+}
+
 export interface PullRequestOpts {
   head: string;
   base: string;
@@ -19,6 +56,9 @@ export interface PullRequest {
   branch: string;
   state: 'open' | 'closed' | 'merged';
 }
+
+/** A PR's state on the host. `draft` is an open PR marked as a draft. */
+export type PullRequestState = 'open' | 'draft' | 'closed' | 'merged';
 
 export interface MergeOpts {
   method: 'merge' | 'squash' | 'rebase';
@@ -69,6 +109,74 @@ export interface PostReviewOpts {
   body: string;
   /** Optional inline comments. Empty/unset is fine. */
   comments?: InlineReviewComment[];
+}
+
+/** One CI check run on a PR's head commit. */
+export interface CiCheck {
+  name: string;
+  /** Workflow name for GitHub Actions runs; null for other check apps. */
+  workflowName: string | null;
+  status: 'queued' | 'in_progress' | 'completed';
+  /** Lower-case GitHub conclusion (`success`, `failure`, …); null while running. */
+  conclusion: string | null;
+  url: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** Overall CI state of a PR's head commit, derived from its check runs. */
+export type CiState = 'passing' | 'failing' | 'pending' | 'none';
+
+export interface CiSummary {
+  state: CiState;
+  /** Latest run per check name (re-runs replace earlier attempts). */
+  checks: CiCheck[];
+}
+
+/**
+ * Live read-only view of a PR, used by the changeset pages to show
+ * state, size and CI without storing GitHub's copy of it.
+ */
+export interface PullRequestSnapshot {
+  number: number;
+  title: string;
+  url: string;
+  state: 'open' | 'closed' | 'merged';
+  isDraft: boolean;
+  createdAt: string | null;
+  mergedAt: string | null;
+  closedAt: string | null;
+  headBranch: string;
+  baseBranch: string;
+  headSha: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Null when CI could not be read (e.g. the App has no checks permission). */
+  ci: CiSummary | null;
+}
+
+export interface PullRequestCommit {
+  sha: string;
+  headline: string;
+  body: string;
+  committedAt: string | null;
+  url: string | null;
+}
+
+export interface PullRequestFileStat {
+  path: string;
+  additions: number;
+  deletions: number;
+  /** Lower-case GitHub change type: added, modified, deleted, renamed, copied, changed. */
+  changeType: string;
+}
+
+/** Snapshot plus the body, commits and per-file stats for the detail page. */
+export interface PullRequestDetail extends PullRequestSnapshot {
+  body: string | null;
+  commits: PullRequestCommit[];
+  files: PullRequestFileStat[];
 }
 
 /**
@@ -129,7 +237,7 @@ export interface VcsProvider {
   readonly id: 'github' | 'gitlab' | 'gitea';
 
   cloneIntoWorkspace(repo: ConnectedRepoRef, ref: string, dest: string): Promise<void>;
-  fetchUpdate(workspace: string, ref: string): Promise<void>;
+  fetchUpdate(workspace: string, ref: string, repo: ConnectedRepoRef): Promise<void>;
 
   /**
    * Mint a short-lived clone-capable token for the given installation
@@ -143,16 +251,32 @@ export interface VcsProvider {
    * throw `not implemented` until their BYO story lands; the
    * supervisor falls back to the host-side bootstrap for those.
    */
-  getInstallationToken(installationId: string): Promise<string>;
+  getInstallationToken(installationId: string, scope?: InstallationTokenScope): Promise<string>;
 
+  /**
+   * Create `name` from `fromRef`. `fromRef` is resolved against an
+   * allowlist (HEAD, local branches, origin/<branch>); both values are
+   * validated so they can never be interpreted as git options.
+   */
   createBranch(workspace: string, name: string, fromRef: string): Promise<void>;
-  commit(
-    workspace: string,
-    opts: { message: string; authorName: string; authorEmail: string; signoff?: boolean },
-  ): Promise<string>;
-  push(workspace: string, branch: string): Promise<void>;
+  commit(workspace: string, opts: CommitOpts): Promise<string>;
+  /**
+   * Push `refs/heads/<branch>` to the same ref on `repo`. Auth is passed
+   * for this invocation only (never persisted). Refuses protected
+   * branches and, unless `allowAnyBranchPrefix`, anything outside
+   * `mergecrew/`.
+   */
+  push(workspace: string, branch: string, repo: ConnectedRepoRef, opts?: PushOpts): Promise<void>;
 
   openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest>;
+  /**
+   * Trusted-only intake for pull requests (GitHub): throws unless the PR
+   * was opened by someone with write access (or the mergecrew App), or
+   * carries the approval label applied by such a person. Agent skills
+   * that act on a PR by number call this first. Adapters without it
+   * don't enforce intake.
+   */
+  assertPullRequestEligible?(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
   commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void>;
   /**
    * Post a structured PR review (#419, V2.al). Used by the runner to
@@ -178,6 +302,18 @@ export interface VcsProvider {
   closePullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
 
   listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]>;
+  /**
+   * Current state of a set of PRs by number, for list views (#958) that
+   * show "PR #31 · merged". Reads the repo's PR list newest first and
+   * stops once every requested number is found or a page cap is hit, so
+   * a page of runs costs one or two API calls. PRs it doesn't find are
+   * left out. Adapters without it return nothing and callers fall back
+   * to what they stored.
+   */
+  getPullRequestStates?(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>>;
   getDefaultBranch(repo: ConnectedRepoRef): Promise<string>;
   getFileAt(repo: ConnectedRepoRef, ref: string, path: string): Promise<{ contentBase64: string }>;
   getPullRequestFiles(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestFile[]>;

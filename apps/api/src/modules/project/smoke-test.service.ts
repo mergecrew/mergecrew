@@ -2,11 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
-import { GitHubActionsProvider } from '@mergecrew/adapters-deploy';
+import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
+import { githubActionsProviderForOrg } from '../../common/github-actions-provider.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 export interface SmokeTestResult {
@@ -73,11 +74,9 @@ export class SmokeTestService {
       );
     }
 
-    const vcs = new GitHubProvider(creds);
-    const deploy = new GitHubActionsProvider({
-      appId: creds.appId,
-      privateKey: creds.privateKey,
-    });
+    // Both providers refuse installations not bound to this org.
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, creds);
+    const deploy = githubActionsProviderForOrg(this.prisma, t.organizationId, creds);
 
     const branch = `mergecrew-smoke/${new Date().toISOString().replace(/[:.]/g, '-')}`;
     const correlationId = `smoke-${Date.now().toString(36)}`;
@@ -106,7 +105,20 @@ export class SmokeTestService {
         authorName: 'Mergecrew Smoke',
         authorEmail: 'smoke@mergecrew.dev',
       });
-      await vcs.push(workspace, branch);
+      // Code-generated branch name (not agent-chosen), so the
+      // `mergecrew/` namespace requirement is waived; the base branch is
+      // still refused.
+      await vcs.push(
+        workspace,
+        branch,
+        {
+          installationId: repo.installationId,
+          repoId: repo.repoId ?? undefined,
+          repoFullName: repo.repoFullName,
+          defaultBranch: baseBranch,
+        },
+        { allowAnyBranchPrefix: true, protectedBranches: [baseBranch] },
+      );
       const pr = await vcs.openPullRequest(
         {
           installationId: repo.installationId,

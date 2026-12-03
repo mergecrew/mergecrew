@@ -13,6 +13,8 @@ import { defaultConfig } from './default.js';
  *   - agents: union by ref-key, project entry replaces base entry
  *   - skills: union by skill-name, project entry replaces base entry
  *   - human_gates: project value replaces base value when present
+ *   - runner, build, budgetProfiles: project-only blocks, carried over
+ *     as-is (the default lifecycle defines none of them)
  *
  * The merge is shallow within each entry (whole agent/workflow/skill swaps),
  * not deep-merge of fields. Users that want a partial agent override should
@@ -33,5 +35,8 @@ export function mergeWithDefault(project: MergecrewConfig): MergecrewConfig {
     },
     agents: { ...base.agents, ...project.agents },
     skills: { ...base.skills, ...project.skills },
+    ...(project.runner ? { runner: project.runner } : {}),
+    ...(project.build ? { build: project.build } : {}),
+    ...(project.budgetProfiles ? { budgetProfiles: project.budgetProfiles } : {}),
   };
 }

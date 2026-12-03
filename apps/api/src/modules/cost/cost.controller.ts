@@ -22,7 +22,7 @@ export class CostController {
           select
             date_trunc('day', occurred_at) as day,
             sum(usd_estimate)::float as usd,
-            sum(input_tokens + output_tokens)::int as tokens,
+            sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens)::int as tokens,
             (select kind from llm_providers p where p.id = i.provider_id) as provider_kind,
             model_id
           from llm_invocations i
@@ -52,7 +52,7 @@ export class CostController {
           select
             date_trunc('day', occurred_at) as day,
             sum(usd_estimate)::float as usd,
-            sum(input_tokens + output_tokens)::int as tokens
+            sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens)::int as tokens
           from llm_invocations
           where organization_id = ${t.organizationId}::uuid
             and project_id = ${project.id}::uuid
@@ -75,7 +75,11 @@ export class CostController {
       }),
     );
     const totalUsd = rows.reduce((s, r) => s + Number(r.usdEstimate), 0);
-    const totalTokens = rows.reduce((s, r) => s + r.inputTokens + r.outputTokens, 0);
+    // input_tokens is the uncached part; cache reads/writes are the rest of the prompt.
+    const totalTokens = rows.reduce(
+      (s, r) => s + r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens,
+      0,
+    );
     return { totalUsd, totalTokens, items: rows };
   }
 }

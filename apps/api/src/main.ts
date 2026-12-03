@@ -5,24 +5,44 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule } from '@nestjs/swagger';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { AppModule } from './app.module.js';
 import { buildOpenApiDocumentConfig } from './openapi-config.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { PrismaService } from './common/prisma.service.js';
 import { stampUserContextOnRequest } from './common/tenant-context.service.js';
-import { API_KEY_PREFIX, hashToken } from './modules/api-key/api-key.service.js';
+import { API_KEY_PREFIX, apiKeyCreatorStillAuthorized, hashToken } from './modules/api-key/api-key.service.js';
+import { assertProductionSecrets, jwtSecret } from './common/secrets.js';
+import { checkSessionToken, isMfaChallengeRoute } from './common/session-token.js';
+import {
+  ORG_SLUG_RE,
+  enableCaseSensitiveRouting,
+  isAuthedIntegrationPath as isAuthedIntegrationRoute,
+  isMePath as isMeRoute,
+  isOrgPath as isOrgRoute,
+} from './common/auth-paths.js';
 import {
   httpRequestDurationSeconds,
   httpRequestsTotal,
   initMetrics,
+  routeLabel,
 } from './modules/health/metrics.js';
 import type { Request, Response, NextFunction } from 'express';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  // Fail closed before anything else: no production boot with missing or
+  // publicly known JWT / BFF / KMS secrets.
+  assertProductionSecrets();
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
   });
+  // Caddy is the single reverse proxy in front of the API (and the web BFF
+  // forwards the browser's address on its server-side calls), so trust
+  // exactly one hop: req.ip is then the real client for rate limiting.
+  app.set('trust proxy', 1);
+  // `/V1/orgs/...` must not reach `/v1/orgs/...` controllers.
+  enableCaseSensitiveRouting(app);
 
   // Metrics: initialize registry + default node/process collectors. The
   // request-timing middleware below feeds the per-route histogram +
@@ -36,10 +56,10 @@ async function bootstrap() {
     const startNs = process.hrtime.bigint();
     res.on('finish', () => {
       const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
-      // Use `req.route?.path` when NestJS resolved a controller route, fall
-      // back to a normalized path so we don't unbounded-cardinality the
-      // labels with raw `/v1/orgs/abc-123` ids.
-      const route = (req as Request & { route?: { path?: string } }).route?.path ?? normalizeRoute(req.path);
+      // Use `req.route?.path` (the route template) when NestJS resolved a
+      // controller route. Unmatched requests share one fixed label so a
+      // path scan can't grow the series count without bound.
+      const route = routeLabel(req as Request & { route?: { path?: unknown } });
       const status = `${Math.floor(res.statusCode / 100)}xx`;
       const labels = { method: req.method, route, status };
       httpRequestsTotal.inc(labels);
@@ -56,10 +76,12 @@ async function bootstrap() {
   });
 
   // Tenant middleware: registered as plain Express middleware so the path
-  // matching is reliable. Resolves user from Bearer JWT (or x-mergecrew-user-id
-  // header in dev) and, for org-scoped paths, the membership and role.
+  // matching is reliable. Resolves user from the Bearer JWT only and, for
+  // org-scoped paths, the membership and role. Identity is never taken from a
+  // client-supplied header: an `x-mergecrew-user-id` fallback here let any
+  // caller act as any user whose id they knew.
   const prisma = app.get(PrismaService);
-  const jwt = new JwtService({ secret: process.env.JWT_SECRET ?? 'dev-secret' });
+  const jwt = new JwtService({ secret: jwtSecret() });
 
   app.use(async (req: Request, res: Response, next: NextFunction) => {
     // Routes requiring an authenticated user but not necessarily a tenant:
@@ -68,9 +90,11 @@ async function bootstrap() {
     // org-path-scoped (the org slug comes from the `org` query param),
     // but it needs `this.tenant.user()` to mint the state HMAC. The
     // matching callback path stays public so GitHub's redirect can land.
-    const isOrgPath = /^\/v1\/orgs(\/|$)/.test(req.path);
-    const isMePath = /^\/v1\/me(\/|$)/.test(req.path);
-    const isAuthedIntegrationPath = req.path === '/v1/integrations/github/install';
+    // Matching is case-insensitive (see common/auth-paths.ts) so `/V1/...`
+    // can't skip authentication.
+    const isOrgPath = isOrgRoute(req.path);
+    const isMePath = isMeRoute(req.path);
+    const isAuthedIntegrationPath = isAuthedIntegrationRoute(req.path);
     if (!isOrgPath && !isMePath && !isAuthedIntegrationPath) {
       next();
       return;
@@ -91,7 +115,13 @@ async function bootstrap() {
           res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'invalid api key' } });
           return;
         }
-        const m = req.path.match(/^\/v1\/orgs\/([^/]+)/);
+        // Keys act on behalf of their creator: reject once the creator is
+        // no longer a member with at least the key's role.
+        if (!(await apiKeyCreatorStillAuthorized(prisma, row))) {
+          res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'invalid api key' } });
+          return;
+        }
+        const m = req.path.match(ORG_SLUG_RE);
         if (m) {
           const slug = decodeURIComponent(m[1]!);
           const org = await prisma.withSystem((tx) =>
@@ -128,30 +158,36 @@ async function bootstrap() {
       }
     }
 
-    let userId: string | undefined;
-    let mfaChallengedAt: Date | undefined;
-    if (bearer) {
-      try {
-        const decoded = jwt.verify<{ sub: string; mfa_at?: number }>(bearer);
-        userId = decoded.sub;
-        if (typeof decoded.mfa_at === 'number') {
-          mfaChallengedAt = new Date(decoded.mfa_at * 1000);
-        }
-      } catch {
-        // fall through
-      }
-    }
-    const cookieUid = req.headers['x-mergecrew-user-id'];
-    if (!userId && typeof cookieUid === 'string') userId = cookieUid;
-    if (!userId) {
-      res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'unauthorized' } });
+    // Signature, revocation (token version), and MFA-completion checks
+    // live in common/session-token.ts so whoami applies the same rules.
+    let session;
+    try {
+      session = await checkSessionToken({
+        jwt,
+        token: bearer,
+        allowMfaPending: isMfaChallengeRoute(req.method, req.path),
+        loadUser: (id) =>
+          prisma.withSystem((tx) =>
+            tx.user.findUnique({
+              where: { id },
+              select: { tokenVersion: true, mfaEnrolledAt: true },
+            }),
+          ),
+      });
+    } catch (err) {
+      next(err);
       return;
     }
+    if (!session.ok) {
+      res.status(401).json({ error: { code: session.code, message: session.message } });
+      return;
+    }
+    const { userId, mfaChallengedAt, mfaEnrolled } = session;
 
-    const m = req.path.match(/^\/v1\/orgs\/([^/]+)/);
+    const m = req.path.match(ORG_SLUG_RE);
     if (!m) {
       // /v1/me/* (or any other user-only route).
-      stampUserContextOnRequest(req, { userId, mfaChallengedAt });
+      stampUserContextOnRequest(req, { userId, mfaChallengedAt, mfaEnrolled });
       next();
       return;
     }
@@ -174,6 +210,7 @@ async function bootstrap() {
       stampUserContextOnRequest(req, {
         userId,
         mfaChallengedAt,
+        mfaEnrolled,
         tenant: {
           organizationId: org.id,
           organizationSlug: org.slug,
@@ -196,14 +233,6 @@ async function bootstrap() {
   await app.listen(port);
   // eslint-disable-next-line no-console
   console.log(`[api] listening on :${port}`);
-}
-
-// Collapse uuid / slug / numeric segments so the `route` label stays bounded.
-// Anything that survives matches a real route shape — `/v1/orgs/:slug/...`.
-function normalizeRoute(path: string): string {
-  return path
-    .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '/:uuid')
-    .replace(/\/\d+/g, '/:id');
 }
 
 bootstrap().catch((err) => {

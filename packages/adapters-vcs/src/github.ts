@@ -1,26 +1,70 @@
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
-import { execa } from 'execa';
 import crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {
+  assertPushableBranch,
+  basicAuth,
+  gitClone,
+  gitCommitAll,
+  gitCreateBranch,
+  gitFetch,
+  gitPush,
+  gitRevertToBranch,
+  type GitHttpAuth,
+} from './safe-git.js';
 import type {
+  CiCheck,
+  CiState,
+  CiSummary,
+  CommitOpts,
   ConnectedRepoRef,
   DispatchWorkflowOpts,
+  InstallationTokenScope,
+  PushOpts,
   FileChangeStatus,
   MergeOpts,
   MergeResult,
   MergedPullRequest,
   PostReviewOpts,
   PullRequest,
+  PullRequestDetail,
   PullRequestFile,
   PullRequestOpts,
+  PullRequestSnapshot,
+  PullRequestState,
   VcsEvent,
   VcsProvider,
 } from './types.js';
 import { parseUnifiedPatch } from './parse-patch.js';
+import {
+  GitHubTrustGate,
+  IneligibleGitHubItemError,
+  type GitHubIssueEvent,
+  type GitHubTrustPolicy,
+  type TrustCache,
+} from '@mergecrew/domain';
 
-interface GitHubProviderConfig {
+/**
+ * The only supported way to build a {@link GitHubProvider} outside this
+ * package. `authorizeInstallation` is mandatory: it runs before every
+ * installation-token mint and must throw for an installation that the
+ * caller's org doesn't own. Apps wire it to the org binding
+ * (`org_github_installations`); a repo-wide test fails on any other
+ * `new GitHubProvider(...)`.
+ */
+export function createBoundGitHubProvider(
+  cfg: GitHubProviderConfig & { authorizeInstallation: (installationId: string) => Promise<void> },
+): GitHubProvider {
+  if (typeof cfg.authorizeInstallation !== 'function') {
+    throw new Error('createBoundGitHubProvider: authorizeInstallation is required');
+  }
+  return new GitHubProvider(cfg);
+}
+
+export interface GitHubProviderConfig {
   appId: string;
   privateKey: string;
   clientId?: string;
@@ -34,6 +78,18 @@ interface GitHubProviderConfig {
    * github.com and GHES, so no other plumbing changes.
    */
   baseUrl?: string;
+  /**
+   * Called before every installation-token mint (clone, push, PR, API
+   * calls, `getInstallationToken`). Must throw when the installation is
+   * not allowed for the caller — the runner uses it to refuse
+   * installations that aren't bound to the repo's org.
+   */
+  authorizeInstallation?: (installationId: string) => Promise<void>;
+  /**
+   * Trusted-only intake for pull requests (see `@mergecrew/domain`
+   * github-trust): approval label + per-run permission cache.
+   */
+  trustPolicy?: GitHubTrustPolicy & { cache?: TrustCache };
 }
 
 export class GitHubProvider implements VcsProvider {
@@ -43,9 +99,13 @@ export class GitHubProvider implements VcsProvider {
   private privateKey: string;
   private apiUrl: string;
   private host: string;
+  private authorizeInstallation?: (installationId: string) => Promise<void>;
+  private trustPolicy: GitHubTrustPolicy & { cache?: TrustCache };
 
   constructor(cfg: GitHubProviderConfig) {
     this.appId = cfg.appId;
+    this.authorizeInstallation = cfg.authorizeInstallation;
+    this.trustPolicy = cfg.trustPolicy ?? {};
     this.privateKey = cfg.privateKey;
     const { apiUrl, host } = resolveBaseUrls(cfg.baseUrl);
     this.apiUrl = apiUrl;
@@ -65,84 +125,92 @@ export class GitHubProvider implements VcsProvider {
 
   // ─── tokens ─────────────────────────────────────────────────────────────
 
-  private async tokenFor(installationId: string): Promise<string> {
-    const r: any = await this.auth({ type: 'installation', installationId: Number(installationId) });
+  /**
+   * Mint an installation token. Every mint (clone, fetch, push, PR / API
+   * calls, `getInstallationToken`, revert) goes through here, so the
+   * `authorizeInstallation` binding check always runs first. When
+   * `scope` names a repository and/or permissions, the token is
+   * down-scoped to exactly that (GitHub enforces it server-side) — a
+   * leaked token cannot touch other repos in the customer's
+   * installation or exceed the operation's needs.
+   */
+  private async tokenFor(installationId: string, scope?: InstallationTokenScope): Promise<string> {
+    if (this.authorizeInstallation) await this.authorizeInstallation(installationId);
+    const req: Record<string, unknown> = { type: 'installation', installationId: Number(installationId) };
+    if (scope?.repoId && /^\d+$/.test(scope.repoId)) {
+      req.repositoryIds = [Number(scope.repoId)];
+    } else if (scope?.repoFullName) {
+      req.repositoryNames = [parseRepo(scope.repoFullName).name];
+    }
+    if (scope?.permissions) req.permissions = scope.permissions;
+    const r: any = await this.auth(req as any);
     return r.token;
   }
 
   /**
-   * Public access to the installation token (#550). Other GitHub-backed
-   * adapters in the runner — the GitHubIssuesProvider for the
-   * `tracker.list_issues` skill, the GitHubActionsProvider for deploys
-   * — need the same short-lived token the VCS provider mints. Exposing
-   * the path here keeps token minting centralized so a future swap to a
-   * different GH auth method only touches one place.
+   * Public access to an installation token (#550) for the runner's other
+   * GitHub-backed adapters. Callers should pass a `scope`; without one
+   * the token is installation-wide.
    */
-  async getInstallationToken(installationId: string): Promise<string> {
-    return this.tokenFor(installationId);
+  async getInstallationToken(installationId: string, scope?: InstallationTokenScope): Promise<string> {
+    return this.tokenFor(installationId, scope);
   }
 
-  private async kit(installationId: string): Promise<Octokit> {
-    const token = await this.tokenFor(installationId);
+  private async kit(repo: ConnectedRepoRef, permissions: Record<string, 'read' | 'write'>): Promise<Octokit> {
+    const token = await this.tokenFor(repo.installationId, scopeFor(repo, permissions));
     return new Octokit({ auth: token, baseUrl: this.apiUrl });
   }
 
-  private async cloneUrl(repoFullName: string, installationId: string): Promise<string> {
-    const token = await this.tokenFor(installationId);
-    return `https://x-access-token:${token}@${this.host}/${repoFullName}.git`;
+  private cleanUrl(repoFullName: string): string {
+    parseRepo(repoFullName);
+    return `https://${this.host}/${repoFullName}.git`;
+  }
+
+  private async gitAuth(repo: ConnectedRepoRef, permissions: Record<string, 'read' | 'write'>): Promise<GitHttpAuth> {
+    const token = await this.tokenFor(repo.installationId, scopeFor(repo, permissions));
+    return basicAuth(`https://${this.host}`, 'x-access-token', token);
   }
 
   // ─── workspace ──────────────────────────────────────────────────────────
+  //
+  // All workspace git goes through `safe-git` (minimal env, hooks /
+  // fsmonitor / filters disabled, repo config validated). The token is
+  // passed per invocation and never lands in `.git/config`.
 
   async cloneIntoWorkspace(repo: ConnectedRepoRef, ref: string, dest: string): Promise<void> {
-    await fs.mkdir(path.dirname(dest), { recursive: true });
-    const url = await this.cloneUrl(repo.repoFullName, repo.installationId);
-    await execa('git', ['clone', '--depth', '50', '--filter=blob:none', '--branch', ref, url, dest], {
-      stdio: 'inherit',
-      env: gitEnv(),
+    await gitClone({
+      cleanUrl: this.cleanUrl(repo.repoFullName),
+      ref,
+      dest,
+      auth: await this.gitAuth(repo, PERMS.read),
     });
   }
 
-  async fetchUpdate(workspace: string, ref: string): Promise<void> {
-    await execa('git', ['fetch', 'origin', ref], { cwd: workspace, env: gitEnv() });
+  async fetchUpdate(workspace: string, ref: string, repo: ConnectedRepoRef): Promise<void> {
+    await gitFetch(workspace, this.cleanUrl(repo.repoFullName), ref, await this.gitAuth(repo, PERMS.read));
   }
 
   async createBranch(workspace: string, name: string, fromRef: string): Promise<void> {
-    if (fromRef && fromRef !== 'HEAD') {
-      await execa('git', ['checkout', fromRef], { cwd: workspace, env: gitEnv() });
-    }
-    await execa('git', ['checkout', '-b', name], { cwd: workspace, env: gitEnv() });
+    await gitCreateBranch(workspace, name, fromRef);
   }
 
-  async commit(
-    workspace: string,
-    opts: { message: string; authorName: string; authorEmail: string; signoff?: boolean },
-  ): Promise<string> {
-    await execa('git', ['add', '-A'], { cwd: workspace, env: gitEnv() });
-    const args = ['commit', '-m', opts.message];
-    if (opts.signoff) args.push('--signoff');
-    await execa('git', args, {
-      cwd: workspace,
-      env: {
-        ...gitEnv(),
-        GIT_AUTHOR_NAME: opts.authorName,
-        GIT_AUTHOR_EMAIL: opts.authorEmail,
-        GIT_COMMITTER_NAME: opts.authorName,
-        GIT_COMMITTER_EMAIL: opts.authorEmail,
-      },
+  async commit(workspace: string, opts: CommitOpts): Promise<string> {
+    return gitCommitAll(workspace, opts);
+  }
+
+  async push(workspace: string, branch: string, repo: ConnectedRepoRef, opts: PushOpts = {}): Promise<void> {
+    // Validate before minting a write token.
+    if (!opts.allowAnyBranchPrefix) assertPushableBranch(branch, [...(opts.protectedBranches ?? []), repo.defaultBranch]);
+    await gitPush(workspace, this.cleanUrl(repo.repoFullName), branch, await this.gitAuth(repo, PERMS.push), {
+      ...opts,
+      protectedBranches: [...(opts.protectedBranches ?? []), repo.defaultBranch],
     });
-    const r = await execa('git', ['rev-parse', 'HEAD'], { cwd: workspace, env: gitEnv() });
-    return r.stdout.trim();
-  }
-
-  async push(workspace: string, branch: string): Promise<void> {
-    await execa('git', ['push', '-u', 'origin', branch], { cwd: workspace, env: gitEnv() });
   }
 
   // ─── PR operations ──────────────────────────────────────────────────────
 
   async openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
     const r = await kit.pulls.create({
       owner,
@@ -161,8 +229,53 @@ export class GitHubProvider implements VcsProvider {
     };
   }
 
+  /**
+   * Trusted-only intake for a PR: opened by someone with write access
+   * (or this App's bot), or approved with the label by such a person.
+   * Fail-closed on any API error.
+   */
+  async assertPullRequestEligible(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
+    const kit = await this.kit(repo, { pull_requests: 'read', issues: 'read', metadata: 'read' });
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const gate = new GitHubTrustGate(
+      {
+        getPermission: async (login) => {
+          const r = await kit.request('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
+            owner,
+            repo: name,
+            username: login,
+          });
+          const d = r.data as { role_name?: string | null; permission?: string | null };
+          return d.role_name ?? d.permission ?? null;
+        },
+        listIssueEvents: async (number) =>
+          (await kit.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', {
+            owner,
+            repo: name,
+            issue_number: number,
+            per_page: 100,
+          })) as GitHubIssueEvent[],
+      },
+      this.trustPolicy,
+      this.trustPolicy.cache,
+    );
+    let pr: any;
+    try {
+      pr = (await kit.pulls.get({ owner, repo: name, pull_number: prNumber })).data;
+    } catch {
+      throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
+    }
+    const e = await gate.eligibility({
+      number: prNumber,
+      user: pr.user,
+      author_association: pr.author_association,
+      labels: pr.labels,
+    });
+    if (!e.eligible) throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
+  }
+
   async commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
     await kit.issues.createComment({ owner, repo: name, issue_number: prNumber, body });
   }
@@ -172,7 +285,7 @@ export class GitHubProvider implements VcsProvider {
     prNumber: number,
     opts: PostReviewOpts,
   ): Promise<void> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
     // GitHub's review API takes uppercase events; map our union to it.
     const event =
@@ -206,7 +319,10 @@ export class GitHubProvider implements VcsProvider {
   }
 
   async markReadyForReview(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
-    const kit = await this.kit(repo.installationId);
+    // GitHub's markPullRequestReadyForReview mutation is FORBIDDEN for an
+    // installation token without contents:write, even with
+    // pull_requests:write.
+    const kit = await this.kit(repo, PERMS.markReady);
     const { owner, name } = parseRepo(repo.repoFullName);
     // Need the PR's node_id for the GraphQL mutation. REST PR object
     // exposes it on `data.node_id`.
@@ -232,7 +348,7 @@ export class GitHubProvider implements VcsProvider {
     prNumber: number,
     opts: MergeOpts,
   ): Promise<MergeResult> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.merge);
     const { owner, name } = parseRepo(repo.repoFullName);
     const r = await kit.pulls.merge({
       owner,
@@ -253,22 +369,23 @@ export class GitHubProvider implements VcsProvider {
     //   1) fetch the PR
     //   2) clone temp workspace, run `git revert <sha>` on the default branch, push
     //   3) open a PR
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.revert);
     const { owner, name } = parseRepo(repo.repoFullName);
     const pr = await kit.pulls.get({ owner, repo: name, pull_number: prNumber });
     const mergeSha = pr.data.merge_commit_sha;
     if (!mergeSha) throw new Error(`PR #${prNumber} not merged`);
     const branch = `mergecrew/revert-${prNumber}-${shortSha(mergeSha)}`;
 
-    const tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'mergecrew-revert-'));
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mergecrew-revert-'));
     try {
-      const url = await this.cloneUrl(repo.repoFullName, repo.installationId);
-      await execa('git', ['clone', '--depth', '50', url, tmp], { env: gitEnv() });
-      await execa('git', ['fetch', 'origin', repo.defaultBranch], { cwd: tmp, env: gitEnv() });
-      await execa('git', ['checkout', repo.defaultBranch], { cwd: tmp, env: gitEnv() });
-      await execa('git', ['checkout', '-b', branch], { cwd: tmp, env: gitEnv() });
-      await execa('git', ['revert', '--no-edit', '-m', '1', mergeSha], { cwd: tmp, env: gitEnv() });
-      await execa('git', ['push', '-u', 'origin', branch], { cwd: tmp, env: gitEnv() });
+      await gitRevertToBranch({
+        dir: path.join(tmp, 'repo'),
+        cleanUrl: this.cleanUrl(repo.repoFullName),
+        auth: await this.gitAuth(repo, PERMS.push),
+        baseBranch: repo.defaultBranch,
+        branch,
+        mergeSha,
+      });
 
       const r = await kit.pulls.create({
         owner,
@@ -285,13 +402,13 @@ export class GitHubProvider implements VcsProvider {
   }
 
   async closePullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
     await kit.pulls.update({ owner, repo: name, pull_number: prNumber, state: 'closed' });
   }
 
   async listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
     const r = await kit.pulls.list({ owner, repo: name, state: 'open', per_page: 50 });
     return r.data.map((p) => ({
@@ -302,8 +419,43 @@ export class GitHubProvider implements VcsProvider {
     }));
   }
 
+  async getPullRequestStates(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>> {
+    const out = new Map<number, PullRequestState>();
+    const wanted = new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0));
+    if (wanted.size === 0) return out;
+    const oldest = Math.min(...wanted);
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    // Newest first; PR numbers grow with creation time, so once a page
+    // ends at or below the oldest number we want, nothing further can match.
+    for (let page = 1; page <= GET_PR_STATES_MAX_PAGES; page++) {
+      const r = await kit.pulls.list({
+        owner,
+        repo: name,
+        state: 'all',
+        sort: 'created',
+        direction: 'desc',
+        per_page: 100,
+        page,
+      });
+      for (const p of r.data) {
+        if (!wanted.has(p.number)) continue;
+        out.set(
+          p.number,
+          p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
+        );
+      }
+      const last = r.data[r.data.length - 1];
+      if (r.data.length < 100 || out.size === wanted.size || (last && last.number <= oldest)) break;
+    }
+    return out;
+  }
+
   async getDefaultBranch(repo: ConnectedRepoRef): Promise<string> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
     const r = await kit.repos.get({ owner, repo: name });
     return r.data.default_branch;
@@ -314,7 +466,7 @@ export class GitHubProvider implements VcsProvider {
     ref: string,
     filepath: string,
   ): Promise<{ contentBase64: string }> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
     const r = await kit.repos.getContent({ owner, repo: name, path: filepath, ref });
     const data = r.data as any;
@@ -324,11 +476,32 @@ export class GitHubProvider implements VcsProvider {
     return { contentBase64: data.content };
   }
 
+  /**
+   * Every path in the repo at `ref` (one recursive tree call). GitHub
+   * cuts very large trees short and says so with `truncated`. Used by the
+   * "New task" context picker; read-only, repo-scoped token.
+   */
+  async listTree(
+    repo: ConnectedRepoRef,
+    ref: string,
+  ): Promise<{ entries: Array<{ path: string; type: 'file' | 'dir' }>; truncated: boolean }> {
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const r = await kit.git.getTree({ owner, repo: name, tree_sha: ref, recursive: 'true' });
+    const entries: Array<{ path: string; type: 'file' | 'dir' }> = [];
+    for (const e of r.data.tree) {
+      if (!e.path) continue;
+      if (e.type === 'tree') entries.push({ path: e.path, type: 'dir' });
+      else if (e.type === 'blob') entries.push({ path: e.path, type: 'file' });
+    }
+    return { entries, truncated: Boolean(r.data.truncated) };
+  }
+
   async getPullRequestFiles(
     repo: ConnectedRepoRef,
     prNumber: number,
   ): Promise<PullRequestFile[]> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
     // Paginate — large PRs return >100 files.
     const files = await kit.paginate(kit.pulls.listFiles, {
@@ -358,7 +531,10 @@ export class GitHubProvider implements VcsProvider {
   async listInstallationRepos(
     installationId: string,
   ): Promise<Array<{ repoId: string; repoFullName: string; defaultBranch: string; private: boolean }>> {
-    const kit = await this.kit(installationId);
+    // Installation-wide by necessity (it enumerates repos), but
+    // metadata-only.
+    const token = await this.tokenFor(installationId, { permissions: { metadata: 'read' } });
+    const kit = new Octokit({ auth: token, baseUrl: this.apiUrl });
     const repos = await kit.paginate(kit.apps.listReposAccessibleToInstallation, {
       per_page: 100,
     });
@@ -370,13 +546,90 @@ export class GitHubProvider implements VcsProvider {
     }));
   }
 
+  // ─── PR snapshots for the changeset pages ───────────────────────────────
+
+  /**
+   * State, size and CI for several PRs in one GraphQL request. Missing
+   * PRs are left out of the map. CI needs `checks: read`; if the App
+   * doesn't hold it, the token mint fails and we retry without CI, so
+   * `ci` comes back null instead of the whole call failing.
+   */
+  async getPullRequestSnapshots(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestSnapshot>> {
+    const numbers = [...new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0))].slice(0, 100);
+    const out = new Map<number, PullRequestSnapshot>();
+    if (numbers.length === 0) return out;
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const run = async (withChecks: boolean) => {
+      const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+      const fields = prSnapshotFields(withChecks);
+      const aliases = numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join('\n');
+      return graphqlPartial(kit, `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, { owner, name });
+    };
+    const { data, withChecks } = await withChecksFallback(run);
+    const repoNode = (data as any)?.repository ?? {};
+    for (const n of numbers) {
+      const node = repoNode[`pr${n}`];
+      if (node) out.set(n, toSnapshot(node, withChecks));
+    }
+    return out;
+  }
+
+  /**
+   * One PR with its body, commits (first 100) and per-file stats (first
+   * 100). Returns null when the PR doesn't exist.
+   */
+  async getPullRequestDetail(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestDetail | null> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) return null;
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const run = async (withChecks: boolean) => {
+      const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+      const query = `query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            ${prSnapshotFields(withChecks)}
+            body
+            commits(first: 100) { nodes { commit { oid messageHeadline messageBody committedDate url } } }
+            files(first: 100) { nodes { path additions deletions changeType } }
+          }
+        }
+      }`;
+      return graphqlPartial(kit, query, { owner, name, number: prNumber });
+    };
+    const { data, withChecks } = await withChecksFallback(run);
+    const node = (data as any)?.repository?.pullRequest;
+    if (!node) return null;
+    return {
+      ...toSnapshot(node, withChecks),
+      body: typeof node.body === 'string' ? node.body : null,
+      commits: (node.commits?.nodes ?? [])
+        .map((c: any) => c?.commit)
+        .filter(Boolean)
+        .map((c: any) => ({
+          sha: String(c.oid),
+          headline: String(c.messageHeadline ?? ''),
+          body: String(c.messageBody ?? ''),
+          committedAt: c.committedDate ?? null,
+          url: c.url ?? null,
+        })),
+      files: (node.files?.nodes ?? []).filter(Boolean).map((f: any) => ({
+        path: String(f.path),
+        additions: Number(f.additions ?? 0),
+        deletions: Number(f.deletions ?? 0),
+        changeType: String(f.changeType ?? 'modified').toLowerCase(),
+      })),
+    };
+  }
+
   // ─── promote engine helpers (#471) ──────────────────────────────────────
 
   async getMergedPullRequest(
     repo: ConnectedRepoRef,
     prNumber: number,
   ): Promise<MergedPullRequest> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
     const pr = await kit.pulls.get({ owner, repo: name, pull_number: prNumber });
     const mergeSha = pr.data.merge_commit_sha;
@@ -404,7 +657,7 @@ export class GitHubProvider implements VcsProvider {
     repo: ConnectedRepoRef,
     opts: DispatchWorkflowOpts,
   ): Promise<void> {
-    const kit = await this.kit(repo.installationId);
+    const kit = await this.kit(repo, PERMS.dispatch);
     const { owner, name } = parseRepo(repo.repoFullName);
     await kit.actions.createWorkflowDispatch({
       owner,
@@ -422,6 +675,8 @@ export class GitHubProvider implements VcsProvider {
     body: Buffer,
     secret: string,
   ): Promise<boolean> {
+    // Fail closed: an empty key would let anyone compute a valid HMAC.
+    if (!secret) return false;
     const sig = headers['x-hub-signature-256'] ?? headers['X-Hub-Signature-256'];
     if (!sig || !sig.startsWith('sha256=')) return false;
     const expected = crypto
@@ -502,18 +757,154 @@ function resolveBaseUrls(baseUrl: string | undefined): { apiUrl: string; host: s
   return { apiUrl, host };
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
+/**
+ * Minimal permission sets per operation. Requested on every mint so a
+ * token never carries more than the call needs (GitHub refuses to mint
+ * permissions the App does not hold, and silently drops none).
+ */
+const PERMS = {
+  read: { contents: 'read', pull_requests: 'read', metadata: 'read' },
+  readChecks: { contents: 'read', pull_requests: 'read', checks: 'read', metadata: 'read' },
+  push: { contents: 'write', metadata: 'read' },
+  prWrite: { pull_requests: 'write', contents: 'read', metadata: 'read' },
+  markReady: { pull_requests: 'write', contents: 'write', metadata: 'read' },
+  merge: { contents: 'write', pull_requests: 'write', metadata: 'read' },
+  revert: { pull_requests: 'write', contents: 'read', metadata: 'read' },
+  dispatch: { actions: 'write', contents: 'read', metadata: 'read' },
+} as const satisfies Record<string, Record<string, 'read' | 'write'>>;
+
+// ─── PR snapshot helpers ──────────────────────────────────────────────────
+
+function prSnapshotFields(withChecks: boolean): string {
+  const checks = withChecks
+    ? `commits(last: 1) { nodes { commit { oid checkSuites(first: 20) { nodes {
+         workflowRun { workflow { name } }
+         checkRuns(first: 30) { nodes { name status conclusion detailsUrl startedAt completedAt } }
+       } } } } }`
+    : 'commits(last: 1) { nodes { commit { oid } } }';
+  return `number title url state isDraft createdAt mergedAt closedAt
+    additions deletions changedFiles headRefName baseRefName ${checks}`;
+}
+
+/**
+ * GraphQL returns partial data plus `errors` when one aliased PR is
+ * missing; octokit throws in that case. Keep the data we did get.
+ */
+async function graphqlPartial(kit: Octokit, query: string, vars: Record<string, unknown>): Promise<unknown> {
+  try {
+    return await kit.graphql(query, vars);
+  } catch (err: any) {
+    if (err && typeof err === 'object' && err.data && typeof err.data === 'object') return err.data;
+    throw err;
+  }
+}
+
+async function withChecksFallback(
+  run: (withChecks: boolean) => Promise<unknown>,
+): Promise<{ data: unknown; withChecks: boolean }> {
+  try {
+    return { data: await run(true), withChecks: true };
+  } catch {
+    return { data: await run(false), withChecks: false };
+  }
+}
+
+function toSnapshot(node: any, withChecks: boolean): PullRequestSnapshot {
+  const rawState = String(node.state ?? '').toUpperCase();
+  const state: PullRequestSnapshot['state'] =
+    rawState === 'MERGED' || node.mergedAt ? 'merged' : rawState === 'CLOSED' ? 'closed' : 'open';
+  const head = node.commits?.nodes?.[0]?.commit ?? null;
+  let ci: CiSummary | null = null;
+  if (withChecks && head) {
+    const runs: CiCheck[] = [];
+    for (const suite of head.checkSuites?.nodes ?? []) {
+      const workflowName = suite?.workflowRun?.workflow?.name ?? null;
+      for (const r of suite?.checkRuns?.nodes ?? []) {
+        if (!r) continue;
+        runs.push({
+          name: String(r.name ?? 'check'),
+          workflowName,
+          status: checkStatus(r.status),
+          conclusion: r.conclusion ? String(r.conclusion).toLowerCase() : null,
+          url: r.detailsUrl ?? null,
+          startedAt: r.startedAt ?? null,
+          completedAt: r.completedAt ?? null,
+        });
+      }
+    }
+    ci = summarizeChecks(runs);
+  }
   return {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_SYSTEM: '/dev/null',
+    number: Number(node.number),
+    title: String(node.title ?? ''),
+    url: String(node.url ?? ''),
+    state,
+    isDraft: !!node.isDraft,
+    createdAt: node.createdAt ?? null,
+    mergedAt: node.mergedAt ?? null,
+    closedAt: node.closedAt ?? null,
+    headBranch: String(node.headRefName ?? ''),
+    baseBranch: String(node.baseRefName ?? ''),
+    headSha: head?.oid ? String(head.oid) : null,
+    additions: Number(node.additions ?? 0),
+    deletions: Number(node.deletions ?? 0),
+    changedFiles: Number(node.changedFiles ?? 0),
+    ci,
   };
 }
 
+function checkStatus(s: unknown): CiCheck['status'] {
+  const v = String(s ?? '').toUpperCase();
+  if (v === 'COMPLETED') return 'completed';
+  if (v === 'IN_PROGRESS') return 'in_progress';
+  return 'queued';
+}
+
+const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
+
+/**
+ * Collapse check runs into one CI state. Re-runs share a name, so only
+ * the latest run per (workflow, name) counts: a failure followed by a
+ * green re-run is passing.
+ */
+export function summarizeChecks(runs: CiCheck[]): CiSummary {
+  const latest = new Map<string, CiCheck>();
+  const ts = (c: CiCheck) => Date.parse(c.startedAt ?? c.completedAt ?? '') || 0;
+  for (const r of runs) {
+    const key = `${r.workflowName ?? ''}\u0000${r.name}`;
+    const prev = latest.get(key);
+    if (!prev || ts(r) >= ts(prev)) latest.set(key, r);
+  }
+  const checks = [...latest.values()];
+  let state: CiState = 'none';
+  if (checks.some((c) => c.status === 'completed' && c.conclusion && FAILING_CONCLUSIONS.has(c.conclusion))) {
+    state = 'failing';
+  } else if (checks.some((c) => c.status !== 'completed')) {
+    state = 'pending';
+  } else if (checks.length > 0) {
+    state = 'passing';
+  }
+  return { state, checks };
+}
+
+function scopeFor(
+  repo: ConnectedRepoRef,
+  permissions: Record<string, 'read' | 'write'>,
+): InstallationTokenScope {
+  return { repoId: repo.repoId, repoFullName: repo.repoFullName, permissions };
+}
+
+/** Page cap for getPullRequestStates: 3 x 100 newest PRs. */
+const GET_PR_STATES_MAX_PAGES = 3;
+
+const REPO_PART = /^[A-Za-z0-9_.-]+$/;
+
 function parseRepo(full: string): { owner: string; name: string } {
-  const [owner, name] = full.split('/');
-  if (!owner || !name) throw new Error(`invalid repoFullName: ${full}`);
+  const parts = full.split('/');
+  const [owner, name] = parts;
+  if (parts.length !== 2 || !owner || !name || !REPO_PART.test(owner) || !REPO_PART.test(name) || name === '.' || name === '..') {
+    throw new Error(`invalid repoFullName: ${full}`);
+  }
   return { owner, name };
 }
 

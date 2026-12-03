@@ -3,10 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execa, type ExecaError } from 'execa';
-import { GitHubProvider, type VcsProvider } from '@mergecrew/adapters-vcs';
+import { type ConnectedRepoRef, type VcsProvider } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, Prisma, type PromoteRun } from '@mergecrew/db';
 import { NotFoundError, ValidationError, interpolateTagPattern } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 interface ApprovedChangeset {
@@ -216,7 +217,7 @@ export class PromoteService {
       prNumber: r.prNumber as number,
     }));
 
-    const vcs = new GitHubProvider({
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, {
       appId: process.env.GITHUB_APP_ID!,
       privateKey: process.env.GITHUB_APP_PRIVATE_KEY!,
     });
@@ -293,7 +294,7 @@ export class PromoteService {
           });
           // Push the partial branch with whatever cleanly cherry-picked
           // before the conflict, so the user has something to look at.
-          await this.pushSafely(vcs, workspace, newBranch);
+          await this.pushSafely(vcs, workspace, newBranch, repoRef, releaseBranch);
           this.logger.warn(
             { runId: run.id, changesetId: d.id, prNumber: d.pr.number, err: errMsg(err) },
             'promote: cherry-pick conflict',
@@ -306,7 +307,7 @@ export class PromoteService {
         }
       }
 
-      await vcs.push(workspace, newBranch);
+      await vcs.push(workspace, newBranch, repoRef, { protectedBranches: [releaseBranch] });
 
       // Per-strategy trigger. Errors here aren't conflicts — they're
       // failures (push went through, but dispatch/tag didn't). The
@@ -387,9 +388,11 @@ export class PromoteService {
     vcs: VcsProvider,
     workspace: string,
     branch: string,
+    repoRef: ConnectedRepoRef,
+    releaseBranch: string,
   ): Promise<void> {
     try {
-      await vcs.push(workspace, branch);
+      await vcs.push(workspace, branch, repoRef, { protectedBranches: [releaseBranch] });
     } catch (err) {
       this.logger.warn(
         { branch, err: errMsg(err) },
@@ -423,7 +426,7 @@ export class PromoteService {
     const t = this.tenant.require();
     return this.prisma.withTenant(t.organizationId, (tx) =>
       tx.promoteRun.update({
-        where: { id },
+        where: { id, organizationId: t.organizationId },
         data: {
           status: patch.status,
           releaseRef: patch.releaseRef,
@@ -440,7 +443,7 @@ export class PromoteService {
   private async recordReleaseRef(id: string, releaseRef: string): Promise<void> {
     const t = this.tenant.require();
     await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.promoteRun.update({ where: { id }, data: { releaseRef } }),
+      tx.promoteRun.update({ where: { id, organizationId: t.organizationId }, data: { releaseRef } }),
     );
   }
 

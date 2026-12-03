@@ -65,6 +65,7 @@ export const STOCK_CODER_AGENT: AgentDefinition = {
   skills: [
     'repo.read_file',
     'repo.write_file',
+    'repo.edit_file',
     'repo.list_paths',
     'repo.search',
     'repo.git.commit',

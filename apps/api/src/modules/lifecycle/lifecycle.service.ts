@@ -109,6 +109,16 @@ export class LifecycleService {
         ...w,
         agents: (w.agents ?? []).filter((a: string) => a !== ref),
       }));
+      // …and from budget profile overrides, which must name known agents.
+      if (cfg.budgetProfiles) {
+        for (const profile of Object.values(cfg.budgetProfiles)) {
+          if (profile.agents?.[ref]) {
+            const agents = { ...profile.agents };
+            delete agents[ref];
+            profile.agents = agents;
+          }
+        }
+      }
     });
   }
 

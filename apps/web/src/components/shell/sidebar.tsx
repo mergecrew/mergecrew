@@ -201,6 +201,8 @@ export function ProjectSidebar({
       label: 'Workspace',
       items: [
         { label: 'Today', href: base },
+        { label: 'Live', href: `${base}/live` },
+        { label: 'Tasks', href: `${base}/tasks` },
         { label: 'Runs', href: `${base}/runs` },
         { label: 'Metrics', href: `${base}/metrics` },
         { label: 'Changesets', href: `${base}/changesets` },

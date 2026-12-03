@@ -17,11 +17,14 @@ import { SettingsLayout, Section } from '@/components/shell/settings-layout';
 import { LlmProvidersCard } from '@/components/llm-providers-card';
 import { LlmProfilesCard } from '@/components/llm-profiles-card';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 import { OrgGeneralForm } from './org-general-form';
 import { MembersSection } from './members-section';
 import { SlackWebhookForm } from './slack-webhook-form';
 import { AlertRoutesForm } from './alert-routes-form';
 import type { AlertRoutesResponse } from './alert-routes-actions';
+import { LocalTime } from '@/components/local-time';
 
 interface BudgetInfo {
   dailyBudgetUsd: number | null;
@@ -97,8 +100,15 @@ async function setEvalsAction(formData: FormData) {
   revalidatePath(`/orgs/${slug}/settings`);
 }
 
-export default async function OrgSettingsPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function OrgSettingsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { slug } = await params;
+  const returnTo = safeReturnTo(((await searchParams) ?? {}).returnTo, slug);
   const session = await requireSession();
   const [
     org,
@@ -154,6 +164,20 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
       () => ({ items: [] }) as AlertRoutesResponse,
     ),
   ]);
+  // Pending invitations are admin-only; skip the call for everyone else.
+  const invitations = canEdit
+    ? await api<{ items: unknown[] }>(`/v1/orgs/${slug}/invitations`, { session }).catch(() => ({
+        items: [] as unknown[],
+      }))
+    : { items: [] as unknown[] };
+  // Runner profile kind drives sidebar + section visibility (#844).
+  // Agent tokens (mca_…) only apply when kind=agent; hiding the nav
+  // for the other kinds removes the "what is this even for?" papercut.
+  const runnerProfile = await api<{ kind: string }>(
+    `/v1/orgs/${slug}/runner-profile`,
+    { session },
+  ).catch(() => ({ kind: 'none' as string }));
+  const showAgentTokens = runnerProfile.kind === 'agent';
   const monthlyPct =
     spendCap.monthlySpendCapUsd && spendCap.monthlySpendCapUsd > 0
       ? Math.min(100, (spendCap.monthToDateUsd / spendCap.monthlySpendCapUsd) * 100)
@@ -192,8 +216,10 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
         { id: 'slack', label: 'Slack notifications' },
         { id: 'alert-routes', label: 'Alert routing' },
         { id: 'api-keys', label: 'API keys' },
-        { id: 'runner-profile', label: 'Runner' },
-        { id: 'runner-agents', label: 'Runner agents' },
+        { id: 'runner-profile', label: 'Runner profile' },
+        ...(showAgentTokens
+          ? [{ id: 'runner-agents', label: 'Agent tokens' }]
+          : []),
         { id: 'audit-log', label: 'Audit log' },
       ],
     },
@@ -222,6 +248,8 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
           </span>
         }
       />
+
+      {returnTo && <ContinueSetupBanner href={returnTo} />}
 
       {showMfaNudge && (
         <div className="mb-6">
@@ -276,13 +304,27 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
           id="members"
           anchor="ORG · 002"
           title="Members"
-          desc="Org-level membership. Each project then has its own member subset and roles. Invite an existing Mergecrew user by email; pending invitations for new signups are tracked separately."
+          desc="Org-level membership. Each project then has its own member subset and roles. Invite anyone by email; they join after signing in with that address and accepting the invitation."
         >
           <MembersSection
             members={members.items as any}
+            invitations={invitations.items as any}
             canEdit={canEdit}
             currentUserId={session.userId ?? null}
             actions={{
+              revokeInvitation: async (id) => {
+                'use server';
+                try {
+                  await api(`/v1/orgs/${slug}/invitations/${id}`, {
+                    method: 'DELETE',
+                    session: await requireSession(),
+                  });
+                  revalidatePath(`/orgs/${slug}/settings`);
+                  return { ok: true } as const;
+                } catch (e: any) {
+                  return { ok: false, error: String(e?.message ?? e) } as const;
+                }
+              },
               invite: async (input) => {
                 'use server';
                 try {
@@ -349,6 +391,13 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                         label: input.label,
                         apiKey: input.apiKey || undefined,
                         endpoint: input.endpoint || undefined,
+                        ...(input.kind === 'bedrock'
+                          ? {
+                              awsAccessKeyId: input.awsAccessKeyId,
+                              awsSecretAccessKey: input.awsSecretAccessKey,
+                              awsRegion: input.awsRegion,
+                            }
+                          : {}),
                         capabilityOverrides:
                           input.models.length > 0 ? { models: input.models } : undefined,
                       }),
@@ -369,6 +418,9 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                         label: input.label,
                         endpoint: input.endpoint,
                         apiKey: input.apiKey,
+                        awsAccessKeyId: input.awsAccessKeyId,
+                        awsSecretAccessKey: input.awsSecretAccessKey,
+                        awsRegion: input.awsRegion,
                         capabilityOverrides:
                           input.models === null ? null : { models: input.models },
                       }),
@@ -699,7 +751,7 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
             </div>
             {evals.lastRanAt && (
               <p className="m-0 font-mono text-[11.5px] text-muted">
-                Last cron run: {new Date(evals.lastRanAt).toLocaleString()}
+                Last cron run: <LocalTime value={evals.lastRanAt} format="datetime" />
               </p>
             )}
             {canEdit ? (
@@ -792,7 +844,7 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
         <Section
           id="runner-profile"
           anchor="OPS · 012"
-          title="Runner"
+          title="Runner profile"
           desc={
             <>
               Pick which substrate runs this org&apos;s steps:{' '}
@@ -827,42 +879,44 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
           </Card>
         </Section>
 
-        <Section
-          id="runner-agents"
-          anchor="OPS · 013"
-          title="Runner agents"
-          desc={
-            <>
-              BYO runner agents (
-              <code className="font-mono text-[12px] text-ink">mca_…</code> tokens) for orgs whose
-              runner profile is <code className="font-mono text-[12px] text-ink">agent</code>.
-              Manage enrollment + revoke from here.
-            </>
-          }
-        >
-          <Card className="p-5">
-            <div className="flex items-baseline justify-between gap-3">
-              <p className="m-0 text-[13.5px] text-ink-2">
-                Enrol a new agent or rotate existing tokens.{' '}
-                <a
-                  href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline decoration-dotted underline-offset-2 hover:text-ink"
+        {showAgentTokens && (
+          <Section
+            id="runner-agents"
+            anchor="OPS · 013"
+            title="Agent tokens"
+            desc={
+              <>
+                BYO runner-agent tokens (
+                <code className="font-mono text-[12px] text-ink">mca_…</code>) — one per
+                host running <code className="font-mono text-[12px] text-ink">mergecrew/runner-agent</code>.
+                Manage enrollment + revoke from here.
+              </>
+            }
+          >
+            <Card className="p-5">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="m-0 text-[13.5px] text-ink-2">
+                  Enrol a new agent or rotate existing tokens.{' '}
+                  <a
+                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline decoration-dotted underline-offset-2 hover:text-ink"
+                  >
+                    Docs ↗
+                  </a>
+                </p>
+                <LinkButton
+                  href={`/orgs/${slug}/settings/runner-agents`}
+                  variant="ghost"
+                  size="sm"
                 >
-                  Docs ↗
-                </a>
-              </p>
-              <LinkButton
-                href={`/orgs/${slug}/settings/runner-agents`}
-                variant="ghost"
-                size="sm"
-              >
-                Manage →
-              </LinkButton>
-            </div>
-          </Card>
-        </Section>
+                  Manage →
+                </LinkButton>
+              </div>
+            </Card>
+          </Section>
+        )}
 
         <Section
           id="audit-log"
@@ -900,9 +954,8 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                       <div className="grid grid-cols-1 items-baseline gap-2 px-5 py-3 text-[13px] md:grid-cols-[170px_220px_1fr] md:gap-4">
                         <span
                           className="font-mono text-[11.5px] text-muted"
-                          title={new Date(e.occurredAt).toLocaleString()}
                         >
-                          {new Date(e.occurredAt).toLocaleString()}
+                          <LocalTime value={e.occurredAt} format="datetime" />
                         </span>
                         <span className="bg-accent-tint px-[8px] py-[2px] font-mono text-[10.5px] uppercase tracking-[0.06em] text-accent-deep">
                           {e.action}
@@ -969,7 +1022,7 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                   {telemetryRecent.items.map((ev, i) => (
                     <li key={`${ev.occurredAt}-${i}`} className="px-3 py-2 text-[12px]">
                       <span className="font-mono text-muted">
-                        {new Date(ev.occurredAt).toLocaleTimeString()}
+                        <LocalTime value={ev.occurredAt} />
                       </span>{' '}
                       <span className="font-mono text-ink">{ev.type}</span>
                     </li>

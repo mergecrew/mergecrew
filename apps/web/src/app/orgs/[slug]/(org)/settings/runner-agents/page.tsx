@@ -2,8 +2,10 @@ import { revalidatePath } from 'next/cache';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
+import Link from 'next/link';
 import { Card, Button } from '@/components/ui';
-import { CreatedSecretCallout } from '@/components/created-secret-callout';
+import { RunnerAgentSetupCallout } from '@/components/runner-agent-setup-callout';
+import { publicBaseUrl } from '@/lib/public-url';
 
 interface RunnerAgentSummary {
   id: string;
@@ -78,10 +80,14 @@ export default async function RunnerAgentsPage({
   const session = await requireSession();
   const canEdit = await hasRole(slug, session, 'admin');
 
-  const list = await api<{ items: RunnerAgentSummary[] }>(
-    `/v1/orgs/${slug}/runner-agents`,
-    { session },
-  );
+  const [list, profile, apiUrl] = await Promise.all([
+    api<{ items: RunnerAgentSummary[] }>(`/v1/orgs/${slug}/runner-agents`, { session }),
+    api<{ kind: string }>(`/v1/orgs/${slug}/runner-profile`, { session }).catch(() => ({
+      kind: 'none' as string,
+    })),
+    publicBaseUrl(),
+  ]);
+  const onAgentKind = profile.kind === 'agent';
 
   const { cookies } = await import('next/headers');
   const ck = await cookies();
@@ -92,7 +98,7 @@ export default async function RunnerAgentsPage({
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-6">
       <header>
-        <h1 className="text-xl font-semibold">Runner agents</h1>
+        <h1 className="text-xl font-semibold">Agent tokens</h1>
         <p className="text-sm text-zinc-500">
           Enrol the <code>mergecrew/runner-agent</code> container to execute this org&apos;s steps
           on your own machine or cloud account. Tokens look like{' '}
@@ -100,10 +106,31 @@ export default async function RunnerAgentsPage({
         </p>
       </header>
 
+      {!onAgentKind && (
+        <div className="rounded border border-warn bg-warn/15 p-3 text-sm text-ink">
+          <p className="m-0">
+            <strong>This page only applies when your runner profile is BYO agent.</strong>{' '}
+            Your org is currently on{' '}
+            <code className="font-mono text-[12px]">{profile.kind}</code>. Switch to{' '}
+            <em>BYO agent</em> on the{' '}
+            <Link
+              href={`/orgs/${slug}/settings/runner`}
+              className="text-accent underline-offset-[3px] hover:underline"
+            >
+              Runner profile page
+            </Link>{' '}
+            before enrolling tokens — otherwise any agents you start will sit idle,
+            since runs for this org route to the <code className="font-mono text-[12px]">{profile.kind}</code>{' '}
+            substrate instead.
+          </p>
+        </div>
+      )}
+
       {justIssued && (
-        <CreatedSecretCallout
-          secret={justIssued.token!}
-          label={`Runner-agent token for "${justIssued.a.name}"`}
+        <RunnerAgentSetupCallout
+          token={justIssued.token!}
+          agentName={justIssued.a.name}
+          apiUrl={apiUrl}
         />
       )}
 
@@ -134,6 +161,14 @@ export default async function RunnerAgentsPage({
 
       <Card>
         <h2 className="font-medium">Active agents</h2>
+        {list.items.length > 0 && (
+          <p className="mt-1 text-xs text-zinc-500">
+            The full <code>docker run</code> command + token are shown <strong>only once</strong>{' '}
+            at issuance (we hash the secret and discard the plaintext immediately). The{' '}
+            <code className="font-mono">mca_…</code> prefix below is for identification only —
+            it&apos;s not enough to run the agent. To get a fresh setup command, revoke + enrol again.
+          </p>
+        )}
         {list.items.length === 0 ? (
           <p className="mt-2 text-sm text-zinc-500">No agents enrolled yet.</p>
         ) : (

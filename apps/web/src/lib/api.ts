@@ -2,6 +2,8 @@
 // a BFF trust token + the user's email. In V1 dev we accept simple bearer JWT.
 
 import { notFound } from 'next/navigation';
+import { headers as requestHeaders } from 'next/headers';
+import { clientIpFromHeaders } from './auth-cookies';
 
 const API_BASE = process.env.API_BASE_URL ?? 'http://localhost:4000';
 
@@ -15,12 +17,15 @@ export interface Session {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  /** The API's own human-readable message (`error.message`), when it sent one. */
+  readonly apiMessage: string | null;
 
-  constructor(status: number, code: string | null, message: string) {
+  constructor(status: number, code: string | null, message: string, apiMessage: string | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.apiMessage = apiMessage;
   }
 }
 
@@ -35,10 +40,20 @@ export async function api<T>(
   const headers = new Headers(init.headers);
   if (init.session) {
     headers.set('authorization', `Bearer ${init.session.jwt}`);
-    headers.set('x-mergecrew-user-id', init.session.userId);
   }
   if (!headers.has('content-type') && init.body) {
     headers.set('content-type', 'application/json');
+  }
+  // Forward the browser's address so the API's per-IP rate limits key on
+  // the real client rather than the web container (the API trusts one
+  // proxy hop). Outside a request scope there is nothing to forward.
+  if (!headers.has('x-forwarded-for')) {
+    try {
+      const ip = clientIpFromHeaders(await requestHeaders());
+      if (ip) headers.set('x-forwarded-for', ip);
+    } catch {
+      /* no request context */
+    }
   }
   const r = await fetch(`${API_BASE}${path}`, { ...init, headers, cache: 'no-store' });
   if (!r.ok) {
@@ -47,7 +62,8 @@ export async function api<T>(
       body = await r.json();
     } catch {}
     const code = body?.error?.code ?? null;
-    throw new ApiError(r.status, code, `API ${r.status}: ${code ?? r.statusText}`);
+    const apiMessage = typeof body?.error?.message === 'string' ? body.error.message : null;
+    throw new ApiError(r.status, code, `API ${r.status}: ${code ?? r.statusText}`, apiMessage);
   }
   // Tolerate empty / 204 responses — NestJS serializes `null` returns as empty bodies.
   const text = await r.text();

@@ -7,20 +7,23 @@ import {
   chat,
   probeOllama,
   capabilitiesFor,
+  encodeBedrockCredential,
+  providerConfigFromRow,
 } from '@mergecrew/llm';
+import { assertSafeUrl, describeEgressError, SafeFetchError, UnsafeEgressError } from '@mergecrew/net';
 import type { ModelCapability } from '@mergecrew/domain';
 import { NotFoundError, ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
 
-function defaultProbeModel(kind: string): string | undefined {
+export function defaultProbeModel(kind: string): string | undefined {
   // Cheap, widely-available models for connectivity checks. Customers can
   // still override via the request body if these aren't available on
   // their account.
-  if (kind === 'anthropic') return 'claude-3-5-haiku-20241022';
+  if (kind === 'anthropic') return 'claude-haiku-5-5';
   if (kind === 'openai') return 'gpt-4o-mini';
-  if (kind === 'bedrock') return 'anthropic.claude-3-haiku-20240307-v1:0';
+  if (kind === 'bedrock') return 'global.anthropic.claude-haiku-5-5';
   if (kind === 'ollama') return 'qwen3:4b';
   return undefined;
 }
@@ -33,15 +36,75 @@ function defaultProbeModel(kind: string): string | undefined {
 //
 // Ollama is excluded because `createProvider` already auto-probes the
 // endpoint and discovers the real list of pulled models.
-function defaultModelsForKind(kind: string): string[] {
-  if (kind === 'anthropic') return ['claude-sonnet-4-5', 'claude-haiku-4-5'];
+export function defaultModelsForKind(kind: string): string[] {
+  if (kind === 'anthropic') return ['claude-sonnet-5-5', 'claude-haiku-5-5'];
   if (kind === 'openai') return ['gpt-4o', 'gpt-4o-mini'];
   if (kind === 'bedrock')
-    return [
-      'anthropic.claude-3-5-sonnet-20241022-v2:0',
-      'anthropic.claude-3-5-haiku-20241022-v1:0',
-    ];
+    // Bedrock serves these through inference profiles only (no bare
+    // on-demand model ID); `global.` works from every region.
+    return ['global.anthropic.claude-sonnet-5-5', 'global.anthropic.claude-haiku-5-5'];
   return [];
+}
+
+type ProviderKindInput = 'anthropic' | 'openai' | 'bedrock' | 'ollama';
+
+export interface AwsCredentialInput {
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
+  awsSessionToken?: string;
+  awsRegion?: string;
+}
+
+function hasAwsInput(input: AwsCredentialInput): boolean {
+  return Boolean(input.awsAccessKeyId || input.awsSecretAccessKey || input.awsSessionToken || input.awsRegion);
+}
+
+const ENDPOINT_NOT_ALLOWED =
+  'Endpoint is not allowed or could not be resolved. Use a publicly reachable http(s) URL.';
+
+/**
+ * Tenant-supplied Ollama endpoints are fetched server-side (probe, test,
+ * runner), so they're vetted at write time as well as on every request.
+ * Private/loopback endpoints need the operator opt-in
+ * (`MERGECREW_ALLOW_PRIVATE_EGRESS=1` or `MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS`).
+ */
+async function vetEndpoint(endpoint: string): Promise<void> {
+  try {
+    await assertSafeUrl(endpoint);
+  } catch {
+    throw new ValidationError(ENDPOINT_NOT_ALLOWED);
+  }
+}
+
+function encodeBedrockOrThrow(input: AwsCredentialInput): string {
+  try {
+    return encodeBedrockCredential({
+      accessKeyId: input.awsAccessKeyId,
+      secretAccessKey: input.awsSecretAccessKey,
+      sessionToken: input.awsSessionToken,
+      region: input.awsRegion,
+    });
+  } catch (e) {
+    throw new ValidationError((e as Error).message);
+  }
+}
+
+/**
+ * Reduce a provider-call failure to something safe to show the admin.
+ * Ollama endpoints are tenant-chosen, so nothing upstream-derived (status
+ * text, body, URL) is echoed for them; hosted-API providers talk to fixed
+ * vendor endpoints and their SDK messages ("invalid x-api-key") are kept,
+ * truncated.
+ */
+function describeProviderError(kind: string, e: unknown, timedOut: boolean): string {
+  if (timedOut) return 'timeout after 5s';
+  const chain: unknown[] = [];
+  for (let cur: unknown = e, i = 0; cur && i < 5; cur = (cur as { cause?: unknown }).cause, i++) chain.push(cur);
+  const egress = chain.find((c) => c instanceof UnsafeEgressError || c instanceof SafeFetchError);
+  if (egress) return describeEgressError(egress);
+  if (kind === 'ollama') return 'Request to the Ollama endpoint failed.';
+  const msg = String((e as { message?: unknown })?.message ?? e);
+  return msg.length > 300 ? `${msg.slice(0, 300)}…` : msg;
 }
 
 @Injectable()
@@ -72,17 +135,37 @@ export class LlmService {
     }));
   }
 
-  async createProvider(input: {
-    kind: 'anthropic' | 'openai' | 'bedrock' | 'ollama';
-    label: string;
-    apiKey?: string;
-    endpoint?: string;
-    capabilityOverrides?: Record<string, unknown>;
-  }) {
+  async createProvider(
+    input: {
+      kind: ProviderKindInput;
+      label: string;
+      apiKey?: string;
+      endpoint?: string;
+      capabilityOverrides?: Record<string, unknown>;
+    } & AwsCredentialInput,
+  ) {
     const t = this.tenant.require();
     if (!['anthropic', 'openai', 'bedrock', 'ollama'].includes(input.kind))
       throw new ValidationError('unknown provider kind');
-    const ciphertext = input.apiKey ? this.crypto.encrypt(input.apiKey) : null;
+
+    let ciphertext: Uint8Array<ArrayBuffer> | null = null;
+    if (input.kind === 'bedrock') {
+      // Bedrock is authorised with the tenant's own AWS credentials, never
+      // the deployment's. Require them up front.
+      if (input.apiKey) {
+        throw new ValidationError(
+          'Bedrock providers take an AWS access key ID, secret access key and region, not an API key.',
+        );
+      }
+      ciphertext = this.crypto.encrypt(encodeBedrockOrThrow(input));
+    } else {
+      if (hasAwsInput(input)) throw new ValidationError('AWS credentials are only valid for Bedrock providers.');
+      ciphertext = input.apiKey ? this.crypto.encrypt(input.apiKey) : null;
+    }
+    if (input.kind === 'ollama') {
+      if (!input.endpoint) throw new ValidationError('Ollama providers require an endpoint URL.');
+      await vetEndpoint(input.endpoint);
+    }
     let overrides = (input.capabilityOverrides ?? null) as Record<string, unknown> | null;
 
     // Auto-populate models when admin didn't provide any. Explicit user
@@ -155,28 +238,55 @@ export class LlmService {
       endpoint?: string | null;
       apiKey?: string | null;
       capabilityOverrides?: Record<string, unknown> | null;
-    },
+    } & AwsCredentialInput,
   ) {
     const t = this.tenant.require();
+    const row = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.llmProvider.findFirst({ where: { id, organizationId: t.organizationId } }),
+    );
+    if (!row) throw new NotFoundError();
     const data: Record<string, unknown> = {};
     if (input.label !== undefined) data.label = input.label;
-    if (input.endpoint !== undefined) data.endpoint = input.endpoint;
-    if (input.apiKey !== undefined) {
-      data.credentialCiphertext = input.apiKey === null ? null : this.crypto.encrypt(input.apiKey);
+    if (input.endpoint !== undefined) {
+      if (row.kind === 'ollama' && input.endpoint) await vetEndpoint(input.endpoint);
+      data.endpoint = input.endpoint;
+    }
+    if (row.kind === 'bedrock') {
+      if (input.apiKey) {
+        throw new ValidationError(
+          'Bedrock providers take an AWS access key ID, secret access key and region, not an API key.',
+        );
+      }
+      // Credentials are replaced as a set (key id + secret + region);
+      // omitting them keeps the stored set.
+      if (hasAwsInput(input)) data.credentialCiphertext = this.crypto.encrypt(encodeBedrockOrThrow(input));
+    } else {
+      if (hasAwsInput(input)) throw new ValidationError('AWS credentials are only valid for Bedrock providers.');
+      if (input.apiKey !== undefined) {
+        data.credentialCiphertext = input.apiKey === null ? null : this.crypto.encrypt(input.apiKey);
+      }
     }
     if (input.capabilityOverrides !== undefined) {
       data.capabilityOverrides = input.capabilityOverrides as any;
     }
-    return this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmProvider.update({ where: { id }, data }),
-    );
+    // Explicit org predicate on both the existence check and the write —
+    // never rely on RLS alone for cross-tenant isolation.
+    return this.prisma.withTenant(t.organizationId, async (tx) => {
+      const found = await tx.llmProvider.findFirst({
+        where: { id, organizationId: t.organizationId },
+        select: { id: true },
+      });
+      if (!found) throw new NotFoundError();
+      return tx.llmProvider.update({ where: { id, organizationId: t.organizationId }, data });
+    });
   }
 
   async deleteProvider(id: string) {
     const t = this.tenant.require();
-    await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmProvider.delete({ where: { id } }),
+    const { count } = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.llmProvider.deleteMany({ where: { id, organizationId: t.organizationId } }),
     );
+    if (count === 0) throw new NotFoundError();
   }
 
   /**
@@ -194,7 +304,7 @@ export class LlmService {
     );
     if (!row) throw new NotFoundError();
     if (row.kind !== 'ollama') {
-      return { ok: false, error: `probe is only supported for ollama providers (got ${row.kind})` };
+      return { ok: false, error: 'Probe is only supported for Ollama providers.' };
     }
     if (!row.endpoint) {
       return { ok: false, error: 'provider has no endpoint configured' };
@@ -206,7 +316,7 @@ export class LlmService {
     const merged = { ...existing, models: r.models };
     await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.llmProvider.update({
-        where: { id },
+        where: { id, organizationId: t.organizationId },
         data: { capabilityOverrides: merged as any },
       }),
     );
@@ -241,15 +351,10 @@ export class LlmService {
       };
     }
 
+    // Credentials (and, for Bedrock, region) come from the row only — no
+    // deployment-level AWS fallback.
     const registry = new ProviderRegistry([
-      {
-        id: row.id,
-        kind: row.kind as any,
-        apiKey: row.credentialCiphertext ? this.crypto.decrypt(row.credentialCiphertext) : '',
-        endpoint: row.endpoint ?? undefined,
-        awsRegion: process.env.BEDROCK_REGION ?? process.env.AWS_REGION ?? 'us-east-1',
-        models: declared,
-      },
+      { ...providerConfigFromRow(row, (b) => this.crypto.decrypt(b)), models: declared, capabilityOverrides: undefined },
     ]);
 
     const ac = new AbortController();
@@ -270,10 +375,8 @@ export class LlmService {
         latencyMs: r.latencyMs,
         reply: r.content.slice(0, 240),
       };
-    } catch (e: any) {
-      const msg = String(e?.message ?? e);
-      const reason = ac.signal.aborted ? 'timeout after 5s' : msg;
-      return { ok: false, error: reason };
+    } catch (e: unknown) {
+      return { ok: false, error: describeProviderError(row.kind, e, ac.signal.aborted) };
     } finally {
       clearTimeout(timeout);
     }
@@ -317,16 +420,22 @@ export class LlmService {
     if (input.name !== undefined) data.name = input.name;
     if (input.preferenceOrder !== undefined) data.preferenceOrder = input.preferenceOrder as any;
     if (input.capabilityRouting !== undefined) data.capabilityRouting = input.capabilityRouting as any;
-    return this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmProfile.update({ where: { id }, data }),
-    );
+    return this.prisma.withTenant(t.organizationId, async (tx) => {
+      const found = await tx.llmProfile.findFirst({
+        where: { id, organizationId: t.organizationId },
+        select: { id: true },
+      });
+      if (!found) throw new NotFoundError();
+      return tx.llmProfile.update({ where: { id, organizationId: t.organizationId }, data });
+    });
   }
 
   async deleteProfile(id: string) {
     const t = this.tenant.require();
-    await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmProfile.delete({ where: { id } }),
+    const { count } = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.llmProfile.deleteMany({ where: { id, organizationId: t.organizationId } }),
     );
+    if (count === 0) throw new NotFoundError();
   }
 
   /**
@@ -339,14 +448,7 @@ export class LlmService {
     const providers = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.llmProvider.findMany({ where: { organizationId: t.organizationId } }),
     );
-    const configs = providers.map((p) => ({
-      id: p.id,
-      kind: p.kind as any,
-      apiKey: p.credentialCiphertext ? this.crypto.decrypt(p.credentialCiphertext) : '',
-      endpoint: p.endpoint ?? undefined,
-      models: ((p.capabilityOverrides as any)?.models ?? []) as string[],
-      capabilityOverrides: p.capabilityOverrides as Record<string, Record<string, unknown>> | undefined,
-    }));
+    const configs = providers.map((p) => providerConfigFromRow(p, (b) => this.crypto.decrypt(b)));
     const registry = new ProviderRegistry(configs);
     const router = new CapabilityRouter(registry, new CircuitBreaker());
     const profiles = await this.listProfiles();

@@ -4,6 +4,8 @@ import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, LinkButton, PageHead } from '@/components/ui';
 import { SettingsLayout, Section } from '@/components/shell/settings-layout';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 import { GeneralForm } from './general-form';
 import { RepoForm } from './repo-form';
 import { TrackerForm } from './tracker-form';
@@ -22,6 +24,8 @@ import { RunnerSummary } from './runner-summary';
 import { EgressAllowlistForm } from './egress-allowlist-form';
 import { SlosForm } from './slos-form';
 import type { SloListResponse } from './slos-actions';
+import { LocalTime } from '@/components/local-time';
+import { DeleteDemoProjectButton } from '@/components/demo-project-buttons';
 
 const NAV = [
   {
@@ -81,10 +85,11 @@ export default async function ProjectSettings({
   searchParams,
 }: {
   params: Promise<{ slug: string; projectSlug: string }>;
-  searchParams: Promise<{ installation_id?: string; from?: string; tab?: string }>;
+  searchParams: Promise<{ installation_id?: string; from?: string; tab?: string; returnTo?: string }>;
 }) {
   const { slug, projectSlug } = await params;
   const sp = await searchParams;
+  const returnTo = safeReturnTo(sp.returnTo, slug);
   const installedInstallationId =
     sp.from === 'github_install' && sp.installation_id ? sp.installation_id : null;
   const session = await requireSession();
@@ -228,6 +233,15 @@ export default async function ProjectSettings({
             </LinkButton>
           </div>
         </Card>
+        {canEdit && (
+          <Card className="mt-6 space-y-3 p-5">
+            <h2 className="m-0 text-[15px] font-medium">Done exploring?</h2>
+            <p className="m-0 text-[13.5px] text-ink-2">
+              Delete the demo project to keep your project list tidy. Only the demo is removed.
+            </p>
+            <DeleteDemoProjectButton orgSlug={slug} />
+          </Card>
+        )}
       </main>
     );
   }
@@ -253,6 +267,8 @@ export default async function ProjectSettings({
           </span>
         }
       />
+
+      {returnTo && <ContinueSetupBanner href={returnTo} />}
 
       <SettingsLayout nav={NAV}>
         <Section
@@ -291,7 +307,12 @@ export default async function ProjectSettings({
           title="Issue tracker"
           desc="Lets discovery agents read issues and Bug Triage create new ones. The token is encrypted at rest as the project secret TRACKER_TOKEN."
         >
-          <TrackerForm slug={slug} projectSlug={projectSlug} initial={tracker ?? null} />
+          <TrackerForm
+            slug={slug}
+            projectSlug={projectSlug}
+            initial={tracker ?? null}
+            connectedRepoFullName={project.connectedRepo?.repoFullName ?? null}
+          />
         </Section>
 
         <Section
@@ -566,9 +587,8 @@ export default async function ProjectSettings({
                       <div className="grid grid-cols-1 items-baseline gap-2 px-5 py-3 text-[13px] md:grid-cols-[170px_220px_1fr] md:gap-4">
                         <span
                           className="font-mono text-[11.5px] text-muted"
-                          title={new Date(e.occurredAt).toLocaleString()}
                         >
-                          {new Date(e.occurredAt).toLocaleString()}
+                          <LocalTime value={e.occurredAt} format="datetime" />
                         </span>
                         <span className="bg-accent-tint px-[8px] py-[2px] font-mono text-[10.5px] uppercase tracking-[0.06em] text-accent-deep">
                           {e.action}

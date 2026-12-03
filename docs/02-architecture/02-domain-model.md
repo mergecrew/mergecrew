@@ -144,8 +144,20 @@ agents:
       - openai/gpt-5-codex
     skills: [repo.*, build.*, deploy.dev, deploy.status]
     do_not_touch: ["apps/*/src/auth/**", "apps/*/src/billing/payments/**"]
+  security_reviewer:                 # specialist reviewer: runs only when
+    kind: Reviewer                   # the change touches these paths
+    runWhen:
+      changedPaths: ["apps/*/src/auth/**"]
   # …
+budgetProfiles:                      # per-task budgets; a task picks one
+  default: {}                        # with a leading tag: "[research] …"
+  research:
+    run: { usd: 4 }
+    agents:
+      pm: { usd: 1 }
 ```
+
+`runWhen` and `budgetProfiles` are described in [`18-multi-agent.md`](../03-infrastructure/18-multi-agent.md#specialist-reviewers-conditional-agents).
 
 The shape is parsed into the domain entities at run start.
 

@@ -43,6 +43,20 @@
         ]
       }
     },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/v1/orgs": {
       "get": {
         "operationId": "OrgController_list",
@@ -61,6 +75,60 @@
         "parameters": [],
         "responses": {
           "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
+    "/v1/me/landing": {
+      "get": {
+        "operationId": "OrgController_landing",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/visit": {
+      "post": {
+        "operationId": "OrgController_visit",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/demo-project": {
+      "post": {
+        "operationId": "OrgController_addDemoProject",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      },
+      "delete": {
+        "operationId": "OrgController_deleteDemoProject",
+        "parameters": [],
+        "responses": {
+          "200": {
             "description": ""
           }
         },
@@ -370,6 +438,76 @@
         },
         "tags": [
           "RunnerProfile"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/invitations": {
+      "get": {
+        "operationId": "OrgInvitationController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "OrgInvitation"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/invitations/{id}": {
+      "delete": {
+        "operationId": "OrgInvitationController_revoke",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "OrgInvitation"
+        ]
+      }
+    },
+    "/v1/me/invitations": {
+      "get": {
+        "operationId": "MyInvitationController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "MyInvitation"
+        ]
+      }
+    },
+    "/v1/me/invitations/{id}/accept": {
+      "post": {
+        "operationId": "MyInvitationController_accept",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "MyInvitation"
+        ]
+      }
+    },
+    "/v1/me/invitations/{id}/decline": {
+      "post": {
+        "operationId": "MyInvitationController_decline",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "MyInvitation"
         ]
       }
     },
@@ -1335,6 +1473,34 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/live": {
+      "get": {
+        "operationId": "LiveController_snapshot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Live"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/live/stream": {
+      "get": {
+        "operationId": "LiveController_stream",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Live"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/projects/{projectSlug}/changesets": {
       "get": {
         "operationId": "ChangesetController_list",
@@ -1570,6 +1736,48 @@
       },
       "post": {
         "operationId": "IntentInboxController_create",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/options": {
+      "get": {
+        "operationId": "IntentInboxController_options",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/repo-tree": {
+      "get": {
+        "operationId": "IntentInboxController_repoTree",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IntentInbox"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/intent-inbox/{intentId}/cancel": {
+      "post": {
+        "operationId": "IntentInboxController_cancel",
         "parameters": [],
         "responses": {
           "201": {
@@ -2022,6 +2230,20 @@
         },
         "tags": [
           "GitHubApp"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/github/installations/confirm": {
+      "post": {
+        "operationId": "GitHubInstallationController_confirm",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "GitHubInstallation"
         ]
       }
     },

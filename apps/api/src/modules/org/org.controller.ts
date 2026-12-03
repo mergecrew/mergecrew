@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -13,10 +14,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { Throttle } from '@nestjs/throttler';
 import { OrgService } from './org.service.js';
 import { RoleGuard, RequireRole } from '../../common/role.guard.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
+import { InvitationService } from '../invitation/invitation.service.js';
+import { AUTH_STRICT_THROTTLE } from '../../common/throttle.js';
 
 @Controller('v1')
 export class OrgController {
@@ -24,6 +28,7 @@ export class OrgController {
     private orgs: OrgService,
     private tenant: TenantContextService,
     private telemetry: TelemetryService,
+    private invitations: InvitationService,
   ) {}
 
   @Get('orgs')
@@ -34,10 +39,57 @@ export class OrgController {
   }
 
   @Post('orgs')
-  async create(@Body() body: { name: string; slug: string }) {
+  async create(@Body() body: { name: string; slug: string; includeDemo?: boolean }) {
     const u = this.tenant.user();
     if (!u) throw new UnauthorizedException();
-    return this.orgs.create(u.userId, body.name, body.slug);
+    // The demo project is opt-in (#955): only an explicit `true` seeds it.
+    return this.orgs.create(u.userId, body.name, body.slug, {
+      includeDemo: body?.includeDemo === true,
+    });
+  }
+
+  /**
+   * Where the signed-in root should land this user (#955): the last org
+   * and project they opened, else the most recently active org, else
+   * their oldest org. Only orgs they are still a member of.
+   */
+  @Get('me/landing')
+  async landing() {
+    const u = this.tenant.user();
+    if (!u) throw new UnauthorizedException();
+    return this.orgs.landingFor(u.userId);
+  }
+
+  /**
+   * Record that the signed-in user just opened a page in this org
+   * (optionally a project page). Feeds `GET /v1/me/landing`. API keys
+   * aren't a person browsing, so their calls are a no-op.
+   */
+  @Post('orgs/:slug/visit')
+  @HttpCode(204)
+  async visit(@Param('slug') _slug: string, @Body() body: { projectSlug?: string | null } = {}) {
+    if (this.tenant.user()?.apiKeyId) return;
+    const projectSlug =
+      typeof body?.projectSlug === 'string' && body.projectSlug.length <= 100
+        ? body.projectSlug
+        : null;
+    await this.orgs.recordVisit(projectSlug);
+  }
+
+  /** Add the read-only demo project to this org on request (#955). */
+  @Post('orgs/:slug/demo-project')
+  @UseGuards(RoleGuard)
+  @RequireRole('operator')
+  async addDemoProject(@Param('slug') _slug: string) {
+    return this.orgs.addDemoProject();
+  }
+
+  /** Remove this org's demo project. Only ever touches `demo` projects (#955). */
+  @Delete('orgs/:slug/demo-project')
+  @UseGuards(RoleGuard)
+  @RequireRole('operator')
+  async deleteDemoProject(@Param('slug') _slug: string) {
+    return this.orgs.deleteDemoProject();
   }
 
   @Get('orgs/:slug')
@@ -61,6 +113,7 @@ export class OrgController {
   }
 
   @Post('orgs/:slug/members')
+  @Throttle(AUTH_STRICT_THROTTLE)
   @UseGuards(RoleGuard)
   @RequireRole('admin')
   async inviteMember(
@@ -72,7 +125,9 @@ export class OrgController {
     if (!['admin', 'operator', 'viewer'].includes(role)) {
       throw new BadRequestException('role must be admin | operator | viewer');
     }
-    return this.orgs.inviteMemberByEmail(body.email, role);
+    // Creates a pending invitation; same response whether or not the
+    // address has an account. Membership is created on acceptance.
+    return this.invitations.invite(body.email, role);
   }
 
   @Patch('orgs/:slug/members/:id')

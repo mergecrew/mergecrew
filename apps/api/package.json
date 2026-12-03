@@ -12,7 +12,7 @@
     "test": "jest --passWithNoTests"
   },
   "dependencies": {
-    "@langchain/core": "^1.1.48",
+    "@langchain/core": "^1.5.1",
     "@mergecrew/adapters-comms": "workspace:*",
     "@mergecrew/adapters-deploy": "workspace:*",
     "@mergecrew/adapters-tracker": "workspace:*",
@@ -21,6 +21,7 @@
     "@mergecrew/config-yaml": "workspace:*",
     "@mergecrew/db": "workspace:*",
     "@mergecrew/domain": "workspace:*",
+    "@mergecrew/net": "workspace:*",
     "@mergecrew/eventlog": "workspace:*",
     "@mergecrew/inception": "workspace:*",
     "@mergecrew/llm": "workspace:*",
@@ -43,6 +44,7 @@
     "otplib": "^12.0.1",
     "pino": "^10.3.1",
     "pino-pretty": "^11.2.2",
+    "prisma": "^7.8.0",
     "prom-client": "^15.1.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",

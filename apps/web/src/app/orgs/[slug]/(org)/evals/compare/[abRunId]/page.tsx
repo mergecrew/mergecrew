@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Chip } from '@/components/ui';
+import { LocalTime } from '@/components/local-time';
 
 interface EvalRun {
   id: string;
@@ -76,7 +77,7 @@ export default async function CompareEvalsPage({
         <div>
           <h1 className="text-xl font-semibold">A/B comparison</h1>
           <p className="text-sm text-zinc-500">
-            {new Date(data.abRun.startedAt).toLocaleString()} ·{' '}
+            <LocalTime value={data.abRun.startedAt} format="datetime" /> ·{' '}
             <code>{profileA?.name ?? 'A'}</code> vs <code>{profileB?.name ?? 'B'}</code>
           </p>
         </div>

@@ -1,17 +1,26 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { Logger } from 'pino';
-import { effectiveBaseBranch, withTenant } from '@mergecrew/db';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import {
+  effectiveBaseBranch,
+  installationAuthorizerForOrg,
+  isInstallationBoundToOrg,
+  withTenant,
+} from '@mergecrew/db';
 import {
   AutoPromoteRule,
+  applyBudgetProfile,
   autoPromoteMatches,
   checkBlastRadius,
   clampBudgetForRun,
+  evaluateRunWhen,
+  runBudgetReached,
   computeRiskScore,
+  isTrustedOrgId,
   parsePackageJsonDiff,
+  usesOperatorDeployCredentials,
   resolveAgentByRef,
+  ValidationError,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
   type BlastRadiusLimits,
@@ -22,7 +31,6 @@ import {
   type TestSummary,
 } from '@mergecrew/domain';
 
-const execFileAsync = promisify(execFile);
 import { parseTestOutput, mergeIntoSummary } from './test-summary.js';
 import { computeRiskChip, type RiskLevel } from './risk-chip.js';
 import { Eventlog } from '@mergecrew/eventlog';
@@ -33,6 +41,8 @@ import {
   chat as chatLlm,
   estimateUsd,
   priceFor,
+  promptTokens,
+  providerConfigFromRow,
   type LlmProfile,
 } from '@mergecrew/llm';
 import {
@@ -40,15 +50,21 @@ import {
   buildHttpSkill,
   SkillExecutor,
   buildPolicyEngineFromEnv,
-  HIGH_IMPACT_SKILLS,
+  isHighImpactSkill,
+  isProductionEnv,
+  registerKnownSecret,
+  assertNoSecrets,
+  runBranchName,
   type SkillExecutionContext,
 } from '@mergecrew/skills';
+import { gitStageAllAndList } from '@mergecrew/adapters-vcs';
+import { checkDeployAllowed, getLocalBranchStats, scanChangesetBeforePush } from './git-gates.js';
 import type { SandboxDriver, SandboxHandle } from '@mergecrew/sandbox-driver';
-import { GitHubProvider, getGitHubAppCredentials, type VcsProvider } from '@mergecrew/adapters-vcs';
+import { GitHubProvider, createBoundGitHubProvider, getGitHubAppCredentials, type VcsProvider } from '@mergecrew/adapters-vcs';
 import {
   AwsDirectProvider,
   ExternalCiProvider,
-  GitHubActionsProvider,
+  createBoundGitHubActionsProvider,
   VercelProvider,
   NetlifyProvider,
   RenderProvider,
@@ -56,8 +72,27 @@ import {
 } from '@mergecrew/adapters-deploy';
 import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-tracker';
 
+import { skillOutput } from './skill-output.js';
+import { mintTrackerInstallationToken } from './tracker-token.js';
+import { intakePolicyForRun } from './intake.js';
+import {
+  allApplicableReviewersApproved,
+  changedPathsForRun,
+  closeRunChangesetsForBudget,
+  loadRunSpend,
+  resolveRunBudgetProfile,
+  runBudgetStopReason,
+  skipStepForRunWhen,
+} from './run-gates.js';
+import { claimQueuedIntent, contextPathsInstruction } from './intent-claim.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
+/**
+ * Status the orchestrator writes on a finished agent step. Prior-step
+ * lookups filter on it (#882: they used `'completed'`, the loop outcome
+ * kind, so the Coder never saw the plan and engineers never saw the spec).
+ */
+const STEP_DONE = 'done';
 import { CompositeCommsProvider, emailConfigFromEnv } from '@mergecrew/adapters-comms';
 import {
   runAgentStep,
@@ -232,14 +267,13 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     tx.llmProfile.findMany({ where: { organizationId } }),
   );
 
+  // Credentials — and for Bedrock the region — come from the tenant's
+  // provider row only. A Bedrock provider without stored credentials fails
+  // closed instead of using this host's ambient AWS credentials.
   const registry = new ProviderRegistry(
     llmProviders.map((p) => ({
-      id: p.id,
-      kind: p.kind as any,
-      apiKey: p.credentialCiphertext ? decryptDevOnly(p.credentialCiphertext) : undefined,
-      endpoint: p.endpoint ?? undefined,
-      awsRegion: process.env.BEDROCK_REGION ?? process.env.AWS_REGION ?? 'us-east-1',
-      models: ((p.capabilityOverrides as any)?.models ?? []) as string[],
+      ...providerConfigFromRow(p, decryptDevOnly),
+      capabilityOverrides: undefined,
     })),
   );
   const router = new CapabilityRouter(registry, new CircuitBreaker());
@@ -326,39 +360,56 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // driver.start() and emit a SANDBOX_STARTED timeline event so the
   // bake-report can compare process vs docker cold-start overhead
   // without depending on pino log shipping.
-  const sandboxStartedAt = Date.now();
-  const sandbox: SandboxHandle = await driver.start({
-    runId,
-    projectId,
-    organizationId,
-    workspacePath,
-    image: sandboxImage,
-    resources: sandboxResources,
-    cacheMounts,
-    egressAllowlist: sandboxEgressAllow,
-  });
-  const sandboxColdStartMs = Date.now() - sandboxStartedAt;
-  await eventlog.emit({
-    organizationId,
-    projectId,
-    dailyRunId: runId,
-    workflowRunId,
-    agentStepId: stepId,
-    type: 'SANDBOX_STARTED',
-    actor: { kind: 'system' },
-    payload: {
-      driver: driver.name,
-      image: sandboxImage ?? null,
-      coldStartMs: sandboxColdStartMs,
-    },
-  });
+  //
+  // Host-side bootstrap runs BEFORE the sandbox starts (see below) so
+  // the docker driver can mount the cloned `.git` read-only into the
+  // container from the very first step.
+  const startSandbox = async (): Promise<SandboxHandle> => {
+    const sandboxStartedAt = Date.now();
+    const handle: SandboxHandle = await driver.start({
+      runId,
+      projectId,
+      organizationId,
+      workspacePath,
+      image: sandboxImage,
+      resources: sandboxResources,
+      cacheMounts,
+      egressAllowlist: sandboxEgressAllow,
+    });
+    const sandboxColdStartMs = Date.now() - sandboxStartedAt;
+    await eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: runId,
+      workflowRunId,
+      agentStepId: stepId,
+      type: 'SANDBOX_STARTED',
+      actor: { kind: 'system' },
+      payload: {
+        driver: driver.name,
+        image: sandboxImage ?? null,
+        coldStartMs: sandboxColdStartMs,
+      },
+    });
+    return handle;
+  };
 
   // VCS adapter from env (used by the workspace bootstrap below and by
   // skills that touch the repo).
   const ghCreds = getGitHubAppCredentials();
   let vcs: VcsProvider | undefined;
+  // Every installation-token mint (clone, push, PR, tracker, deploy)
+  // goes through this check: refuse installations not bound to the
+  // run's org in org_github_installations.
+  const authorizeInstallation = installationAuthorizerForOrg(organizationId, withTenant);
+  // Trusted-only intake (issues + PRs): the project's approval label and
+  // a per-run permission cache, shared by the VCS and tracker adapters.
+  const intakeTarget = await withTenant(organizationId, (tx) =>
+    tx.trackerTarget.findFirst({ where: { projectId, disabledAt: null }, select: { config: true } }),
+  );
+  const intake = intakePolicyForRun(runId, intakeTarget?.config);
   if (ghCreds) {
-    vcs = new GitHubProvider(ghCreds);
+    vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation, trustPolicy: intake });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -379,7 +430,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     process.env.MERGECREW_DEMO_MODE === '1';
   const fetchConnectedRepo = async () => {
     const row = await withTenant(organizationId, (tx) =>
-      tx.connectedRepo.findUnique({ where: { projectId } }),
+      tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
     );
     if (!row) return null;
     return {
@@ -393,12 +444,16 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // is meaningless to the remote agent — clone inside the agent's
   // sandbox via `driver.exec` instead. Stub/demo mode still
   // short-circuits both paths.
+  //
+  // The BYO path needs the sandbox first (it clones through it); the
+  // host path clones first and starts the sandbox afterwards.
+  const earlySandbox = executor === 'agent' ? await startSandbox() : undefined;
   const bootstrap = stubMode
     ? ({ kind: 'reused' } as const)
-    : executor === 'agent'
+    : earlySandbox
       ? await bootstrapWorkspaceViaDriver({
           driver,
-          handle: sandbox,
+          handle: earlySandbox,
           vcs,
           fetchConnectedRepo,
           logger,
@@ -408,8 +463,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           vcs,
           fetchConnectedRepo,
           logger,
+          // Agents never write on the default branch: the runner puts
+          // HEAD on its own `mergecrew/<run-id>` branch right away.
+          runBranch: runBranchName(runId),
         });
   if (bootstrap.kind === 'failed') {
+    if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
     const failureReason =
       bootstrap.reason === 'clone_failed'
         ? `clone_failed: ${bootstrap.message.slice(0, 500)}`
@@ -439,25 +498,101 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     return { kind: 'failed', reason: bootstrap.reason };
   }
 
-  // Devcontainer build (#570). When the cloned workspace contains
-  // .devcontainer/devcontainer.json, build it into an OCI image and
-  // promote that image to be the sandbox image. Cached on host by
-  // config hash; failures fall back to the explicit runner.image or
-  // the driver's default.
-  const devcontainer = await maybeBuildDevcontainer({ workspacePath, logger }).catch(
+  // Conditional agents (`runWhen`). Evaluated right before the agent
+  // would start, against the run branch diffed with the base branch in
+  // this run's workspace. No matching path: the step completes as
+  // skipped (no sandbox, no model call); a skipped Reviewer approves.
+  // When the diff can't be read (remote-agent executor, git error) the
+  // agent runs.
+  if (agentDef.runWhen) {
+    const changed =
+      executor === 'agent' ? null : await changedPathsForRun({ organizationId, projectId, runId, workspacePath });
+    const decision = evaluateRunWhen(agentDef.runWhen, changed);
+    logger.info({ stepId, agentRef, run: decision.run, reason: decision.reason }, 'runWhen evaluated');
+    if (!decision.run) {
+      if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+      stopHeartbeat();
+      return skipStepForRunWhen({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        stepId,
+        agentRef,
+        agentDef,
+        decision,
+        eventlog,
+      });
+    }
+  }
+
+  // Budget profile (per-task budgets) and the per-agent run clamp
+  // (#351). The profile's agent overrides replace this agent's budgets
+  // for this run only; its `run` cap bounds the whole run. A run that
+  // already reached its cap stops here, before any model call: the
+  // orchestrator fails it on the `run_budget_exhausted` reason.
+  const runBudgetProfile = await resolveRunBudgetProfile({
+    organizationId,
+    projectId,
+    runId,
+    workflowRunId,
+    stepId,
+    cfg,
+    eventlog,
+  });
+  const profiledBudget = applyBudgetProfile(agentDef, agentRef, runBudgetProfile?.profile);
+  const agentBudgetSpec = await computeEffectiveBudget({
+    organizationId,
+    workflowRunId,
+    agentKind: agentDef.kind,
+    agentRef,
+    perStep: profiledBudget.budget,
+    runBudget: profiledBudget.runBudget,
+  });
+  const runCap = runBudgetProfile?.profile.run;
+  let effectiveBudgetSpec = agentBudgetSpec;
+  // Which dimensions the run cap (not the agent's own budget) bounds.
+  const runCapBinding = { tokens: false, usd: false };
+  if (runBudgetProfile && runCap) {
+    const runSpent = await loadRunSpend(organizationId, runId);
+    if (runBudgetReached(runCap, runSpent)) {
+      const reason = runBudgetStopReason(runBudgetProfile.name, runCap, runSpent);
+      await closeRunChangesetsForBudget({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        vcs,
+        reason,
+        eventlog,
+        logger,
+      });
+      if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+      stopHeartbeat();
+      return { kind: 'budget_exhausted', reason };
+    }
+    effectiveBudgetSpec = clampBudgetForRun({ perStep: agentBudgetSpec, runBudget: runCap, prior: runSpent });
+    runCapBinding.usd =
+      effectiveBudgetSpec?.usd !== undefined &&
+      (agentBudgetSpec?.usd === undefined || effectiveBudgetSpec.usd < agentBudgetSpec.usd);
+    runCapBinding.tokens =
+      effectiveBudgetSpec?.tokens !== undefined &&
+      (agentBudgetSpec?.tokens === undefined || effectiveBudgetSpec.tokens < agentBudgetSpec.tokens);
+  }
+
+  // Devcontainer build (#570). Disabled unless the operator sets
+  // MERGECREW_ENABLE_DEVCONTAINER_BUILD=1 (it builds tenant Dockerfiles
+  // on the host daemon — unsafe on shared hosts). When enabled, the
+  // image is keyed by org + full build context and, on the host path,
+  // used for this step's sandbox (which starts right below).
+  const devcontainer = await maybeBuildDevcontainer({ workspacePath, organizationId, logger }).catch(
     (err: any) => ({ kind: 'failed' as const, reason: String(err?.message ?? err) }),
   );
   if (devcontainer.kind === 'built' || devcontainer.kind === 'cached') {
     sandboxImage = devcontainer.image;
   }
-  // sandbox already started above with the previous image — for the
-  // devcontainer to actually be the sandbox's image, we'd need to
-  // restart it. In this iteration the build is precomputed so the
-  // NEXT step in the same run uses it; the first step pays the
-  // stock-image cost. A follow-up (small) can move the build hook
-  // before driver.start() once the bootstrap+driver lifecycle is
-  // restructured. For now: log and surface.
-  void sandboxImage;
+
+  const sandbox: SandboxHandle = earlySandbox ?? (await startSandbox());
 
   // Bootstrap project toolchain via mise (#568). No-op when there's
   // no .tool-versions / .mise.toml or when the sentinel matches the
@@ -488,16 +623,33 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   );
 
   // Deploy adapter selection: pick the dev target, decide adapter from its config.
-  const dt = await withTenant(organizationId, (tx) =>
+  const dtRow = await withTenant(organizationId, (tx) =>
     tx.deployTarget.findFirst({ where: { projectId, kind: 'dev' } }),
   );
+  // Rows flagged by the installation-ownership migration / webhooks stay
+  // off until the owner reconfigures them.
+  const dt = dtRow && !dtRow.disabledAt ? dtRow : null;
   let deploy: DeployProvider | undefined;
-  if (dt?.adapterId === 'external-ci') {
+  if (dt && usesOperatorDeployCredentials(dt.adapterId) && !isTrustedOrgId(organizationId)) {
+    // vercel / netlify / render / aws-direct run with the operator's own
+    // credentials from env; a tenant's config must never steer those at
+    // a target of its choosing. Only trusted (operator) orgs get them.
+    logger.warn(
+      { deployTargetId: dt.id, adapterId: dt.adapterId },
+      'deploy adapter uses operator credentials and this org is not trusted; deploy disabled',
+    );
+  } else if (dt?.adapterId === 'external-ci') {
     // No vendor token / API call — adapter is a passthrough that returns
     // the configured URL. Always selectable; needs no env (#467).
     deploy = new ExternalCiProvider();
   } else if (dt?.adapterId === 'github-actions' && ghCreds) {
-    deploy = new GitHubActionsProvider(ghCreds);
+    // The deploy target carries its own installationId; same binding rule.
+    const dtInstallationId = String((dt.config as { installationId?: unknown } | null)?.installationId ?? '');
+    if (await withTenant(organizationId, (tx) => isInstallationBoundToOrg(tx, organizationId, dtInstallationId))) {
+      deploy = createBoundGitHubActionsProvider({ ...ghCreds, authorizeInstallation });
+    } else {
+      logger.warn({ deployTargetId: dt.id }, 'github-actions deploy target installation is not bound to this org; deploy disabled');
+    }
   } else if (dt?.adapterId === 'vercel' && process.env.VERCEL_TOKEN) {
     deploy = new VercelProvider({ token: process.env.VERCEL_TOKEN });
   } else if (dt?.adapterId === 'netlify' && process.env.NETLIFY_TOKEN) {
@@ -531,7 +683,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // surface as red dots in the timeline.
   let tracker: TrackerProvider | undefined;
   const trackerTarget = await withTenant(organizationId, (tx) =>
-    tx.trackerTarget.findUnique({ where: { projectId } }),
+    tx.trackerTarget.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (trackerTarget) {
     const tokenRow = await withTenant(organizationId, (tx) =>
@@ -540,6 +692,8 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
       }),
     );
     const storedToken = tokenRow ? decryptDevOnly(tokenRow.ciphertext) : null;
+    // Decrypted tenant secret: outbound text containing it is refused.
+    registerKnownSecret(storedToken);
     if (trackerTarget.adapterId === 'github-issues') {
       const repoFullName = (trackerTarget.config as any)?.repoFullName ?? '';
       if (repoFullName) {
@@ -549,18 +703,34 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           // the VCS provider mints for clone/PR; same scopes cover the
           // Issues API.
           const repo = await withTenant(organizationId, (tx) =>
-            tx.connectedRepo.findUnique({ where: { projectId } }),
+            tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
           );
-          if (repo) {
-            issuesToken = await vcs
-              .getInstallationToken(repo.installationId)
-              .catch(() => null);
+          // Refuses any repo but the connected one; token is scoped to
+          // that repo + issues and passes the org-binding check.
+          const minted = await mintTrackerInstallationToken({
+            vcs,
+            trackerRepoFullName: repoFullName,
+            connectedRepo: repo,
+          });
+          if (minted.ok) {
+            issuesToken = minted.token;
+            registerKnownSecret(issuesToken);
+          } else {
+            logger.warn(
+              { projectId, reason: minted.reason, err: minted.message },
+              'github-issues tracker: no installation token; tracker disabled for this step',
+            );
           }
         }
         if (issuesToken) {
+          // Trusted-only intake is enforced inside the adapter for both
+          // the App token and a user-supplied TRACKER_TOKEN.
           tracker = new GitHubIssuesProvider({
             installationToken: issuesToken,
             repoFullName,
+            approvalLabel: intake.approvalLabel,
+            appBotLogin: intake.appBotLogin,
+            trustCache: intake.cache,
           });
         }
       }
@@ -589,6 +759,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     );
     if (tokenRow && errorTarget.adapterId === 'sentry') {
       const token = decryptDevOnly(tokenRow.ciphertext);
+      registerKnownSecret(token);
       const cfg = errorTarget.config as { org?: string; project?: string };
       if (cfg.org && cfg.project) {
         sentryConfig = { token, org: cfg.org, project: cfg.project };
@@ -604,8 +775,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const skillPolicy = buildPolicyEngineFromEnv();
   if (!skillPolicy) {
     logger.warn(
-      { event: 'runner.skill_policy_disabled' },
-      'SKILL_SIGNING_KEY not set — per-agent allowlist + high-impact call-token gates are disabled. Set the key in the supervisor env for production deployments.',
+      { event: 'runner.skill_policy_disabled', failClosed: isProductionEnv() },
+      isProductionEnv()
+        ? 'SKILL_SIGNING_KEY not set in production — high-impact skills (commit, PR, revert, deploy) will be REFUSED until the key is configured.'
+        : 'SKILL_SIGNING_KEY not set — per-agent allowlist + high-impact call-token gates are disabled (non-production only).',
     );
   }
   // Normalize agent skill list to bare names — the AgentDefinition
@@ -639,22 +812,18 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
     projectSensitivePatterns: cfg.lifecycle?.human_gates?.sensitive_path_patterns ?? [],
+    // `.git/**`, `.gitmodules`, `.gitattributes` and `**/.env*` are
+    // built-in hard blocks in the PolicyEngine; CI / Docker / IaC paths
+    // are built-in sensitive (approval) paths.
     projectHardBlocked: ['**/.env*'],
+    // Commit gate on the real staged diff (safe-git), not on the paths
+    // the agent claims to be committing.
+    stagedPathsProvider: () => gitStageAllAndList(workspacePath),
   });
 
-  // Per-kind run budget enforcement (#351). When the agentDef declares
-  // a `runBudget`, clamp this step's effective budget so cumulative
-  // spend by this kind across the workflow run stays under the cap. A
-  // kind that's already at/over its runBudget gets an exhausted
-  // tracker — the step short-circuits to budget_exhausted before any
-  // model turn fires.
-  const effectiveBudgetSpec = await computeEffectiveBudget({
-    organizationId,
-    workflowRunId,
-    agentKind: agentDef.kind,
-    perStep: agentDef.budget,
-    runBudget: agentDef.runBudget,
-  });
+  // Per-agent run budget enforcement (#351) and the budget profile's
+  // whole-run cap: `effectiveBudgetSpec` is computed above, before the
+  // sandbox starts.
   const budget = new BudgetTracker(effectiveBudgetSpec);
   const abortController = new AbortController();
   // Hook into the runner-wide cancellation coordinator so a `run-cancel`
@@ -675,10 +844,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     // gates are bypassed (back-compat).
     agentKind: agentDef.kind,
     allowedSkills: allowedSkillNames,
-    callToken:
-      skillPolicy && HIGH_IMPACT_SKILLS.has(extra.skillName)
+    callToken: (() => {
+      const def = skills.get(extra.skillName);
+      return skillPolicy && def && isHighImpactSkill(def)
         ? skillPolicy.mintCallToken({ stepId, skill: extra.skillName })
-        : undefined,
+        : undefined;
+    })(),
     logger: {
       info: (m, meta) => logger.info({ ...meta, skillName: extra.skillName }, m),
       warn: (m, meta) => logger.warn({ ...meta, skillName: extra.skillName }, m),
@@ -721,6 +892,23 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     config: {
       // Per-skill / per-step config bag the runner injects.
       adapterConfig: dt?.config ?? {},
+      // Applied inside `repo.git.commit` after staging, right before the
+      // commit object is written: hard-blocked paths can never be
+      // committed even if something raced the loop-level gate.
+      commitGuard: (paths: string[]) => {
+        const blocked = policy.hardBlockedPaths(paths);
+        if (blocked.length > 0) {
+          throw new ValidationError(`commit refused: hard-blocked paths staged: ${blocked.slice(0, 5).join(', ')}`);
+        }
+      },
+      // `deploy.dev`: same sensitive-path gate as the runner's own
+      // auto-deploy (workflows / CI / Dockerfiles / IaC need a human).
+      deployGuard: async (branch: string) => {
+        const repo = await fetchConnectedRepo();
+        if (!repo) throw new ValidationError('deploy refused: no connected repository');
+        const gate = await checkDeployAllowed({ workspacePath, branch, baseBranch: repo.defaultBranch });
+        if (!gate.ok) throw new ValidationError(`deploy refused: ${gate.message}`);
+      },
       ...(sentryConfig ? { sentry: sentryConfig } : {}),
       // Provider-routed LLM closure for skills that need to think (summarize,
       // draft spec, design review, …). The closure resolves a model that
@@ -924,7 +1112,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         tx.agentStep.update({
           where: { id: stepId },
           data: {
-            totalInputTokens: { increment: turn.usage.inputTokens },
+            // The whole prompt (uncached + cache read + cache write), so
+            // a step's "in" count doesn't shrink when caching kicks in.
+            // model_turns keeps the three buckets apart.
+            totalInputTokens: { increment: promptTokens(turn.usage) },
             totalOutputTokens: { increment: turn.usage.outputTokens },
             totalUsdEstimate: { increment: usd },
           },
@@ -957,7 +1148,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           runId,
           workflowRunId,
           input: call.input as { message?: string; type?: string; scope?: string } | null,
-          output: call.output as { sha?: string; branch?: string; message?: string } | null,
+          output: skillOutput<{ sha?: string; branch?: string; message?: string }>(call.output),
           eventlog,
           isDryRun: dryRun,
         });
@@ -970,13 +1161,36 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
           runId,
           workflowRunId,
           skillName: call.skillName,
-          output: call.output as { stdout?: string; stderr?: string; exitCode?: number } | null,
+          output: skillOutput<{ stdout?: string; stderr?: string; exitCode?: number }>(call.output),
           isError: call.isError,
           eventlog,
         });
       }
     },
   });
+
+  // Whole-run cap hit mid-step: the step's budget was the run's
+  // remaining budget and it ran out. Rename the reason so the
+  // orchestrator fails the run, and close what the run opened. The
+  // transcript is still persisted below.
+  if (outcome.kind === 'budget_exhausted' && runBudgetProfile && runCap) {
+    const spent = await loadRunSpend(organizationId, runId);
+    const bound =
+      outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
+    if (bound || runBudgetReached(runCap, spent)) {
+      outcome.reason = runBudgetStopReason(runBudgetProfile.name, runCap, spent);
+      await closeRunChangesetsForBudget({
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        vcs,
+        reason: outcome.reason,
+        eventlog,
+        logger,
+      });
+    }
+  }
 
   // Coder agents (#333) get an out-of-scope edit guard. After the
   // step finishes, we compare the file paths touched by any changesets
@@ -1066,7 +1280,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     if (vcs) {
       try {
         const repo = await withTenant(organizationId, (tx) =>
-          tx.connectedRepo.findUnique({ where: { projectId } }),
+          tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
         );
         const cs = await withTenant(organizationId, (tx) =>
           tx.changeset.findFirst({
@@ -1090,11 +1304,48 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
                   ? '\n\n**Requested changes:**\n' +
                     requestedChanges.map((c) => `- ${c}`).join('\n')
                   : '');
-          await vcs.postReview(repoRef, cs.prNumber, {
-            event: verdict === 'approve' ? 'approve' : 'request_changes',
-            body: reviewBody,
+          // Reviewer text is LLM output over tenant content: refuse to
+          // publish it if it carries secret material.
+          assertNoSecrets(reviewBody, 'PR review');
+          const prNumber = cs.prNumber;
+          const event = verdict === 'approve' ? 'approve' : 'request_changes';
+          await vcs.postReview(repoRef, prNumber, { event, body: reviewBody }).catch(async (err: unknown) => {
+            // GitHub refuses APPROVE / REQUEST_CHANGES from the account that
+            // opened the PR, which is always our App. Keep the verdict on the
+            // PR as a comment review, and still mark an approved PR ready
+            // below: the verdict is ours, not GitHub's.
+            logger.info(
+              { err: (err as Error)?.message ?? err, prNumber },
+              'review: verdict review refused, posting it as a comment',
+            );
+            const label = verdict === 'approve' ? 'Approved' : 'Changes requested';
+            await vcs.postReview(repoRef, prNumber, {
+              event: 'comment',
+              body: `**Mergecrew ${agentRef === 'reviewer' ? 'reviewer' : agentRef}: ${label}**\n\n${reviewBody}`,
+            });
           });
-          if (verdict === 'approve') {
+          // Specialist reviewers: the PR is ready only once every
+          // applicable reviewer of the workflow approved this diff.
+          const readiness =
+            verdict === 'approve'
+              ? await allApplicableReviewersApproved({
+                  organizationId,
+                  workflowRunId,
+                  agentRef,
+                  cfg,
+                  changedPaths:
+                    executor === 'agent'
+                      ? null
+                      : await changedPathsForRun({ organizationId, projectId, runId, workspacePath }),
+                })
+              : { ready: false, pending: [] as string[] };
+          if (verdict === 'approve' && !readiness.ready) {
+            logger.info(
+              { prNumber, pendingReviewers: readiness.pending },
+              'review: approved, but other applicable reviewers still have to approve; PR stays draft',
+            );
+          }
+          if (verdict === 'approve' && readiness.ready) {
             await vcs.markReadyForReview(repoRef, cs.prNumber).catch((err: unknown) => {
               // Already-ready PRs throw from the GraphQL mutation; that's
               // not an error, just a no-op state. Log at info, not warn.
@@ -1117,7 +1368,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
               prNumber: cs.prNumber,
               prUrl: cs.prUrl,
               verdict,
-              flippedToReady: verdict === 'approve',
+              agentRef,
+              flippedToReady: verdict === 'approve' && readiness.ready,
+              ...(readiness.pending.length > 0 ? { pendingReviewers: readiness.pending } : {}),
             },
           });
         }
@@ -1530,6 +1783,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
       deployTarget: dt,
       eventlog,
       logger,
+      workspacePath,
     });
   }
 
@@ -1556,6 +1810,7 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
       deployTarget: dt,
       eventlog,
       logger,
+      workspacePath,
     });
     const dep = await withTenant(organizationId, (tx) =>
       tx.deploy.findFirst({
@@ -1771,7 +2026,7 @@ async function openPendingChangesetPrs(opts: {
   const { organizationId, projectId, runId, workflowRunId, vcs, workspacePath, eventlog, logger, hasReviewerInLifecycle } = opts;
 
   const repo = await withTenant(organizationId, (tx) =>
-    tx.connectedRepo.findUnique({ where: { projectId } }),
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
   );
   if (!repo) return;
 
@@ -1848,8 +2103,46 @@ async function openPendingChangesetPrs(opts: {
         continue;
       }
 
-      await vcs.push(workspacePath, cs.branch);
       const body = buildPrBody(cs);
+      // Outbound secret scan before anything leaves: PR title / body,
+      // branch name and every added line of the diff. Fails closed.
+      const leaks = await scanChangesetBeforePush({
+        workspacePath,
+        branch: cs.branch,
+        baseBranch,
+        title: cs.title,
+        body,
+      });
+      if (leaks.length > 0) {
+        const kinds = [...new Set(leaks.map((l) => l.kind))];
+        await withTenant(organizationId, (tx) =>
+          tx.changeset.update({
+            where: { id: cs.id },
+            data: {
+              status: 'blocked',
+              blockedReason: { kind: 'outbound_secret', kinds, locations: [...new Set(leaks.map((l) => l.location))] } as any,
+              updatedAt: new Date(),
+            },
+          }),
+        );
+        await eventlog.emit({
+          organizationId,
+          projectId,
+          dailyRunId: runId,
+          workflowRunId,
+          changesetId: cs.id,
+          type: 'CHANGESET_FLAGGED',
+          actor: { kind: 'system' },
+          payload: { reason: 'outbound_secret', kinds },
+        });
+        logger.warn({ changesetId: cs.id, kinds }, 'outbound secret scan: blocking changeset; skipping push');
+        continue;
+      }
+      // Explicit refspec to `mergecrew/…` only; the base / default branch
+      // and protected names are refused; auth is per invocation.
+      await vcs.push(workspacePath, cs.branch, repoRef, {
+        protectedBranches: [baseBranch, repo.defaultBranch],
+      });
       const pr = await vcs.openPullRequest(repoRef, {
         head: cs.branch,
         base: baseBranch,
@@ -2110,8 +2403,16 @@ async function triggerPendingDevDeploys(opts: {
   deployTarget: { id: string; kind: string; adapterId: string; config: unknown };
   eventlog: Eventlog;
   logger: Logger;
+  /** Host workspace, for the sensitive-path diff gate. */
+  workspacePath: string;
 }): Promise<void> {
-  const { organizationId, projectId, runId, workflowRunId, deploy, deployTarget, eventlog, logger } = opts;
+  const { organizationId, projectId, runId, workflowRunId, deploy, deployTarget, eventlog, logger, workspacePath } = opts;
+
+  const connected = await withTenant(organizationId, (tx) =>
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
+  );
+  if (!connected) return;
+  const baseBranch = effectiveBaseBranch(connected);
 
   const changesets = await withTenant(organizationId, (tx) =>
     tx.changeset.findMany({
@@ -2135,6 +2436,29 @@ async function triggerPendingDevDeploys(opts: {
   for (const cs of changesets) {
     const correlationId = `${cs.id}-${Date.now()}`;
     try {
+      // Auto-dispatch only from a runner-owned branch whose diff does
+      // not touch CI / deploy workflows, Dockerfiles or IaC: otherwise
+      // the dispatched workflow would run agent-written pipeline code
+      // with the tenant's deploy secrets. Such changesets wait for a
+      // human. Fails closed when the diff can't be computed.
+      const gate = await checkDeployAllowed({ workspacePath, branch: cs.branch, baseBranch });
+      if (!gate.ok) {
+        await eventlog.emit({
+          organizationId,
+          projectId,
+          dailyRunId: runId,
+          workflowRunId,
+          changesetId: cs.id,
+          type: 'CHANGESET_FLAGGED',
+          actor: { kind: 'system' },
+          payload: { reason: 'deploy_blocked', gate: gate.reason, paths: gate.paths ?? [] },
+        });
+        logger.warn(
+          { changesetId: cs.id, gate: gate.reason, paths: gate.paths },
+          'auto-deploy-dev: blocked by deploy gate; leaving changeset for a human',
+        );
+        continue;
+      }
       const handle = await deploy.triggerDeploy(targetRef, {
         ref: cs.branch,
         branch: cs.branch,
@@ -2342,43 +2666,6 @@ async function loadRiskScoreConfig(
   };
 }
 
-/**
- * `git diff --numstat origin/<defaultBranch>...<branch>` in the runner's
- * workspace. Returns per-file additions + deletions for blast-radius
- * accounting. Empty array when the branch hasn't diverged.
- */
-async function getLocalBranchStats(
-  workspacePath: string,
-  branch: string,
-  defaultBranch: string,
-): Promise<{ path: string; additions: number; deletions: number }[]> {
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['diff', '--numstat', `origin/${defaultBranch}...${branch}`],
-      { cwd: workspacePath, maxBuffer: 10 * 1024 * 1024 },
-    );
-    return stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [add, del, ...pathParts] = line.split(/\s+/);
-        // Binary files render as "-\t-\t<path>" in numstat; count those
-        // as 0 additions/deletions so they only trip the file-count cap.
-        const additions = add === '-' ? 0 : Number(add) || 0;
-        const deletions = del === '-' ? 0 : Number(del) || 0;
-        return { path: pathParts.join(' '), additions, deletions };
-      })
-      .filter((f) => f.path);
-  } catch {
-    // Best-effort: a git failure (e.g. missing default branch ref)
-    // should NOT block the push — the human-gate downstream is still
-    // there. Returning [] makes the blast-radius check pass through.
-    return [];
-  }
-}
-
 async function checkDailyBudget(
   organizationId: string,
 ): Promise<{ exceeded: boolean; spent: number; budget: number | null }> {
@@ -2486,7 +2773,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: PLANNER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2530,7 +2817,12 @@ async function synthesizeAgentInput(
     return {
       runId,
       agentRef,
-      instruction: `You are the Reviewer agent. Decide whether the diff is ready for PR open.`,
+      // Specialist reviewers (a Reviewer-kind agent under another ref)
+      // review for what their own system prompt covers.
+      instruction:
+        agentRef === 'reviewer'
+          ? `You are the Reviewer agent. Decide whether the diff is ready for PR open.`
+          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`,
       planMarkdown,
       changeset: cs
         ? {
@@ -2555,7 +2847,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: PLANNER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2573,7 +2865,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: REVIEWER_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2710,7 +3002,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: SRE_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2742,7 +3034,7 @@ async function synthesizeAgentInput(
         where: {
           workflowRun: { dailyRunId: runId },
           agentKind: SRE_AGENT_KIND,
-          status: 'completed',
+          status: STEP_DONE,
           output: { not: undefined },
         },
         orderBy: { finishedAt: 'desc' },
@@ -2791,7 +3083,7 @@ async function synthesizeAgentInput(
     );
     const dt = await withTenant(organizationId, (tx) =>
       tx.deployTarget.findFirst({
-        where: { projectId, kind: 'dev' },
+        where: { projectId, kind: 'dev', disabledAt: null },
         select: { id: true, adapterId: true, kind: true },
       }),
     );
@@ -2850,29 +3142,20 @@ async function synthesizeAgentInput(
   // a time. The intent is flipped `queued → picked_up` atomically so a
   // parallel/retry run doesn't re-consume it.
   if (agentDef.kind === PM_AGENT_KIND) {
-    const intent = await withTenant(organizationId, (tx) =>
-      tx.intentInboxItem.findFirst({
-        where: { projectId, status: 'queued' },
-        orderBy: { createdAt: 'asc' },
-      }),
-    );
+    const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
-      await withTenant(organizationId, (tx) =>
-        tx.intentInboxItem.update({
-          where: { id: intent.id },
-          data: { status: 'picked_up', pickedUpRunId: runId },
-        }),
-      );
       return {
         runId,
         agentRef,
         instruction:
-          'You are the PM agent. Scope the supplied intent into a single structured spec the engineers can implement in one run. Use the format the PM_SYSTEM_PROMPT prescribes; respond with SPEC_GAP if the intent is too vague or too large.',
+          'You are the PM agent. Scope the supplied intent into a single structured spec the engineers can implement in one run. Use the format the PM_SYSTEM_PROMPT prescribes; respond with SPEC_GAP if the intent is too vague or too large.' +
+          contextPathsInstruction(intent.contextPaths),
         intent: {
           id: intent.id,
           body: intent.body,
           submittedByUserId: intent.submittedByUserId,
           sourceKey: intent.sourceKey,
+          ...(intent.contextPaths.length > 0 ? { contextPaths: intent.contextPaths } : {}),
         },
       };
     }
@@ -2897,26 +3180,17 @@ async function synthesizeAgentInput(
   // re-consume the same goal. Other agentRefs (discovery, pm,
   // engineers) keep their own paths.
   if (agentDef.kind === PLANNER_AGENT_KIND) {
-    const intent = await withTenant(organizationId, (tx) =>
-      tx.intentInboxItem.findFirst({
-        where: { projectId, status: 'queued' },
-        orderBy: { createdAt: 'asc' },
-      }),
-    );
+    const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
-      await withTenant(organizationId, (tx) =>
-        tx.intentInboxItem.update({
-          where: { id: intent.id },
-          data: { status: 'picked_up', pickedUpRunId: runId },
-        }),
-      );
       return {
         runId,
         agentRef,
         instruction:
-          'A seed goal was captured during onboarding. Plan against it — produce a structured "Files to touch" plan exactly as the default planner prompt asks.',
+          'A task was queued for this project (`seedGoal`). Plan against it — produce a structured "Files to touch" plan exactly as the default planner prompt asks.' +
+          contextPathsInstruction(intent.contextPaths),
         seedGoal: intent.body,
         seedGoalIntentId: intent.id,
+        ...(intent.contextPaths.length > 0 ? { contextPaths: intent.contextPaths } : {}),
       };
     }
   }
@@ -2955,7 +3229,7 @@ async function loadPmSpecForRun(
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PM_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
         output: { not: undefined },
       },
       orderBy: { finishedAt: 'desc' },
@@ -3070,7 +3344,7 @@ async function emitOutOfScopeIfAny(opts: {
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PLANNER_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
         output: { not: undefined },
       },
       orderBy: { finishedAt: 'desc' },
@@ -3153,7 +3427,7 @@ async function synthesizeStubChangeset(opts: {
       where: {
         workflowRun: { dailyRunId: runId },
         agentKind: PLANNER_AGENT_KIND,
-        status: 'completed',
+        status: STEP_DONE,
       },
       orderBy: { finishedAt: 'desc' },
       select: { output: true },
@@ -3209,25 +3483,34 @@ async function computeEffectiveBudget(opts: {
   organizationId: string;
   workflowRunId: string;
   agentKind: string;
+  /**
+   * Prior spend is counted per agent, not per kind: specialist
+   * reviewers share the `Reviewer` kind with the main reviewer but each
+   * has its own runBudget.
+   */
+  agentRef: string;
   perStep?: { tokens?: number; usd?: number };
   runBudget?: { tokens?: number; usd?: number };
 }): Promise<{ tokens?: number; usd?: number } | undefined> {
-  const { organizationId, workflowRunId, agentKind, perStep, runBudget } = opts;
+  const { organizationId, workflowRunId, agentKind, agentRef, perStep, runBudget } = opts;
   if (!runBudget) return perStep;
 
-  const priorTurns = await withTenant(organizationId, (tx) =>
-    tx.modelTurn.findMany({
-      where: { step: { workflowRunId, agentKind } },
-      select: {
-        inputTokens: true,
-        outputTokens: true,
-        cacheReadTokens: true,
-        cacheWriteTokens: true,
-        thinkingTokens: true,
-        usdEstimate: true,
-      },
-    }),
-  );
+  const priorTurns = (
+    await withTenant(organizationId, (tx) =>
+      tx.modelTurn.findMany({
+        where: { step: { workflowRunId, agentKind } },
+        select: {
+          inputTokens: true,
+          outputTokens: true,
+          cacheReadTokens: true,
+          cacheWriteTokens: true,
+          thinkingTokens: true,
+          usdEstimate: true,
+          step: { select: { input: true } },
+        },
+      }),
+    )
+  ).filter((t) => ((t.step?.input as { agentRef?: string } | null)?.agentRef ?? agentRef) === agentRef);
   const priorTokens = priorTurns.reduce(
     (sum, t) =>
       sum +

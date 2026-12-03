@@ -1,30 +1,70 @@
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import { ValidationError } from '@mergecrew/domain';
+import {
+  RUN_BRANCH_PREFIX,
+  assertValidBranchName,
+  gitCurrentBranch,
+  gitEnsureRunBranch,
+} from '@mergecrew/adapters-vcs';
 import type { AnySkill, SkillExecutionContext } from '../types.js';
-import { resolveInWorkspace } from '../workspace.js';
+import {
+  isGitMetadataPath,
+  readWorkspaceFile,
+  walkWorkspace,
+  writeWorkspaceFile,
+} from '../workspace.js';
+
+/** Directories never listed / searched. */
+const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.next', 'dist']);
+
+/** Max bytes `repo.search` reads per file. */
+const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Branch the run's commits land on. The runner creates it right after
+ * the clone; the commit skill re-asserts it so agent commits can never
+ * land on the default branch.
+ */
+export function runBranchName(runId: string | undefined): string {
+  const id = (runId ?? '').replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+/, '').slice(0, 64) || 'run';
+  return `${RUN_BRANCH_PREFIX}${id}`;
+}
+
+/** Agent-chosen branch names are namespaced under `mergecrew/`. */
+export function normalizeAgentBranchName(name: unknown): string {
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    throw new ValidationError('branch name must be a non-empty string');
+  }
+  const trimmed = name.trim();
+  const full = trimmed.startsWith(RUN_BRANCH_PREFIX) ? trimmed : `${RUN_BRANCH_PREFIX}${trimmed}`;
+  try {
+    assertValidBranchName(full);
+  } catch (err) {
+    throw new ValidationError((err as Error).message);
+  }
+  return full;
+}
 
 async function currentBranch(ctx: SkillExecutionContext): Promise<string | null> {
-  if (!ctx.driver || !ctx.sandbox) return null;
-  try {
-    const r = await ctx.driver.exec(ctx.sandbox, {
-      cmd: 'git',
-      args: ['rev-parse', '--abbrev-ref', 'HEAD'],
-      signal: ctx.abortSignal,
-    });
-    const s = (r.stdout ?? '').trim();
-    return s && s !== 'HEAD' ? s : null;
-  } catch {
-    return null;
-  }
+  if (!ctx.workspacePath) return null;
+  // Supervisor-side safe git, not the sandbox: the sandbox's answer is
+  // tenant-influenced and becomes the branch the runner pushes.
+  return gitCurrentBranch(ctx.workspacePath).catch(() => null);
 }
+
+/** Lines `repo.read_file` returns when the caller gives no `limit`. */
+const READ_DEFAULT_LINES = 800;
 
 const repoReadFile: AnySkill = {
   name: 'repo.read_file',
-  description: 'Read a file from the repository working tree.',
+  description:
+    'Read a file from the repository working tree. Large files come back in pages: pass `offset` (1-based first line) and `limit` (line count) to read the rest; the result says which lines it holds and how many the file has.',
   inputSchema: {
     type: 'object',
-    properties: { path: { type: 'string' } },
+    properties: {
+      path: { type: 'string' },
+      offset: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 4000 },
+    },
     required: ['path'],
     additionalProperties: false,
   },
@@ -32,10 +72,66 @@ const repoReadFile: AnySkill = {
   capabilities: ['fs.read'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.read_file: workspacePath required');
-    const abs = resolveInWorkspace(ctx.workspacePath, input.path);
-    const buf = await fs.readFile(abs);
-    const content = buf.toString('utf8');
-    return { output: { content }, brief: `read ${input.path} (${buf.length} bytes)` };
+    // Symlink-safe: realpath-confined, O_NOFOLLOW, git metadata denied.
+    const buf = await readWorkspaceFile(ctx.workspacePath, input.path);
+    const lines = buf.toString('utf8').split('\n');
+    const start = Math.max(1, Number(input.offset ?? 1));
+    const count = Math.max(1, Math.min(Number(input.limit ?? READ_DEFAULT_LINES), 4000));
+    const end = Math.min(lines.length, start + count - 1);
+    const content = lines.slice(start - 1, end).join('\n');
+    const more = end < lines.length ? `; ${lines.length - end} more lines, read on with offset ${end + 1}` : '';
+    return {
+      output: { content, startLine: start, endLine: end, totalLines: lines.length },
+      brief: `read ${input.path} lines ${start}-${end} of ${lines.length}${more}`,
+    };
+  },
+};
+
+/**
+ * Exact find-and-replace inside one file, so an agent can change a few
+ * lines of a large file without rewriting (and possibly corrupting) the
+ * rest. `old_string` must match exactly once unless `replace_all` is set.
+ */
+const repoEditFile: AnySkill = {
+  name: 'repo.edit_file',
+  description:
+    'Edit a file by replacing an exact string. `old_string` must appear exactly once in the file (include enough surrounding lines to make it unique) unless `replace_all` is true. Prefer this over repo.write_file for changes to existing files.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      old_string: { type: 'string', minLength: 1 },
+      new_string: { type: 'string' },
+      replace_all: { type: 'boolean' },
+    },
+    required: ['path', 'old_string', 'new_string'],
+    additionalProperties: false,
+  },
+  sideEffectClass: 'write_workspace',
+  capabilities: ['fs.write'],
+  async execute(input: any, ctx) {
+    if (!ctx.workspacePath) throw new ValidationError('repo.edit_file: workspacePath required');
+    const { path, old_string: oldStr, new_string: newStr } = input;
+    if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
+      throw new ValidationError('repo.edit_file: old_string must be non-empty and new_string a string');
+    }
+    if (oldStr === newStr) throw new ValidationError('repo.edit_file: old_string and new_string are identical');
+    const before = (await readWorkspaceFile(ctx.workspacePath, path)).toString('utf8');
+    const count = before.split(oldStr).length - 1;
+    if (count === 0) {
+      throw new ValidationError(`repo.edit_file: old_string not found in ${path}; read the file again and copy the text exactly`);
+    }
+    if (count > 1 && !input.replace_all) {
+      throw new ValidationError(
+        `repo.edit_file: old_string appears ${count} times in ${path}; add surrounding lines to make it unique or set replace_all`,
+      );
+    }
+    const after = input.replace_all ? before.split(oldStr).join(newStr) : before.replace(oldStr, () => newStr);
+    await writeWorkspaceFile(ctx.workspacePath, path, after);
+    return {
+      output: { path, replacements: input.replace_all ? count : 1 },
+      brief: `edited ${path} (${input.replace_all ? count : 1} replacement${count > 1 && input.replace_all ? 's' : ''})`,
+    };
   },
 };
 
@@ -55,9 +151,10 @@ const repoWriteFile: AnySkill = {
   capabilities: ['fs.write'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.write_file: workspacePath required');
-    const abs = resolveInWorkspace(ctx.workspacePath, input.path);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, input.content, 'utf8');
+    if (typeof input.content !== 'string') throw new ValidationError('repo.write_file: content must be a string');
+    // Symlink-safe: parent realpath-confined, final component O_NOFOLLOW,
+    // no hard links, git metadata denied.
+    await writeWorkspaceFile(ctx.workspacePath, input.path, input.content);
     return {
       output: { path: input.path, bytes: Buffer.byteLength(input.content, 'utf8') },
       brief: `wrote ${input.path}`,
@@ -77,21 +174,19 @@ const repoListPaths: AnySkill = {
   capabilities: ['fs.read'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.list_paths: workspacePath required');
-    const root = resolveInWorkspace(ctx.workspacePath, input.dir ?? '.');
     const max = input.max ?? 500;
     const out: string[] = [];
-    async function walk(dir: string) {
-      if (out.length >= max) return;
-      const entries = await fs.readdir(dir, { withFileTypes: true });
-      for (const e of entries) {
-        if (e.name === 'node_modules' || e.name === '.git' || e.name === '.next' || e.name === 'dist') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) await walk(full);
-        else out.push(path.relative(ctx.workspacePath!, full));
-        if (out.length >= max) return;
-      }
-    }
-    await walk(root);
+    // Never follows symlinks (files or directories); skips git metadata.
+    await walkWorkspace(
+      ctx.workspacePath,
+      input.dir ?? '.',
+      async (rel) => {
+        if (out.length >= max) return false;
+        out.push(rel);
+        return out.length < max;
+      },
+      { skipDirs: SKIP_DIRS },
+    );
     return { output: { paths: out }, brief: `${out.length} paths` };
   },
 };
@@ -113,16 +208,24 @@ const repoSearch: AnySkill = {
   capabilities: ['fs.read'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.search: workspacePath required');
+    const ws = ctx.workspacePath;
     const max = input.max ?? 200;
     const re = input.regex
       ? new RegExp(input.query, 'm')
       : new RegExp(escapeRegex(input.query), 'i');
     const matches: { path: string; line: number; preview: string }[] = [];
-    await walk(ctx.workspacePath, async (full) => {
-      if (matches.length >= max) return false;
-      const rel = path.relative(ctx.workspacePath!, full);
-      try {
-        const buf = await fs.readFile(full, 'utf8');
+    await walkWorkspace(
+      ws,
+      '.',
+      async (rel) => {
+        if (matches.length >= max) return false;
+        let buf: string;
+        try {
+          // Each file is re-opened through the symlink-safe reader.
+          buf = (await readWorkspaceFile(ws, rel, { maxBytes: SEARCH_MAX_FILE_BYTES })).toString('utf8');
+        } catch {
+          return true; /* binary, too large, unreadable or swapped */
+        }
         const lines = buf.split('\n');
         for (let i = 0; i < lines.length; i++) {
           if (re.test(lines[i] ?? '')) {
@@ -130,14 +233,30 @@ const repoSearch: AnySkill = {
             if (matches.length >= max) return false;
           }
         }
-      } catch {
-        /* binary or unreadable */
-      }
-      return true;
-    });
+        return true;
+      },
+      { skipDirs: SKIP_DIRS },
+    );
     return { output: { matches }, brief: `${matches.length} hits` };
   },
 };
+
+/**
+ * Staged-path guard applied inside the commit (after `git add -A`, before
+ * the commit object is written). Git metadata can never be committed;
+ * the runner adds its hard-block policy via `ctx.config.commitGuard`.
+ */
+function buildCommitGuard(ctx: SkillExecutionContext): (paths: string[]) => Promise<void> {
+  const extra = (ctx.config as { commitGuard?: (paths: string[]) => void | Promise<void> } | undefined)
+    ?.commitGuard;
+  return async (paths: string[]) => {
+    const meta = paths.filter((p) => isGitMetadataPath(p));
+    if (meta.length > 0) {
+      throw new ValidationError(`repo.git.commit: refusing to commit git metadata: ${meta.slice(0, 5).join(', ')}`);
+    }
+    if (typeof extra === 'function') await extra(paths);
+  };
+}
 
 const repoCommit: AnySkill = {
   name: 'repo.git.commit',
@@ -161,10 +280,14 @@ const repoCommit: AnySkill = {
     const subject = input.type
       ? `${input.type}${input.scope ? `(${input.scope})` : ''}: ${input.message}`
       : input.message;
+    // Never commit on the default branch / detached HEAD: make sure HEAD
+    // is on a runner-owned `mergecrew/` branch first.
+    await gitEnsureRunBranch(ctx.workspacePath, runBranchName(ctx.runId));
     const sha = await ctx.adapters.vcs.commit(ctx.workspacePath, {
       message: subject,
       authorName: 'Mergecrew Bot',
       authorEmail: `mergecrew@${ctx.organizationId}.mergecrew.dev`,
+      guardStagedPaths: buildCommitGuard(ctx),
     });
     const branch = await currentBranch(ctx);
     return {
@@ -176,7 +299,8 @@ const repoCommit: AnySkill = {
 
 const repoCreateBranch: AnySkill = {
   name: 'repo.git.create_branch',
-  description: 'Create a new branch from the current HEAD.',
+  description:
+    'Create a new branch (namespaced under mergecrew/) from the current HEAD, a local branch, or origin/<branch>.',
   inputSchema: {
     type: 'object',
     properties: { name: { type: 'string' }, from: { type: 'string' } },
@@ -188,8 +312,17 @@ const repoCreateBranch: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs || !ctx.workspacePath)
       throw new ValidationError('repo.git.create_branch: vcs adapter and workspace required');
-    await ctx.adapters.vcs.createBranch(ctx.workspacePath, input.name, input.from ?? 'HEAD');
-    return { output: { branch: input.name }, brief: `branch ${input.name}` };
+    const name = normalizeAgentBranchName(input.name);
+    // `from` is resolved against a ref allowlist inside the adapter
+    // (HEAD / local branch / origin/<branch>) and never reaches git as a
+    // raw argument.
+    try {
+      await ctx.adapters.vcs.createBranch(ctx.workspacePath, name, input.from ?? 'HEAD');
+    } catch (err: any) {
+      if (err?.name === 'GitRefError') throw new ValidationError(err.message);
+      throw err;
+    }
+    return { output: { branch: name }, brief: `branch ${name}` };
   },
 };
 
@@ -212,10 +345,18 @@ const repoOpenPr: AnySkill = {
     if (!ctx.adapters.vcs || !ctx.workspacePath)
       throw new ValidationError('repo.git.open_pr: vcs adapter and workspace required');
     const { connectedRepo, branch } = readWorkspaceMeta(ctx);
-    await ctx.adapters.vcs.push(ctx.workspacePath, branch);
+    const configuredBase = connectedRepo.basePrBranch ?? connectedRepo.defaultBranch;
+    const base = input.base ?? configuredBase;
+    if (base !== configuredBase && base !== connectedRepo.defaultBranch) {
+      throw new ValidationError(`repo.git.open_pr: base must be ${configuredBase}`);
+    }
+    // Refuses the base / default branch and anything outside mergecrew/.
+    await ctx.adapters.vcs.push(ctx.workspacePath, branch, connectedRepo, {
+      protectedBranches: [configuredBase, connectedRepo.defaultBranch],
+    });
     const pr = await ctx.adapters.vcs.openPullRequest(connectedRepo, {
       head: branch,
-      base: input.base ?? connectedRepo.basePrBranch ?? connectedRepo.defaultBranch,
+      base,
       title: input.title,
       body: input.body,
     });
@@ -237,6 +378,9 @@ const repoCommentPr: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs) throw new ValidationError('repo.git.comment_pr: vcs adapter required');
     const { connectedRepo } = readWorkspaceMeta(ctx);
+    // Trusted-only intake: no acting on PRs from outside contributors
+    // unless a maintainer approved them with the label.
+    await ctx.adapters.vcs.assertPullRequestEligible?.(connectedRepo, input.number);
     await ctx.adapters.vcs.commentOnPullRequest(connectedRepo, input.number, input.body);
     return { output: { ok: true }, brief: `commented on #${input.number}` };
   },
@@ -256,6 +400,7 @@ const repoRevertPr: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs) throw new ValidationError('repo.git.revert_pr: vcs adapter required');
     const { connectedRepo } = readWorkspaceMeta(ctx);
+    await ctx.adapters.vcs.assertPullRequestEligible?.(connectedRepo, input.number);
     const r = await ctx.adapters.vcs.revertPullRequest(connectedRepo, input.number);
     return { output: r, brief: `revert PR #${input.number} → #${r.revertPrNumber}` };
   },
@@ -264,6 +409,7 @@ const repoRevertPr: AnySkill = {
 export const repoSkills: AnySkill[] = [
   repoReadFile,
   repoWriteFile,
+  repoEditFile,
   repoListPaths,
   repoSearch,
   repoCommit,
@@ -293,26 +439,4 @@ function readWorkspaceMeta(ctx: any): {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-async function walk(dir: string, visit: (full: string) => Promise<boolean>): Promise<void> {
-  const stack: string[] = [dir];
-  while (stack.length) {
-    const cur = stack.pop()!;
-    let entries;
-    try {
-      entries = await fs.readdir(cur, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (e.name === 'node_modules' || e.name === '.git' || e.name === '.next' || e.name === 'dist') continue;
-      const full = path.join(cur, e.name);
-      if (e.isDirectory()) stack.push(full);
-      else {
-        const cont = await visit(full);
-        if (cont === false) return;
-      }
-    }
-  }
 }

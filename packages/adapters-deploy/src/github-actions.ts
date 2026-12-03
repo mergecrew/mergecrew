@@ -10,9 +10,29 @@ import type {
   LogChunk,
 } from './types.js';
 
-interface GhActionsConfig {
+/**
+ * The only supported way to build a {@link GitHubActionsProvider}
+ * outside this package: `authorizeInstallation` is mandatory and must
+ * throw for an installation the caller's org doesn't own.
+ */
+export function createBoundGitHubActionsProvider(
+  cfg: GhActionsConfig & { authorizeInstallation: (installationId: string) => Promise<void> },
+): GitHubActionsProvider {
+  if (typeof cfg.authorizeInstallation !== 'function') {
+    throw new Error('createBoundGitHubActionsProvider: authorizeInstallation is required');
+  }
+  return new GitHubActionsProvider(cfg);
+}
+
+export interface GhActionsConfig {
   appId: string;
   privateKey: string;
+  /**
+   * Called before every installation-token mint. Must throw when the
+   * installation is not allowed for the caller; the runner and API use
+   * it to refuse installations that aren't bound to the target's org.
+   */
+  authorizeInstallation?: (installationId: string) => Promise<void>;
 }
 
 interface GhTargetConfig {
@@ -62,13 +82,26 @@ interface GhTargetConfig {
 export class GitHubActionsProvider implements DeployProvider {
   readonly id = 'github-actions' as const;
   private auth: ReturnType<typeof createAppAuth>;
+  private authorizeInstallation?: (installationId: string) => Promise<void>;
 
   constructor(cfg: GhActionsConfig) {
     this.auth = createAppAuth({ appId: cfg.appId, privateKey: cfg.privateKey });
+    this.authorizeInstallation = cfg.authorizeInstallation;
   }
 
-  private async kit(installationId: string): Promise<Octokit> {
-    const r: any = await this.auth({ type: 'installation', installationId: Number(installationId) });
+  /**
+   * Installation token down-scoped to the target's single repository
+   * and to the Actions API (GitHub enforces both server-side), after the
+   * caller's binding check.
+   */
+  private async kit(installationId: string, repoName: string): Promise<Octokit> {
+    if (this.authorizeInstallation) await this.authorizeInstallation(installationId);
+    const r: any = await this.auth({
+      type: 'installation',
+      installationId: Number(installationId),
+      repositoryNames: [repoName],
+      permissions: { actions: 'write', metadata: 'read' },
+    } as any);
     return new Octokit({ auth: r.token });
   }
 
@@ -78,9 +111,9 @@ export class GitHubActionsProvider implements DeployProvider {
 
   async triggerDeploy(target: DeployTargetRef, opts: DeployOpts): Promise<DeployHandle> {
     const cfg = this.cfgFrom(target);
-    const kit = await this.kit(cfg.installationId);
-    const [owner, name] = cfg.repoFullName.split('/');
+    const [owner, name] = (cfg.repoFullName ?? '').split('/');
     if (!owner || !name) throw new Error(`bad repoFullName ${cfg.repoFullName}`);
+    const kit = await this.kit(cfg.installationId, name);
 
     const mode = cfg.triggerMode ?? 'dispatch';
     if (mode === 'observe') {

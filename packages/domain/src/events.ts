@@ -37,6 +37,13 @@ export const TimelineEventType = z.enum([
   // sweeper re-dispatches a step whose runner stopped writing heartbeats
   // (OOM kill, ECS task drain, network partition).
   'AGENT_STEP_RECOVERED',
+  // Conditional agents: the step's `runWhen.changedPaths` matched none
+  // of the run's changed paths, so it completed without a model call.
+  // Payload: { agentRef, agentKind, reason }.
+  'AGENT_STEP_SKIPPED',
+  // Budget profiles: which profile the run uses (intent tag or default).
+  // Payload: { profile, source, unknownTag?, intentId, run, agents }.
+  'BUDGET_PROFILE_APPLIED',
   'AGENT_TOOL_CALL',
   'AGENT_DECISION',
   // Multi-agent (#332-#334). PLAN_PROPOSED carries the planner's

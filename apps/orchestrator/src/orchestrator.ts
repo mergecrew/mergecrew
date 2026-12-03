@@ -8,13 +8,16 @@ import {
   CAREFUL_GRAPH,
   ROSTER_GRAPH,
   GRAPH_END,
+  RUN_BUDGET_EXHAUSTED,
   findGraphEntryNode,
   findNextGraphNode,
   getNodeAgents,
   newRunIdForDate,
+  nextSpecialistReviewer,
   parseAndValidateGraphYaml,
   resolveAgentByRef,
   shortId,
+  specialistReviewerRefs,
 } from '@mergecrew/domain';
 
 // Mirrors agent-runtime's exported kind constants. Inlined here (rather
@@ -38,6 +41,7 @@ import { dispatchEmailDigest } from './digest-email.js';
 import { handleSlackInteractivity } from './slack-interactivity.js';
 import { handleSentryWebhook } from './sentry-webhook.js';
 import { telemetry } from './telemetry.js';
+import { effectiveRunnerKind } from './runner-trust.js';
 
 interface OrchestratorDeps {
   connection: Redis;
@@ -109,7 +113,10 @@ export class Orchestrator {
     // `instance_builtin`; orgs created after the migration without an
     // explicit profile fall through to `none` here so the failure mode
     // matches a freshly-onboarded tenant who hasn't configured a runner.
-    const kind = profile?.kind ?? 'none';
+    // Trust is re-checked against the org-UUID allowlist on every
+    // dispatch (ADR-0006): an `instance_builtin` row for an org that is
+    // not trusted *now* fails closed instead of reaching the host runner.
+    const kind = effectiveRunnerKind(profile?.kind ?? 'none', args.organizationId);
     const payload = { ...args };
 
     if (kind === 'instance_builtin') {
@@ -613,6 +620,31 @@ export class Orchestrator {
       // Lenient policy, or strict with no failures: advance.
     }
 
+    // Specialist reviewers. After a reviewer approves, the workflow's
+    // other Reviewer-kind agents (the ones not bound to a graph node)
+    // review the same diff one at a time, in the order the workflow
+    // lists them, before the graph's approve edge is followed. Each
+    // one is dispatched like the graph's reviewer (same node key), so a
+    // request_changes from any of them takes the reviewer → coder edge
+    // below, under the same loop cap. A specialist whose `runWhen`
+    // doesn't match the diff is skipped by the runner and replies as
+    // an approval, which moves the chain on.
+    if (step.agentKind === REVIEWER_KIND && signal === 'approve') {
+      const wfr = await withTenant(organizationId, (tx) =>
+        tx.workflowRun.findUnique({ where: { id: workflowRunId }, select: { workflowId: true } }),
+      );
+      const graphRefs = Object.values(graph.graph.nodes).flatMap((n) => getNodeAgents(n));
+      const specialists = wfr ? specialistReviewerRefs(cfg, wfr.workflowId, graphRefs) : [];
+      const currentRef = (step.input as { agentRef?: string } | null)?.agentRef ?? '';
+      const nextReviewer = nextSpecialistReviewer(specialists, currentRef);
+      if (nextReviewer) {
+        await this.dispatchAgentStep(organizationId, projectId, runId, workflowRunId, nextReviewer, cfg, {
+          graphNodeKey: step.graphNodeKey,
+        });
+        return true;
+      }
+    }
+
     const nextKey = findNextGraphNode(graph, step.graphNodeKey, signal);
     if (nextKey === null || nextKey === GRAPH_END) return false;
 
@@ -961,12 +993,21 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'completed') {
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
+      // The runner persists structured output for verdict / plan / spec
+      // steps before returning; `outcome.output` is only the loop's raw
+      // text and must not overwrite it, or routing (`output.verdict`) and
+      // the next agent's input (`planMarkdown`, `spec`) are lost.
+      await withTenant(organizationId, async (tx) => {
+        const existing = await tx.agentStep.findUnique({ where: { id: stepId }, select: { output: true } });
+        await tx.agentStep.update({
           where: { id: stepId },
-          data: { status: 'done', finishedAt: new Date(), output: (outcome.output ?? null) as any },
-        }),
-      );
+          data: {
+            status: 'done',
+            finishedAt: new Date(),
+            ...(existing?.output == null ? { output: (outcome.output ?? null) as any } : {}),
+          },
+        });
+      });
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1010,6 +1051,16 @@ export class Orchestrator {
         payload: { reason: outcome.reason },
       });
       await this.maybeAdvanceWorkflow(organizationId, projectId, runId, workflowRunId);
+      return;
+    }
+    if (
+      outcome.kind === 'budget_exhausted' &&
+      (outcome.reason ?? '').startsWith(RUN_BUDGET_EXHAUSTED)
+    ) {
+      // The run's budget profile capped the whole run (per-task budget
+      // profiles). Stop here instead of advancing: the runner already
+      // persisted the transcript and closed any PR the run opened.
+      await this.failRunForBudget(organizationId, projectId, runId, workflowRunId, stepId, outcome.reason!);
       return;
     }
     if (outcome.kind === 'failed' || outcome.kind === 'budget_exhausted' || outcome.kind === 'cancelled') {
@@ -1146,6 +1197,72 @@ export class Orchestrator {
         ),
       );
     void telemetry.emit(organizationId, 'run.completed', { status: 'done' });
+  }
+
+  /**
+   * Whole-run budget cap reached (budget profiles). Marks the step,
+   * its workflow run and the daily run failed with the reason, emits
+   * RUN_FAILED, and queues the usual run-terminal workspace cleanup.
+   * The run never reaches `maybeAdvanceWorkflow`, so no further agent
+   * is dispatched.
+   */
+  private async failRunForBudget(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    workflowRunId: string,
+    stepId: string,
+    reason: string,
+  ) {
+    const now = new Date();
+    await withTenant(organizationId, async (tx) => {
+      await tx.agentStep.update({
+        where: { id: stepId },
+        data: { status: 'failed', failureReason: reason, finishedAt: now },
+      });
+      await tx.workflowRun.update({
+        where: { id: workflowRunId },
+        data: { status: 'failed', finishedAt: now },
+      });
+      const run = await tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } });
+      const metadata = (run?.metadata ?? {}) as Record<string, unknown>;
+      await tx.dailyRun.update({
+        where: { id: runId },
+        data: {
+          status: 'failed',
+          finishedAt: now,
+          metadata: { ...metadata, failureReason: RUN_BUDGET_EXHAUSTED, failureDetail: reason } as any,
+        },
+      });
+    });
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: runId,
+      agentStepId: stepId,
+      type: 'AGENT_STEP_FAILED',
+      actor: { kind: 'system' },
+      payload: { reason },
+    });
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: runId,
+      workflowRunId,
+      type: 'RUN_FAILED',
+      actor: { kind: 'system' },
+      payload: { reason: RUN_BUDGET_EXHAUSTED, detail: reason },
+    });
+    this.deps.logger.info({ runId, stepId, reason }, 'run stopped: whole-run budget reached');
+    await this.workspaceCleanupQueue
+      .add('cleanup', { runId }, { removeOnComplete: 1000, removeOnFail: 1000 })
+      .catch((err) =>
+        this.deps.logger.warn(
+          { runId, err: err?.message ?? err },
+          'workspace-cleanup: enqueue failed; workspace will leak until next sweep',
+        ),
+      );
+    void telemetry.emit(organizationId, 'run.completed', { status: 'failed' });
   }
 
   // ─── 5. Resumes ─────────────────────────────────────────────────────────
@@ -1350,7 +1467,14 @@ export class Orchestrator {
       await handleSentryWebhook({ payload: data?.event, logger: this.deps.logger });
       return;
     }
-    // Other webhooks feed the Discovery agent's input on the next run.
+    // GitHub (pull_request, issues, issue_comment, …) and Linear events
+    // are intentionally a no-op here: agents read GitHub only through the
+    // tracker / VCS adapters at step time, which enforce trusted-only
+    // intake. Anything that starts consuming GitHub webhook payloads as
+    // agent input MUST first gate the item with `GitHubTrustGate`
+    // (`@mergecrew/domain` github-trust): author with write access or the
+    // mergecrew App, or the approval label applied by such a user; and
+    // drop comments from anyone else. Fail closed on API errors.
   }
 
   // ─── Digest ─────────────────────────────────────────────────────────────

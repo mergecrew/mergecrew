@@ -83,7 +83,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const latencyMs = Date.now() - startedAt;
 
   const usage = extractUsage(res);
-  const content = typeof res.content === 'string' ? res.content : JSON.stringify(res.content);
+  const content = messageText(res);
 
   if (opts.onTurn) {
     await opts.onTurn({
@@ -105,23 +105,50 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
 }
 
 /**
+ * Text of a reply. Adaptive-thinking models return a block array that
+ * starts with `thinking` blocks, so keep only the text blocks; fall back
+ * to the raw JSON when there are none (e.g. a tool-call-only reply).
+ */
+function messageText(msg: AIMessage): string {
+  if (typeof msg.content === 'string') return msg.content;
+  const text = msg.content
+    .map((c: any) => (typeof c === 'string' ? c : c.type === 'text' ? c.text : ''))
+    .filter(Boolean)
+    .join('');
+  return text || JSON.stringify(msg.content);
+}
+
+/**
  * Extract a normalized `Usage` from a LangChain AIMessage's `usage_metadata`.
- * LangChain has settled on this field across providers; older releases used
- * provider-specific keys, hence the defensive `?.`.
+ *
+ * LangChain reports `input_tokens` as the *whole* prompt: for Anthropic and
+ * Bedrock it adds cache reads and cache writes back in, and OpenAI's
+ * `prompt_tokens` already includes cached tokens. `Usage.inputTokens` is
+ * the uncached remainder (the API's own `input_tokens`), so each token is
+ * counted once and priced at its own rate: uncached input, cache read and
+ * cache write are disjoint and sum to the prompt size.
  */
 export function extractUsage(msg: AIMessage): Usage {
   const meta = (msg as unknown as { usage_metadata?: Record<string, any> }).usage_metadata ?? {};
-  const inputTokens = Number(meta.input_tokens ?? 0);
+  const promptTokens = Number(meta.input_tokens ?? 0);
   const outputTokens = Number(meta.output_tokens ?? 0);
-  const totalTokens = Number(meta.total_tokens ?? inputTokens + outputTokens);
+  const totalTokens = Number(meta.total_tokens ?? promptTokens + outputTokens);
   const inputDetails = meta.input_token_details ?? {};
   const outputDetails = meta.output_token_details ?? {};
+  const cacheReadTokens = Number(inputDetails.cache_read ?? 0);
+  const cacheWriteTokens = Number(inputDetails.cache_creation ?? 0);
+  const reasoning = outputDetails.reasoning;
   return {
-    inputTokens,
+    inputTokens: Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens),
     outputTokens,
-    cacheReadTokens: inputDetails.cache_read,
-    cacheWriteTokens: inputDetails.cache_creation,
-    thinkingTokens: outputDetails.reasoning,
+    cacheReadTokens,
+    cacheWriteTokens,
+    ...(reasoning != null ? { thinkingTokens: Number(reasoning) } : {}),
     totalTokens,
   };
+}
+
+/** Whole prompt size: uncached input plus cache reads and writes. */
+export function promptTokens(usage: Usage): number {
+  return usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
 }

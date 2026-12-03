@@ -1,7 +1,8 @@
 import { Module, NestModule, MiddlewareConsumer } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
-import json from 'express';
+import { applyBodyParsers } from './common/body-parsers.js';
 import { CommonModule } from './common/common.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { OrgModule } from './modules/org/org.module.js';
@@ -26,6 +27,7 @@ import { OutboundWebhookModule } from './modules/outbound-webhook/outbound-webho
 import { MagicLinkModule } from './modules/magic-link/magic-link.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { EvalModule } from './modules/eval/eval.module.js';
+import { AppThrottlerGuard } from './common/throttle.js';
 
 @Module({
   imports: [
@@ -56,15 +58,15 @@ import { EvalModule } from './modules/eval/eval.module.js';
     HealthModule,
     EvalModule,
   ],
+  // Rate limiting applies to every route (defaults above); auth routes
+  // tighten it with @Throttle. See common/throttle.ts.
+  providers: [{ provide: APP_GUARD, useClass: AppThrottlerGuard }],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    // JSON parser everywhere except webhooks (which need raw bodies for signature verification).
-    consumer
-      .apply(json.json({ limit: '5mb' }))
-      .exclude({ path: 'v1/webhooks/*path', method: 0 } as any)
-      .forRoutes('*');
-    consumer.apply(json.raw({ type: '*/*', limit: '5mb' })).forRoutes('v1/webhooks/*path');
+    // JSON parser everywhere except webhooks (which need raw bodies for
+    // signature verification, for every HTTP method).
+    applyBodyParsers(consumer);
     // TenantMiddleware is registered as plain Express middleware in main.ts to
     // sidestep NestJS forRoutes glob quirks.
   }
