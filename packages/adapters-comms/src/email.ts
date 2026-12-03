@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
 
 export type EmailProvider = 'smtp' | 'resend' | 'auto';
 
@@ -47,7 +47,7 @@ function resolveProvider(cfg: EmailConfig): EffectiveProvider {
 }
 
 export class EmailClient {
-  private transporter?: nodemailer.Transporter;
+  private transporter?: Transporter;
   private readonly effective: EffectiveProvider;
 
   constructor(private cfg: EmailConfig) {
