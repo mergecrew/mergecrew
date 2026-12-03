@@ -1,0 +1,101 @@
+name: Publish runner-agent image
+
+# Builds and publishes the BYO runner *agent* image — the long-running
+# control-plane container that operators launch with
+#   docker run ghcr.io/mergecrew/runner-agent:latest --token … --api-url …
+# (see docs/03-infrastructure/34-runner-agent.md).
+#
+# This is DISTINCT from `publish-runner-images.yml`, which builds the
+# per-run *workspace* stacks (runner-node, runner-python, …) that the
+# docker SandboxDriver launches into.
+#
+# After the first successful push, the GHCR package has to be made public
+# (Org → Packages → runner-agent → Package settings → Change visibility)
+# before anonymous `docker pull` works.
+#
+# Triggers:
+#   * push to main when the agent or its workspace deps change → rolling `latest` + sha tag
+#   * tag `runner-agent-v*` → publish that semver verbatim (+ latest)
+#   * workflow_dispatch → on-demand republish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/runner-agent/**'
+      - 'packages/sandbox-driver/**'
+      - 'infra/docker/Dockerfile.runner-agent'
+      - '.github/workflows/publish-runner-agent.yml'
+    tags:
+      - 'runner-agent-v*'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-runner-agent-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    env:
+      IMAGE: ghcr.io/mergecrew/runner-agent
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve tags
+        id: tags
+        run: |
+          echo "sha_tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/runner-agent-v* ]]; then
+            echo "semver=${GITHUB_REF#refs/tags/runner-agent-v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "semver=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Multi-arch build (amd64 + arm64): QEMU covers the non-native half.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build + push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/Dockerfile.runner-agent
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ steps.tags.outputs.sha_tag }}
+            ${{ steps.tags.outputs.semver != '' && format('{0}:{1}', env.IMAGE, steps.tags.outputs.semver) || '' }}
+          provenance: false
+          cache-from: type=gha,scope=runner-agent
+          cache-to: type=gha,scope=runner-agent,mode=max
+
+      - name: Image contract — entrypoint responds to --help
+        env:
+          IMG: ${{ env.IMAGE }}:${{ steps.tags.outputs.sha_tag }}
+        run: |
+          docker pull "$IMG"
+          docker run --rm "$IMG" --help
+
+      - name: Image contract — docker CLI is present (sandbox driver needs it)
+        env:
+          IMG: ${{ env.IMAGE }}:${{ steps.tags.outputs.sha_tag }}
+        run: |
+          docker run --rm --entrypoint sh "$IMG" -c 'command -v docker >/dev/null || { echo "docker CLI missing"; exit 1; }'
