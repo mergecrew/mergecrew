@@ -37,6 +37,7 @@ const DISCOVERY_KIND = 'Discovery';
 const QA_KIND = 'QA';
 const PM_KIND = 'PM';
 import { emailEnabledFromEnv } from '@mergecrew/adapters-comms';
+import { defaultConfig } from '@mergecrew/config-yaml';
 import { syncLifecycleFromRepo } from './lifecycle-sync.js';
 import { dispatchSlackDigest } from './digest-slack.js';
 import { dispatchEmailDigest } from './digest-email.js';
@@ -46,6 +47,22 @@ import { handleIssuesWebhook } from './github-issue-sync.js';
 import { telemetry } from './telemetry.js';
 import { effectiveRunnerKind } from './runner-trust.js';
 import { TERMINAL_STATUSES, runOutcome, workflowOutcome } from './run-outcome.js';
+
+/**
+ * The definition for an agent ref, resolved the way the runner does:
+ * the lifecycle's own agents, then the careful-profile stock agents,
+ * then the default roster's definition for a built-in ref (discovery,
+ * pm, ...) the lifecycle names without defining. Lifecycles are stored
+ * as written (saved from the Lifecycle page or synced from the repo),
+ * not merged with the default, so the fallback lives here.
+ */
+let defaultAgents: MergecrewConfig['agents'] | null = null;
+export function agentDefinitionFor(cfg: MergecrewConfig, agentRef: string) {
+  const own = resolveAgentByRef(cfg.agents, agentRef);
+  if (own) return own;
+  defaultAgents ??= defaultConfig().agents ?? {};
+  return defaultAgents[agentRef];
+}
 
 interface OrchestratorDeps {
   connection: Redis;
@@ -441,7 +458,7 @@ export class Orchestrator {
       ? Object.values(graph.graph.nodes).flatMap((n) => getNodeAgents(n))
       : (cfg.lifecycle?.workflows ?? []).flatMap((w) => w.agents ?? []);
     return refs.some((ref) => {
-      const kind = resolveAgentByRef(cfg.agents, ref)?.kind;
+      const kind = agentDefinitionFor(cfg, ref)?.kind;
       return kind === PLANNER_KIND || kind === PM_KIND;
     });
   }
@@ -732,7 +749,7 @@ export class Orchestrator {
     //   * roster:  QA → PM (count PM rounds — PM revises the spec,
     //              engineers re-implement against the new spec)
     const nextAgents = getNodeAgents(node);
-    const nextAgentDef = resolveAgentByRef(cfg.agents, nextAgents[0] ?? '');
+    const nextAgentDef = agentDefinitionFor(cfg, nextAgents[0] ?? '');
     const nextKind = nextAgentDef?.kind;
     const isCarefulLoop = step.agentKind === REVIEWER_KIND && nextKind === CODER_KIND;
     const isRosterLoop = step.agentKind === QA_KIND && nextKind === PM_KIND;
@@ -862,13 +879,11 @@ export class Orchestrator {
     cfg: MergecrewConfig,
     opts?: { graphNodeKey?: string },
   ) {
-    // `resolveAgentByRef` covers careful-profile stock fallback so a
-    // project on `graphProfile=careful` doesn't have to copy three
-    // agent stubs into its `mergecrew.yaml`. For `fast` it still falls
-    // back to lifecycle agents only — operators see the same warning
-    // they did before for V1 single-agent flows that reference an
-    // undefined agentRef.
-    const agentDef = resolveAgentByRef(cfg.agents, agentRef);
+    // `agentDefinitionFor` covers the careful-profile stock agents and
+    // the default roster's built-in refs, so a lifecycle doesn't have
+    // to copy their definitions into its `mergecrew.yaml`. A ref that is
+    // neither defined nor built in is skipped with a warning.
+    const agentDef = agentDefinitionFor(cfg, agentRef);
     if (!agentDef) {
       this.deps.logger.warn({ agentRef }, 'unknown agent ref');
       return;
