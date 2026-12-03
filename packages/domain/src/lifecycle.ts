@@ -32,7 +32,7 @@ export const SkillBindingDef = z.union([
   z.string(),
   z.object({
     name: z.string(),
-    config: z.record(z.unknown()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
   }),
 ]);
 
@@ -117,8 +117,8 @@ export type AgentDefinition = z.infer<typeof AgentDefinition>;
 
 export const CustomSkillDef = z.object({
   description: z.string(),
-  inputSchema: z.record(z.unknown()),
-  outputSchema: z.record(z.unknown()).optional(),
+  inputSchema: z.record(z.string(), z.unknown()),
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
   endpoint: z.string().url().optional(),
   authRef: z.string().optional(),
   sideEffectClass: z.enum(['read', 'write_workspace', 'write_external', 'irreversible']).default('read'),
@@ -274,7 +274,7 @@ export const BudgetProfile = z
   .object({
     description: z.string().optional(),
     run: BudgetSpec.strict().optional(),
-    agents: z.record(BudgetProfileAgentOverride).default({}),
+    agents: z.record(z.string(), BudgetProfileAgentOverride).default({}),
   })
   .strict();
 export type BudgetProfile = z.infer<typeof BudgetProfile>;
@@ -310,11 +310,11 @@ const MergecrewConfigShape = z.object({
     workflows: z.array(WorkflowDef),
     human_gates: HumanGatesDef.optional(),
   }),
-  agents: z.record(AgentDefinition).default({}),
-  skills: z.record(CustomSkillDef).default({}),
+  agents: z.record(z.string(), AgentDefinition).default({}),
+  skills: z.record(z.string(), CustomSkillDef).default({}),
   runner: RunnerConfig.optional(),
   build: BuildConfig.optional(),
-  budgetProfiles: z.record(BudgetProfile).optional(),
+  budgetProfiles: z.record(z.string(), BudgetProfile).optional(),
 });
 
 /**

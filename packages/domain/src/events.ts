@@ -159,17 +159,17 @@ export const TimelineActor = z.union([
 export type TimelineActor = z.infer<typeof TimelineActor>;
 
 export const TimelineEvent = z.object({
-  id: z.string().uuid(),
-  organizationId: z.string().uuid(),
-  projectId: z.string().uuid(),
-  dailyRunId: z.string().uuid().nullable().optional(),
-  workflowRunId: z.string().uuid().nullable().optional(),
-  agentStepId: z.string().uuid().nullable().optional(),
+  id: z.guid(),
+  organizationId: z.guid(),
+  projectId: z.guid(),
+  dailyRunId: z.guid().nullable().optional(),
+  workflowRunId: z.guid().nullable().optional(),
+  agentStepId: z.guid().nullable().optional(),
   changesetId: z.string().nullable().optional(),
-  parentEventId: z.string().uuid().nullable().optional(),
+  parentEventId: z.guid().nullable().optional(),
   type: TimelineEventType,
   actor: TimelineActor,
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
   occurredAt: z.string().datetime(),
 });
 export type TimelineEvent = z.infer<typeof TimelineEvent>;

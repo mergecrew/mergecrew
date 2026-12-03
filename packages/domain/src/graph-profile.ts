@@ -89,7 +89,7 @@ export function getNodeAgents(node: GraphNode): string[] {
 export const GraphDefinitionSchema = z.object({
   version: z.literal(1),
   graph: z.object({
-    nodes: z.record(GraphNodeSchema),
+    nodes: z.record(z.string(), GraphNodeSchema),
     edges: z.array(GraphEdgeSchema),
   }),
 });
