@@ -8,6 +8,7 @@ import {
   CAREFUL_GRAPH,
   ROSTER_GRAPH,
   GRAPH_END,
+  INTENT_STATUS_QUEUED,
   RUN_BUDGET_EXHAUSTED,
   findGraphEntryNode,
   findNextGraphNode,
@@ -16,6 +17,7 @@ import {
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
   resolveAgentByRef,
+  runTaskColumns,
   shortId,
   specialistReviewerRefs,
 } from '@mergecrew/domain';
@@ -366,6 +368,9 @@ export class Orchestrator {
       tx.dailyRun.update({ where: { id: run.id }, data: { id: run.id } }), // no-op; placeholder
     );
 
+    const cfg = lc.parsed as MergecrewConfig;
+    await this.recordRunTask(organizationId, projectId, run.id, project, cfg);
+
     await this.deps.eventlog.emit({
       organizationId,
       projectId,
@@ -375,10 +380,68 @@ export class Orchestrator {
       payload: { manual: !!data.manual, lifecycleVersion: lc.version },
     });
 
-    const cfg = lc.parsed as MergecrewConfig;
     const first = cfg.lifecycle.workflows[0];
     if (!first) return;
     await this.startWorkflow(organizationId, projectId, run.id, first.id);
+  }
+
+  /**
+   * Save the task this run will work on (title + goal) on the run as it
+   * starts, so the runs list and run page can say what the run is for
+   * even if it stops before an agent picks the task up. A run started on
+   * a specific task already has it (RunService.runNow). Otherwise it's
+   * the oldest queued task — the one the Planner / PM claims — and only
+   * when the run's agents include a Planner or PM: other runs don't take
+   * tasks and stay untitled. The runner corrects it when the claim
+   * lands on a different task (intent-claim.ts).
+   */
+  private async recordRunTask(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    project: { graphProfile: string; graphYaml: string | null },
+    cfg: MergecrewConfig,
+  ): Promise<void> {
+    try {
+      const current = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({ where: { id: runId }, select: { taskIntentId: true, taskTitle: true } }),
+      );
+      if (!current || current.taskIntentId || current.taskTitle) return;
+      if (!this.runTakesTasks(project, cfg, runId)) return;
+      const intent = await withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.findFirst({
+          where: { projectId, status: INTENT_STATUS_QUEUED },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, body: true },
+        }),
+      );
+      if (!intent) return;
+      await withTenant(organizationId, (tx) =>
+        tx.dailyRun.updateMany({
+          where: { id: runId, taskIntentId: null, taskTitle: null },
+          data: runTaskColumns(intent),
+        }),
+      );
+    } catch (err) {
+      // Best-effort: a run without a recorded task still runs.
+      this.deps.logger.warn({ runId, err: (err as Error)?.message ?? err }, 'run task: could not record');
+    }
+  }
+
+  /** True when an agent in this run claims a queued task (Planner or PM). */
+  private runTakesTasks(
+    project: { graphProfile: string; graphYaml: string | null },
+    cfg: MergecrewConfig,
+    runId: string,
+  ): boolean {
+    const graph = this.resolveProjectGraph(project, cfg, { runId, workflowRunId: '' });
+    const refs = graph
+      ? Object.values(graph.graph.nodes).flatMap((n) => getNodeAgents(n))
+      : (cfg.lifecycle?.workflows ?? []).flatMap((w) => w.agents ?? []);
+    return refs.some((ref) => {
+      const kind = resolveAgentByRef(cfg.agents, ref)?.kind;
+      return kind === PLANNER_KIND || kind === PM_KIND;
+    });
   }
 
   // ─── 2. Workflow / step dispatch ────────────────────────────────────────

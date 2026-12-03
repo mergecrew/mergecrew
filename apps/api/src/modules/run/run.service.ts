@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { NotFoundError, ValidationError } from '@mergecrew/domain';
+import {
+  INTENT_STATUS_PICKED_UP,
+  INTENT_STATUS_QUEUED,
+  NotFoundError,
+  ValidationError,
+  runTaskColumns,
+} from '@mergecrew/domain';
 import { RUN_CANCEL_CHANNEL, type RunCancelMessage } from '@mergecrew/eventlog';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
@@ -15,10 +21,13 @@ import {
   durationMs,
   linkedIssue,
   runAgents,
+  runGoal,
   runOutcome,
   runPrs,
   runTitle,
 } from './run-list.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const RUN_STATUSES = ['pending', 'running', 'paused_rate_limit', 'paused_gate', 'done', 'failed', 'cancelled'] as const;
 
@@ -84,6 +93,8 @@ export function runListWhere(projectId: string, opts: RunListOptions): Prisma.Da
   const q = opts.q?.trim().slice(0, 200);
   if (q) {
     const or: Prisma.DailyRunWhereInput[] = [
+      { taskTitle: { contains: q, mode: 'insensitive' } },
+      { taskGoal: { contains: q, mode: 'insensitive' } },
       { intentsPicked: { some: { body: { contains: q, mode: 'insensitive' } } } },
       { changesets: { some: { title: { contains: q, mode: 'insensitive' } } } },
     ];
@@ -191,7 +202,7 @@ export class RunService {
     const ids = rows.map((r) => r.id);
     // Runs with no task and no change: try the plan's stated goal.
     const needPlan = rows
-      .filter((r) => r.intentsPicked.length === 0 && r.changesets.length === 0)
+      .filter((r) => !r.taskTitle && r.intentsPicked.length === 0 && r.changesets.length === 0)
       .map((r) => r.id);
     const [spend, planGoals, summary] = await Promise.all([
       this.prisma.withTenant(orgId, (tx) => spendByRunUsd(tx, orgId, ids)),
@@ -207,6 +218,7 @@ export class RunService {
       const steps = workflowRuns.flatMap((w) => w.steps);
       const prs = runPrs(changesets, prStates);
       const { title, source } = runTitle({
+        taskTitle: run.taskTitle,
         intents: intentsPicked,
         planGoal: planGoals.get(run.id) ?? null,
         changesets,
@@ -215,6 +227,7 @@ export class RunService {
         ...run,
         title,
         titleSource: source,
+        goal: runGoal(run.taskGoal),
         outcome: runOutcome({ status: run.status, steps, changesets, prs }),
         prs,
         issue: linkedIssue(intentsPicked, repo),
@@ -359,7 +372,7 @@ export class RunService {
    * operator wires them up, so we return a clear ValidationError instead
    * of a vague 500 / dropped job.
    */
-  async runNow(projectSlug: string) {
+  async runNow(projectSlug: string, opts: { intentId?: string } = {}) {
     const t = this.tenant.require();
     const project = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.project.findFirst({
@@ -465,6 +478,12 @@ export class RunService {
       // is a defensive no-op.
       throw new ValidationError('project has no lifecycle');
     }
+    // "Run now" on a task (Tasks page, onboarding, a discovery
+    // direction): the run is for that task, so it's saved on the run
+    // from the start and the Planner / PM claims that task rather than
+    // the oldest queued one. Without an intent id the orchestrator
+    // records the task the run will pick up when it starts the run.
+    const task = opts.intentId ? await this.queuedTask(t.organizationId, project.id, opts.intentId) : null;
     const run = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.dailyRun.create({
         data: {
@@ -474,6 +493,7 @@ export class RunService {
           scheduledAt: new Date(),
           status: 'pending',
           metadata: { manual: true },
+          ...(task ? runTaskColumns(task) : {}),
         },
       }),
     );
@@ -483,6 +503,28 @@ export class RunService {
       { removeOnComplete: 1000, removeOnFail: 1000 },
     );
     return { queued: true, projectId: project.id, runId: run.id };
+  }
+
+  /** A queued task in this project, for a run started on it. 400 otherwise. */
+  private async queuedTask(organizationId: string, projectId: string, intentId: string) {
+    if (typeof intentId !== 'string' || !UUID_RE.test(intentId)) {
+      throw new ValidationError('intentId must be a task id');
+    }
+    const intent = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.intentInboxItem.findFirst({
+        where: { id: intentId, projectId, organizationId },
+        select: { id: true, body: true, status: true },
+      }),
+    );
+    if (!intent) throw new ValidationError('There is no such task in this project.');
+    if (intent.status !== INTENT_STATUS_QUEUED) {
+      throw new ValidationError(
+        intent.status === INTENT_STATUS_PICKED_UP
+          ? 'A run already picked this task up.'
+          : 'This task was cancelled.',
+      );
+    }
+    return intent;
   }
 
   async cancel(runId: string, projectSlug?: string) {

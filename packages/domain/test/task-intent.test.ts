@@ -10,6 +10,10 @@ import {
   normalizeContextPath,
   normalizeContextPaths,
   parseIntentBudgetTag,
+  RUN_TASK_GOAL_MAX,
+  RUN_TASK_TITLE_MAX,
+  runTaskColumns,
+  runTaskFromIntentBody,
   splitTaskBody,
   TASK_CONTEXT_PATH_MAX,
 } from '../src/index.js';
@@ -82,5 +86,49 @@ describe('isMarkdownPath', () => {
     expect(isMarkdownPath('docs/page.MDX')).toBe(true);
     expect(isMarkdownPath('notes.markdown')).toBe(true);
     expect(isMarkdownPath('src/index.ts')).toBe(false);
+  });
+});
+
+describe('runTaskFromIntentBody', () => {
+  it('splits a task from the Tasks page into title and goal', () => {
+    const body = composeTaskBody({
+      title: 'Add a dark mode toggle',
+      description: 'Users asked for it.\n\n- keep the default light',
+      budgetProfile: 'small',
+    });
+    expect(runTaskFromIntentBody(body)).toEqual({
+      title: 'Add a dark mode toggle',
+      goal: 'Users asked for it.\n\n- keep the default light',
+    });
+  });
+
+  it('drops several leading tags, leading blank lines and a heading marker', () => {
+    expect(runTaskFromIntentBody('\n  [small] [docs]\n## Fix the footer\n\nIt overlaps.')).toEqual({
+      title: 'Fix the footer',
+      goal: 'It overlaps.',
+    });
+  });
+
+  it('returns a title only for a one-line task and nulls for an empty one', () => {
+    expect(runTaskFromIntentBody('Sentry issue 123: TypeError in checkout')).toEqual({
+      title: 'Sentry issue 123: TypeError in checkout',
+      goal: null,
+    });
+    expect(runTaskFromIntentBody('  [small]  ')).toEqual({ title: null, goal: null });
+    expect(runTaskFromIntentBody(null)).toEqual({ title: null, goal: null });
+  });
+
+  it('caps the title and the goal', () => {
+    const out = runTaskFromIntentBody(`${'t'.repeat(500)}\n${'g'.repeat(5000)}`);
+    expect(out.title).toHaveLength(RUN_TASK_TITLE_MAX);
+    expect(out.goal).toHaveLength(RUN_TASK_GOAL_MAX);
+  });
+
+  it('gives the run columns with the intent id', () => {
+    expect(runTaskColumns({ id: 'i-1', body: 'Do it\n\nwhy' })).toEqual({
+      taskTitle: 'Do it',
+      taskGoal: 'why',
+      taskIntentId: 'i-1',
+    });
   });
 });
