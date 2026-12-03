@@ -13,6 +13,7 @@
   "dependencies": {
     "@mergecrew/adapters-comms": "workspace:*",
     "@mergecrew/adapters-deploy": "workspace:*",
+    "@mergecrew/adapters-tracker": "workspace:*",
     "@mergecrew/adapters-vcs": "workspace:*",
     "@mergecrew/config-yaml": "workspace:*",
     "@mergecrew/db": "workspace:*",

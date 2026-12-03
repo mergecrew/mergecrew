@@ -15,8 +15,12 @@ import {
   clampBudgetForRun,
   evaluateRunWhen,
   runBudgetReached,
+  effectiveRunCap,
+  runCapSource,
   computeRiskScore,
   isTrustedOrgId,
+  issuesClosedByRun,
+  backlogFileEdits,
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
@@ -83,9 +87,19 @@ import {
   loadRunSpend,
   resolveRunBudgetProfile,
   runBudgetStopReason,
+  loadRunOptions,
   skipStepForRunWhen,
+  withRunInstruction,
 } from './run-gates.js';
-import { claimQueuedIntent, contextPathsInstruction, releaseUnclaimedRunTask } from './intent-claim.js';
+import { buildPrBody } from './pr-body.js';
+import { issueFilingPolicyForRun } from './issue-filing.js';
+import {
+  announceIssueClaim,
+  claimQueuedIntent,
+  contextPathsInstruction,
+  releaseUnclaimedRunTask,
+  type ClaimedIntent,
+} from './intent-claim.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -551,14 +565,22 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     perStep: profiledBudget.budget,
     runBudget: profiledBudget.runBudget,
   });
-  const runCap = runBudgetProfile?.profile.run;
+  // The whole-run cap: the profile's `run` cap and the hard USD cap
+  // picked when the run was started, the lower one winning.
+  const runOpts = await loadRunOptions(organizationId, runId);
+  const runCap = effectiveRunCap(runBudgetProfile?.profile.run, runOpts.usdCap);
+  const runCapLabel = runCapSource({
+    profileName: runBudgetProfile?.name,
+    profileRun: runBudgetProfile?.profile.run,
+    usdCap: runOpts.usdCap,
+  });
   let effectiveBudgetSpec = agentBudgetSpec;
   // Which dimensions the run cap (not the agent's own budget) bounds.
   const runCapBinding = { tokens: false, usd: false };
-  if (runBudgetProfile && runCap) {
+  if (runCap) {
     const runSpent = await loadRunSpend(organizationId, runId);
     if (runBudgetReached(runCap, runSpent)) {
-      const reason = runBudgetStopReason(runBudgetProfile.name, runCap, runSpent);
+      const reason = runBudgetStopReason(runCapLabel, runCap, runSpent);
       await closeRunChangesetsForBudget({
         organizationId,
         projectId,
@@ -911,6 +933,24 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         const gate = await checkDeployAllowed({ workspacePath, branch, baseBranch: repo.defaultBranch });
         if (!gate.ok) throw new ValidationError(`deploy refused: ${gate.message}`);
       },
+      // `tracker.create_issue`: per-run cap, proposed label, no approval label.
+      ...(trackerTarget ? { issueFiling: issueFilingPolicyForRun(organizationId, runId, trackerTarget.config) } : {}),
+      // `repo.git.open_pr`: issues (same repo) this run's tasks came
+      // from, so the PR body says `Closes #<n>`.
+      closesIssues: async (): Promise<number[]> => {
+        const repo = await fetchConnectedRepo();
+        if (!repo) return [];
+        const rows = await withTenant(organizationId, (tx) =>
+          tx.intentInboxItem.findMany({
+            where: { pickedUpRunId: runId, sourceKey: { startsWith: 'github:issue:' } },
+            select: { sourceKey: true },
+          }),
+        );
+        return issuesClosedByRun(
+          rows.map((r) => r.sourceKey),
+          repo.repoFullName,
+        );
+      },
       ...(sentryConfig ? { sentry: sentryConfig } : {}),
       // Provider-routed LLM closure for skills that need to think (summarize,
       // draft spec, design review, …). The closure resolves a model that
@@ -999,7 +1039,13 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     };
   }
 
-  const initialInput = await synthesizeAgentInput(organizationId, projectId, runId, agentRef, agentDef, cfg);
+  const initialInput = withRunInstruction(
+    await synthesizeAgentInput(organizationId, projectId, runId, agentRef, agentDef, cfg, (intent) =>
+      // Issue-backed task: the orchestrator comments on the issue once.
+      announceIssueClaim({ intent, organizationId, projectId, runId, workflowRunId, stepId, eventlog, logger }),
+    ),
+    runOpts.instruction,
+  );
   // Discovery-mode planner (#492): swap the system prompt so the
   // planner explores instead of asking "what task?". Detected from the
   // input shape rather than re-querying the DB. The mutation is
@@ -1175,12 +1221,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // remaining budget and it ran out. Rename the reason so the
   // orchestrator fails the run, and close what the run opened. The
   // transcript is still persisted below.
-  if (outcome.kind === 'budget_exhausted' && runBudgetProfile && runCap) {
+  if (outcome.kind === 'budget_exhausted' && runCap) {
     const spent = await loadRunSpend(organizationId, runId);
     const bound =
       outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
     if (bound || runBudgetReached(runCap, spent)) {
-      outcome.reason = runBudgetStopReason(runBudgetProfile.name, runCap, spent);
+      outcome.reason = runBudgetStopReason(runCapLabel, runCap, spent);
       await closeRunChangesetsForBudget({
         organizationId,
         projectId,
@@ -2046,6 +2092,24 @@ async function openPendingChangesetPrs(opts: {
   );
   if (changesets.length === 0) return;
 
+  // Tasks this run took that came from issues on this repo: the PR closes them.
+  const issueTasks = await withTenant(organizationId, (tx) =>
+    tx.intentInboxItem.findMany({
+      where: { pickedUpRunId: runId, sourceKey: { startsWith: 'github:issue:' } },
+      select: { sourceKey: true },
+    }),
+  );
+  const closesIssues = issuesClosedByRun(
+    issueTasks.map((i) => i.sourceKey),
+    repo.repoFullName,
+  );
+  // With a tracker configured, follow-ups belong in issues: flag edits
+  // to backlog / TODO / roadmap files for reviewers in the PR body.
+  const hasTracker =
+    (await withTenant(organizationId, (tx) =>
+      tx.trackerTarget.count({ where: { projectId, disabledAt: null } }),
+    )) > 0;
+
   // For branch-per-env teams the integration branch differs from
   // GitHub's reported default; effectiveBaseBranch() coalesces #469.
   const baseBranch = effectiveBaseBranch(repo);
@@ -2105,7 +2169,9 @@ async function openPendingChangesetPrs(opts: {
         continue;
       }
 
-      const body = buildPrBody(cs);
+      const body = buildPrBody(cs, closesIssues, {
+        backlogFiles: hasTracker ? backlogFileEdits(stats.map((f) => f.path)) : [],
+      });
       // Outbound secret scan before anything leaves: PR title / body,
       // branch name and every added line of the diff. Fails closed.
       const leaks = await scanChangesetBeforePush({
@@ -2517,37 +2583,6 @@ async function triggerPendingDevDeploys(opts: {
   }
 }
 
-function buildPrBody(cs: { title: string; whyParagraph: string | null; testSummary: unknown; id: string }): string {
-  const lines: string[] = [];
-  lines.push(`<!-- Mergecrew changeset ${cs.id} -->`);
-  lines.push('');
-  lines.push(`## ${cs.title}`);
-  lines.push('');
-  if (cs.whyParagraph) {
-    lines.push('### Why');
-    lines.push('');
-    lines.push(cs.whyParagraph);
-    lines.push('');
-  }
-  if (cs.testSummary) {
-    const ts = cs.testSummary as { passed?: number; failed?: number; suites?: Array<{ name: string; passed: number; failed: number }> };
-    lines.push('### Tests');
-    lines.push('');
-    lines.push(`Total: ${ts.passed ?? 0} passed, ${ts.failed ?? 0} failed`);
-    if (ts.suites && ts.suites.length > 0) {
-      lines.push('');
-      for (const s of ts.suites) {
-        lines.push(`- \`${s.name}\` — ${s.passed} passed, ${s.failed} failed`);
-      }
-    }
-    lines.push('');
-  }
-  lines.push('---');
-  lines.push('');
-  lines.push('_Authored by a Mergecrew agent. Review and promote, defer, or rollback in the daily digest._');
-  return lines.join('\n');
-}
-
 const BUILD_TEST_SKILLS = new Set([
   'build.run_typecheck',
   'build.run_lint',
@@ -2737,6 +2772,8 @@ async function synthesizeAgentInput(
   agentRef: string,
   agentDef: { kind: string },
   _cfg: MergecrewConfig,
+  /** Called after this step claims a queued task (Planner / PM). */
+  onClaimed?: (intent: ClaimedIntent) => Promise<unknown>,
 ): Promise<unknown> {
   // Discovery mode for the planner (#492). When a project has no
   // queued intent AND no prior changesets, there is no concrete task
@@ -3149,6 +3186,7 @@ async function synthesizeAgentInput(
   if (agentDef.kind === PM_AGENT_KIND) {
     const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
+      await onClaimed?.(intent);
       return {
         runId,
         agentRef,
@@ -3187,6 +3225,7 @@ async function synthesizeAgentInput(
   if (agentDef.kind === PLANNER_AGENT_KIND) {
     const intent = await claimQueuedIntent(organizationId, projectId, runId);
     if (intent) {
+      await onClaimed?.(intent);
       return {
         runId,
         agentRef,

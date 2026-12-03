@@ -253,6 +253,7 @@ const ISSUE_URL_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+/g;
 
 function issueLinks(input: StoryInput, steps: StoryAgentStep[]): StoryLink[] {
   const urls: string[] = [];
+  if (input.intent?.issueUrl) urls.push(input.intent.issueUrl);
   if (input.intent?.body) urls.push(...(input.intent.body.match(ISSUE_URL_RE) ?? []));
   for (const s of steps) {
     for (const c of s.toolCalls) {
@@ -490,7 +491,17 @@ function outcomeOf(
         : null;
     return reason ? `Stopped: ${lowerFirst(explainFailure(reason)!.title)}` : 'The run failed.';
   }
-  if (input.run.status === 'cancelled') return 'The run was cancelled.';
+  if (input.run.status === 'cancelled') {
+    const why = input.run.metadata?.cancelReason;
+    if (why === 'task_unavailable') {
+      return 'Skipped: its task was cancelled or taken by another run before this run’s turn. Nothing was spent.';
+    }
+    if (why === 'batch_cancelled' || why === 'batch_stopped') {
+      return 'Not started: an earlier run started with it was cancelled or stopped.';
+    }
+    if (why === 'paused') return 'Not started: runs were paused.';
+    return 'The run was cancelled.';
+  }
   const directions = steps.find((s) => s.result?.type === 'directions');
   if (directions?.result?.type === 'directions') {
     return `Suggested ${directions.result.count} directions to work on next. Pick one below to start a run.`;
@@ -501,6 +512,8 @@ function outcomeOf(
     return `${prPart}.`;
   }
   if (steps.length === 0) return 'Nothing ran.';
+  const planOnly = (input.run.metadata?.runOptions as { planOnly?: unknown } | undefined)?.planOnly === true;
+  if (planOnly) return 'Plan only: finished with a plan, no code was changed. The task is back in the queue.';
   if (hasPlan && !steps.some((s) => s.kind === 'Coder'))
     return 'Finished with a plan; no code was changed.';
   return 'Finished without opening a pull request.';

@@ -1,0 +1,375 @@
+/**
+ * Issues as the backlog: webhook + reconcile against an in-memory task
+ * store and a fake GitHub (synthetic fixtures only).
+ */
+import { describe, expect, it } from 'vitest';
+import pino from 'pino';
+import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
+import {
+  DEFAULT_APPROVAL_LABEL,
+  GitHubTrustGate,
+  issueIntakeSettings,
+  type ExistingIssueTask,
+  type GitHubIssueEvent,
+} from '@mergecrew/domain';
+import {
+  handleIssuesWebhook,
+  reconcileProjectIssues,
+  runReconcileJob,
+  reconcileCursorKey,
+  RECONCILE_PAGE,
+  type IssueSyncClient,
+  type IssueTaskStore,
+  type NewIssueTask,
+} from '../src/github-issue-sync.js';
+import type { IssueSyncTarget } from '../src/github-issue-client.js';
+
+const logger = pino({ level: 'silent' });
+const REPO = 'acme/widgets';
+const MAINTAINER = { login: 'octo-maintainer', type: 'User' };
+const STRANGER = { login: 'octo-stranger', type: 'User' };
+const APP = { login: 'mergecrew[bot]', type: 'Bot' };
+const ROLES: Record<string, string> = { 'octo-maintainer': 'admin' };
+
+function target(config: Record<string, unknown> = {}): IssueSyncTarget {
+  return {
+    organizationId: 'org-1',
+    projectId: 'proj-1',
+    installationId: '11',
+    repoId: '22',
+    repoFullName: REPO,
+    settings: issueIntakeSettings({ repoFullName: REPO, ...config }),
+  };
+}
+
+interface Row extends ExistingIssueTask {
+  sourceKey: string;
+  issueUrl: string | null;
+  issueNumber: number;
+}
+
+function memoryStore() {
+  const rows: Row[] = [];
+  let seq = 0;
+  const store: IssueTaskStore = {
+    async listForIssue(_projectId, sourceKey) {
+      return rows.filter((r) => r.sourceKey === sourceKey).map((r) => ({ ...r }));
+    },
+    async create(t: NewIssueTask) {
+      // Mirrors the partial unique index: one queued row per issue.
+      if (rows.some((r) => r.sourceKey === t.sourceKey && r.status === 'queued')) return false;
+      rows.push({
+        id: `task-${++seq}`,
+        status: 'queued',
+        body: t.body,
+        cancelReason: null,
+        createdAt: new Date(Date.now() + seq),
+        sourceKey: t.sourceKey,
+        issueUrl: t.issueUrl,
+        issueNumber: t.issueNumber,
+      });
+      return true;
+    },
+    async updateBody(id, body) {
+      const r = rows.find((x) => x.id === id && x.status === 'queued');
+      if (r) r.body = body;
+    },
+    async cancel(ids, reason) {
+      for (const r of rows) {
+        if (ids.includes(r.id) && r.status === 'queued') {
+          r.status = 'cancelled';
+          r.cancelReason = reason;
+        }
+      }
+    },
+  };
+  return { rows, store };
+}
+
+function fakeGitHub(issues: Map<number, RawGitHubIssue>, events: Record<number, GitHubIssueEvent[]> = {}) {
+  const calls = { get: 0, list: 0, permission: 0 };
+  const trust = new GitHubTrustGate(
+    {
+      async getPermission(login) {
+        calls.permission++;
+        return ROLES[login] ?? 'read';
+      },
+      async listIssueEvents(n) {
+        return events[n] ?? [];
+      },
+    },
+    { approvalLabel: DEFAULT_APPROVAL_LABEL, appBotLogin: 'mergecrew[bot]' },
+  );
+  const client: IssueSyncClient = {
+    trust,
+    async getIssueRaw(n) {
+      calls.get++;
+      const i = issues.get(n);
+      return i ? { ...i } : null;
+    },
+    async listIssuesUpdatedSince(since, perPage = 100) {
+      calls.list++;
+      return [...issues.values()]
+        .filter((i) => new Date(i.updated_at ?? 0) >= since)
+        .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+        .slice(0, perPage)
+        .map((i) => ({ ...i }));
+    },
+  };
+  return { client, calls };
+}
+
+const issue = (n: number, over: Partial<RawGitHubIssue> = {}): RawGitHubIssue => ({
+  number: n,
+  title: `Issue ${n}`,
+  body: 'Details',
+  state: 'open',
+  html_url: `https://github.com/${REPO}/issues/${n}`,
+  user: MAINTAINER,
+  author_association: 'OWNER',
+  labels: [],
+  updated_at: '2026-01-01T10:00:00Z',
+  ...over,
+});
+
+const hook = (action: string, i: RawGitHubIssue, extra: Record<string, unknown> = {}) => ({
+  action,
+  issue: i,
+  sender: MAINTAINER,
+  repository: { id: 22, full_name: REPO },
+  installation: { id: 11 },
+  ...extra,
+});
+
+function deps(t: IssueSyncTarget, gh: ReturnType<typeof fakeGitHub>, mem: ReturnType<typeof memoryStore>) {
+  return {
+    logger,
+    loadTargets: async () => [t],
+    clientFor: async () => gh.client,
+    storeFor: () => mem.store,
+  };
+}
+
+const approved = (n: number) => issue(n, { user: STRANGER, author_association: 'NONE', labels: [DEFAULT_APPROVAL_LABEL] });
+const labeledByMaintainer: GitHubIssueEvent[] = [{ event: 'labeled', label: { name: DEFAULT_APPROVAL_LABEL }, actor: MAINTAINER }];
+
+describe('issues webhook', () => {
+  it('a maintainer adding the approval label queues one task, idempotently', async () => {
+    const issues = new Map([[5, approved(5)]]);
+    const gh = fakeGitHub(issues, { 5: labeledByMaintainer });
+    const mem = memoryStore();
+    const t = target();
+    const payload = hook('labeled', approved(5), { label: { name: DEFAULT_APPROVAL_LABEL } });
+
+    const first = await handleIssuesWebhook(payload, deps(t, gh, mem));
+    expect(first[0]?.action.kind).toBe('create');
+    // Redelivery, and the matching `opened` event: still one task.
+    await handleIssuesWebhook(payload, deps(t, gh, mem));
+    await handleIssuesWebhook(hook('opened', approved(5)), deps(t, gh, mem));
+    expect(mem.rows).toHaveLength(1);
+    expect(mem.rows[0]).toMatchObject({
+      status: 'queued',
+      sourceKey: 'github:issue:acme/widgets#5',
+      issueNumber: 5,
+      issueUrl: `https://github.com/${REPO}/issues/5`,
+    });
+    expect(mem.rows[0]!.body).toBe(`Issue 5\n\nDetails\n\nFrom GitHub issue #5: https://github.com/${REPO}/issues/5`);
+  });
+
+  it('a label added by a non-maintainer queues nothing', async () => {
+    const issues = new Map([[6, approved(6)]]);
+    const events = { 6: [{ event: 'labeled', label: { name: DEFAULT_APPROVAL_LABEL }, actor: STRANGER }] };
+    const gh = fakeGitHub(issues, events);
+    const mem = memoryStore();
+    await handleIssuesWebhook(
+      hook('labeled', approved(6), { sender: STRANGER, label: { name: DEFAULT_APPROVAL_LABEL } }),
+      deps(target(), gh, mem),
+    );
+    expect(mem.rows).toHaveLength(0);
+  });
+
+  it('maintainer-opened issues queue only with auto-queue on; App-opened never', async () => {
+    const issues = new Map([
+      [1, issue(1)],
+      [2, issue(2, { user: APP, labels: ['mergecrew:proposed'] })],
+    ]);
+    const off = memoryStore();
+    await handleIssuesWebhook(hook('opened', issue(1)), deps(target(), fakeGitHub(issues), off));
+    expect(off.rows).toHaveLength(0);
+
+    const on = memoryStore();
+    const t = target({ autoQueueMaintainerIssues: true });
+    await handleIssuesWebhook(hook('opened', issue(1)), deps(t, fakeGitHub(issues), on));
+    await handleIssuesWebhook(hook('opened', issues.get(2)!), deps(t, fakeGitHub(issues), on));
+    expect(on.rows.map((r) => r.issueNumber)).toEqual([1]);
+  });
+
+  it('costs no GitHub call for an unlabeled issue when auto-queue is off', async () => {
+    const issues = new Map([[3, issue(3)]]);
+    const gh = fakeGitHub(issues);
+    await handleIssuesWebhook(hook('edited', issue(3)), deps(target(), gh, memoryStore()));
+    await handleIssuesWebhook(hook('labeled', issue(3), { label: { name: 'bug' } }), deps(target(), gh, memoryStore()));
+    expect(gh.calls).toEqual({ get: 0, list: 0, permission: 0 });
+  });
+
+  it('editing the issue updates a still-queued task body', async () => {
+    const issues = new Map([[7, approved(7)]]);
+    const gh = fakeGitHub(issues, { 7: labeledByMaintainer });
+    const mem = memoryStore();
+    await handleIssuesWebhook(hook('labeled', approved(7), { label: { name: DEFAULT_APPROVAL_LABEL } }), deps(target(), gh, mem));
+    issues.set(7, { ...approved(7), title: 'Better title', body: 'New details' });
+    // The payload can be stale; the sync re-reads the issue.
+    await handleIssuesWebhook(hook('edited', approved(7)), deps(target(), gh, mem));
+    expect(mem.rows).toHaveLength(1);
+    expect(mem.rows[0]!.body.startsWith('Better title\n\nNew details')).toBe(true);
+  });
+
+  it('closing the issue or removing the label cancels a still-queued task', async () => {
+    const issues = new Map([
+      [8, approved(8)],
+      [9, approved(9)],
+    ]);
+    const gh = fakeGitHub(issues, { 8: labeledByMaintainer, 9: labeledByMaintainer });
+    const mem = memoryStore();
+    const t = target();
+    for (const n of [8, 9]) {
+      await handleIssuesWebhook(hook('labeled', approved(n), { label: { name: DEFAULT_APPROVAL_LABEL } }), deps(t, gh, mem));
+    }
+    issues.set(8, { ...approved(8), state: 'closed' });
+    await handleIssuesWebhook(hook('closed', issues.get(8)!), deps(t, gh, mem));
+    issues.set(9, { ...approved(9), labels: [] });
+    await handleIssuesWebhook(
+      hook('unlabeled', issues.get(9)!, { label: { name: DEFAULT_APPROVAL_LABEL } }),
+      deps(t, gh, mem),
+    );
+    expect(mem.rows.map((r) => [r.issueNumber, r.status, r.cancelReason])).toEqual([
+      [8, 'cancelled', 'issue_closed'],
+      [9, 'cancelled', 'issue_not_approved'],
+    ]);
+  });
+
+  it('a late `edited` after `closed` does not requeue (the issue is re-read)', async () => {
+    const issues = new Map([[10, { ...approved(10), state: 'closed' }]]);
+    const gh = fakeGitHub(issues, { 10: labeledByMaintainer });
+    const mem = memoryStore();
+    mem.rows.push({
+      id: 'old',
+      status: 'cancelled',
+      cancelReason: 'issue_closed',
+      body: 'x',
+      createdAt: new Date(0),
+      sourceKey: 'github:issue:acme/widgets#10',
+      issueUrl: null,
+      issueNumber: 10,
+    });
+    await handleIssuesWebhook(hook('edited', approved(10)), deps(target(), gh, mem));
+    expect(mem.rows).toHaveLength(1);
+  });
+
+  it('a deleted issue cancels its queued task without a GitHub read', async () => {
+    const issues = new Map([[12, approved(12)]]);
+    const gh = fakeGitHub(issues, { 12: labeledByMaintainer });
+    const mem = memoryStore();
+    await handleIssuesWebhook(hook('labeled', approved(12), { label: { name: DEFAULT_APPROVAL_LABEL } }), deps(target(), gh, mem));
+    const before = gh.calls.get;
+    await handleIssuesWebhook(hook('deleted', approved(12)), deps(target(), gh, mem));
+    expect(gh.calls.get).toBe(before);
+    expect(mem.rows[0]).toMatchObject({ status: 'cancelled', cancelReason: 'issue_closed' });
+  });
+
+  it('ignores pull requests and unrelated actions', async () => {
+    const gh = fakeGitHub(new Map());
+    expect(await handleIssuesWebhook(hook('assigned', issue(1)), deps(target(), gh, memoryStore()))).toEqual([]);
+    expect(
+      await handleIssuesWebhook(hook('opened', { ...issue(1), pull_request: {} }), deps(target(), gh, memoryStore())),
+    ).toEqual([]);
+  });
+});
+
+describe('reconcile', () => {
+  it('catches up on a missed label and a missed close in one list call', async () => {
+    const issues = new Map([
+      [20, approved(20)],
+      [21, { ...approved(21), state: 'closed', updated_at: '2026-01-01T11:00:00Z' }],
+      [22, issue(22, { user: STRANGER, author_association: 'NONE' })],
+    ]);
+    const gh = fakeGitHub(issues, { 20: labeledByMaintainer, 21: labeledByMaintainer });
+    const mem = memoryStore();
+    mem.rows.push({
+      id: 'queued-21',
+      status: 'queued',
+      cancelReason: null,
+      body: 'x',
+      createdAt: new Date(0),
+      sourceKey: 'github:issue:acme/widgets#21',
+      issueUrl: null,
+      issueNumber: 21,
+    });
+    const now = new Date('2026-01-01T12:00:00Z');
+    const r = await reconcileProjectIssues({
+      target: target(),
+      since: new Date('2026-01-01T00:00:00Z'),
+      deps: deps(target(), gh, mem),
+      now,
+    });
+    expect(r).toMatchObject({ checked: 3, created: 1, cancelled: 1, updated: 0 });
+    expect(r!.nextSince).toEqual(now);
+    expect(gh.calls.list).toBe(1);
+    expect(mem.rows.find((x) => x.issueNumber === 20)?.status).toBe('queued');
+    expect(mem.rows.find((x) => x.issueNumber === 21)?.status).toBe('cancelled');
+    expect(mem.rows.some((x) => x.issueNumber === 22)).toBe(false);
+
+    // A second pass changes nothing.
+    const again = await reconcileProjectIssues({ target: target(), since: new Date(0), deps: deps(target(), gh, mem), now });
+    expect(again).toMatchObject({ created: 0, updated: 0, cancelled: 0 });
+  });
+
+  it('does not bring back a task a person cancelled or a run took', async () => {
+    const issues = new Map([
+      [30, approved(30)],
+      [31, approved(31)],
+    ]);
+    const gh = fakeGitHub(issues, { 30: labeledByMaintainer, 31: labeledByMaintainer });
+    const mem = memoryStore();
+    const base = { body: 'x', createdAt: new Date(0), issueUrl: null };
+    mem.rows.push(
+      { ...base, id: 'a', status: 'cancelled', cancelReason: 'user', sourceKey: 'github:issue:acme/widgets#30', issueNumber: 30 },
+      { ...base, id: 'b', status: 'picked_up', cancelReason: null, sourceKey: 'github:issue:acme/widgets#31', issueNumber: 31 },
+    );
+    const r = await reconcileProjectIssues({ target: target(), since: new Date(0), deps: deps(target(), gh, mem) });
+    expect(r).toMatchObject({ created: 0, cancelled: 0 });
+    expect(mem.rows).toHaveLength(2);
+  });
+
+  it('resumes after a full page from the last issue read', async () => {
+    const issues = new Map<number, RawGitHubIssue>();
+    for (let n = 1; n <= RECONCILE_PAGE + 5; n++) {
+      issues.set(n, issue(n, { updated_at: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString() }));
+    }
+    const gh = fakeGitHub(issues);
+    const r = await reconcileProjectIssues({ target: target(), since: new Date(0), deps: deps(target(), gh, memoryStore()) });
+    expect(r!.checked).toBe(RECONCILE_PAGE);
+    expect(r!.nextSince.toISOString()).toBe(issues.get(RECONCILE_PAGE)!.updated_at);
+  });
+
+  it('keeps a cursor per project between passes', async () => {
+    const kv = new Map<string, string>();
+    const redis = {
+      async get(k: string) {
+        return kv.get(k) ?? null;
+      },
+      async set(k: string, v: string) {
+        kv.set(k, v);
+        return 'OK';
+      },
+    };
+    const gh = fakeGitHub(new Map([[40, { ...approved(40), updated_at: new Date().toISOString() }]]), { 40: labeledByMaintainer });
+    const mem = memoryStore();
+    const t = target();
+    const d = { ...deps(t, gh, mem), redis, loadTarget: async () => t };
+    await runReconcileJob({ organizationId: 'org-1', projectId: 'proj-1' }, d);
+    expect(kv.get(reconcileCursorKey('proj-1'))).toBeTruthy();
+    expect(mem.rows).toHaveLength(1);
+    expect(await runReconcileJob({ organizationId: 'org-1', projectId: 'proj-1' }, { ...d, loadTarget: async () => null })).toBeNull();
+  });
+});

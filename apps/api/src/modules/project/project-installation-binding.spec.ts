@@ -215,6 +215,49 @@ describe('github-issues tracker is limited to the connected repo', () => {
     expect(bad.writes).toEqual([]);
   });
 
+  it('stores the issue-backlog settings and rejects bad ones', async () => {
+    const ok = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+    await ok.svc.upsertTracker('p', {
+      adapterId: 'github-issues',
+      config: {
+        repoFullName: 'acme/shop',
+        proposedLabel: ' ai:idea ',
+        autoQueueMaintainerIssues: true,
+        maxIssuesPerRun: 3,
+      },
+    });
+    expect(ok.writes[0]!.data.config).toEqual({
+      repoFullName: 'acme/shop',
+      proposedLabel: 'ai:idea',
+      autoQueueMaintainerIssues: true,
+      maxIssuesPerRun: 3,
+    });
+
+    // Defaults aren't stored.
+    const defaults = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+    await defaults.svc.upsertTracker('p', {
+      adapterId: 'github-issues',
+      config: { repoFullName: 'acme/shop', proposedLabel: '', autoQueueMaintainerIssues: false },
+    });
+    expect(defaults.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop' });
+
+    for (const config of [
+      { proposedLabel: 'a,b' },
+      { proposedLabel: 'mergecrew:ready' },
+      { approvalLabel: 'go', proposedLabel: 'GO' },
+      { autoQueueMaintainerIssues: 'yes' },
+      { maxIssuesPerRun: -1 },
+      { maxIssuesPerRun: 1.5 },
+      { maxIssuesPerRun: 1000 },
+    ]) {
+      const bad = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
+      await expect(
+        bad.svc.upsertTracker('p', { adapterId: 'github-issues', config: { repoFullName: 'acme/shop', ...config } }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      expect(bad.writes).toEqual([]);
+    }
+  });
+
   it('leaves non-GitHub trackers alone', async () => {
     const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
     await svc.upsertTracker('p', { adapterId: 'linear', config: { teamId: 't' } });

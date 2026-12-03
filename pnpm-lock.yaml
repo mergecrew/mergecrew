@@ -268,6 +268,9 @@ importers:
       '@mergecrew/adapters-deploy':
         specifier: workspace:*
         version: link:../../packages/adapters-deploy
+      '@mergecrew/adapters-tracker':
+        specifier: workspace:*
+        version: link:../../packages/adapters-tracker
       '@mergecrew/adapters-vcs':
         specifier: workspace:*
         version: link:../../packages/adapters-vcs

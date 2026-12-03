@@ -99,7 +99,7 @@ A user can cancel a DailyRun:
 - One row per project in `schedules`: cron expression, timezone, enabled flag.
 - A small `worker-cron` process scans schedules every minute and emits `RunDueEvent`s for projects whose next-fire-time has passed.
 - The orchestrator consumes `RunDueEvent`s and creates a fresh `DailyRun` if no run is in-flight for that project.
-- "Run now" is the same path with an immediate `RunDueEvent`.
+- "Run now" is the same path with an immediate `RunDueEvent`. With options (several tasks, an instruction, a budget profile, a hard USD cap, plan-only) it pre-creates one pending run per task and queues the first; each run that ends queues the next. See [multi-agent: Run now with options](../03-infrastructure/18-multi-agent.md#run-now-with-options).
 
 ## Per-changeset sub-runs
 

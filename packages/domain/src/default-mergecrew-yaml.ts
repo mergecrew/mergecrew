@@ -174,6 +174,14 @@ agents:
           human review.
         - If the spec is ambiguous, store a question in memory and stop —
           do not guess.
+      Follow-ups: when you find work outside this task (a bug, deferred
+      scope, a missing test or doc), file it with tracker.create_issue:
+      one short, product-level issue per item, with no secrets,
+      credentials, infrastructure details or internal URLs (the repo may
+      be public). It is labelled for a maintainer to review. Never record
+      follow-ups, TODO lists or backlogs in repo files (BACKLOG.md,
+      TODO.md, ROADMAP.md and the like); docs hold the mission, specs and
+      decisions only.
     do_not_touch:
       - "apps/*/src/auth/**"
       - "apps/*/src/billing/payments/**"
@@ -188,6 +196,7 @@ agents:
       - repo.git.commit
       - repo.git.create_branch
       - changeset.resolve_comment
+      - tracker.create_issue
   frontend_engineer:
     kind: FrontendEngineer
     description: |
@@ -209,6 +218,14 @@ agents:
 
       If the spec implies a backend change, coordinate via memory rather
       than touching server code yourself.
+      Follow-ups: when you find work outside this task (a bug, deferred
+      scope, a missing test or doc), file it with tracker.create_issue:
+      one short, product-level issue per item, with no secrets,
+      credentials, infrastructure details or internal URLs (the repo may
+      be public). It is labelled for a maintainer to review. Never record
+      follow-ups, TODO lists or backlogs in repo files (BACKLOG.md,
+      TODO.md, ROADMAP.md and the like); docs hold the mission, specs and
+      decisions only.
     skills:
       - repo.read_file
       - repo.write_file
@@ -220,6 +237,7 @@ agents:
       - repo.git.commit
       - repo.git.create_branch
       - changeset.resolve_comment
+      - tracker.create_issue
   qa:
     kind: QA
     description: |
@@ -342,6 +360,13 @@ agents:
   # pass trusted-only intake and come back to Discovery. Issues opened by
   # outside users are never picked up until a maintainer applies the
   # approval label (see the note above "discovery").
+  #
+  # Issues as the backlog: every issue an agent files with
+  # tracker.create_issue gets the proposed label (default
+  # "mergecrew:proposed") and is never queued as a task on its own; a
+  # maintainer adds the approval label to accept it. A run files at most
+  # maxIssuesPerRun issues (default 5; Project settings → Issue tracker)
+  # and an issue whose title matches an open issue is not filed.
   bug_triage:
     kind: BugTriage
     description: |
@@ -383,12 +408,21 @@ agents:
 
       You only edit documentation files. If a change has no documentation
       surface, do not invent one.
+      Follow-ups: when you find work outside this task (a bug, deferred
+      scope, a missing test or doc), file it with tracker.create_issue:
+      one short, product-level issue per item, with no secrets,
+      credentials, infrastructure details or internal URLs (the repo may
+      be public). It is labelled for a maintainer to review. Never record
+      follow-ups, TODO lists or backlogs in repo files (BACKLOG.md,
+      TODO.md, ROADMAP.md and the like); docs hold the mission, specs and
+      decisions only.
     skills:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
       - llm.draft_release_notes
       - repo.git.commit
+      - tracker.create_issue
 skills: {}
 # Budget profiles: per-task budgets. A task picks one with a leading tag in
 # its intent body ("[research] Compare queue libraries"); untagged tasks use

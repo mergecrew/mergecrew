@@ -73,6 +73,7 @@ Documentation for contributors and operators of [Mergecrew](https://github.com/m
 **Advanced**
 
 18. [Multi-agent specialization (planner → coder → reviewer)](03-infrastructure/18-multi-agent.md)
+19. [GitHub issues as the backlog](03-infrastructure/38-issues-backlog.md)
 
 ### 4 — Roadmap
 - [Vision-tier roadmap](04-roadmap.md). Tactical milestones live in [GitHub Issues](https://github.com/mergecrew/mergecrew/issues) and the [project board](https://github.com/orgs/mergecrew/projects).

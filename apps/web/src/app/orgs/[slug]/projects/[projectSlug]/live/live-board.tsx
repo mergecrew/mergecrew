@@ -16,6 +16,7 @@ import { runStatusLine, startingActivity } from '@/lib/live/activity';
 import { demoLengthMs, demoRecording, demoSnapshotAt } from '@/lib/live/demo';
 import { elapsed, nextScheduledRun, until, usd } from '@/lib/live/format';
 import { relativeTime } from '@/lib/format';
+import { safeVcsUrl } from '@/lib/pr-links';
 import type { LiveActiveRun, LiveEvent, LiveSnapshot } from '@/lib/live/types';
 import { AgentGraph, type NodeState } from './agent-graph';
 
@@ -482,6 +483,7 @@ function Lane({
   const states = useMemo(() => nodeStates(lane), [lane]);
   const activeNode = lane.active ? graph.nodes.find((n) => n.ref === lane.active!.ref) : undefined;
   const pr = lane.pr ?? (run.pr ? { url: run.pr.url, number: run.pr.number } : null);
+  const issueHref = safeVcsUrl(run.issue?.url);
   const title = run.title ?? (lane.active?.ref === 'planner' ? 'Picking the next task' : 'Untitled run');
   const dot = lane.status === 'running' ? 'running' : lane.status === 'pending' ? 'pending' : lane.status.startsWith('paused') ? 'paused' : lane.status === 'failed' ? 'failed' : 'done';
   const startedFrom = run.startedAt ?? run.scheduledAt;
@@ -521,6 +523,18 @@ function Lane({
               </div>
             </div>
           </div>
+          {issueHref && (
+            <a
+              href={issueHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 border border-hair px-[8px] py-[4px] font-mono text-[11.5px] text-accent no-underline hover:border-accent"
+            >
+              Issue{run.issue?.number != null ? ` #${run.issue.number}` : ''}
+              <ExternalLink className="h-3 w-3" aria-hidden />
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          )}
           {pr && (
             <a
               href={pr.url}
@@ -620,6 +634,7 @@ function QuietState({
                           <span className="sr-only"> (opens in a new tab)</span>
                         </a>
                       )}
+                      <IssueLink issue={r.issue} />
                     </div>
                   </div>
                 </li>
@@ -640,7 +655,14 @@ function QuietState({
               {snap.queued.items.map((q, i) => (
                 <li key={q.id} className="flex gap-3 px-[18px] py-[10px] text-[13.5px]">
                   <span className="w-4 shrink-0 font-mono text-[11px] text-muted">{i + 1}</span>
-                  <span className="min-w-0 break-words text-ink">{q.title}</span>
+                  <span className="min-w-0 break-words text-ink">
+                    {q.title}
+                    {q.issue && (
+                      <span className="ml-2 font-mono text-[11px]">
+                        <IssueLink issue={q.issue} />
+                      </span>
+                    )}
+                  </span>
                 </li>
               ))}
               {snap.queued.total > snap.queued.items.length && (
@@ -653,5 +675,17 @@ function QuietState({
         </Card>
       </div>
     </div>
+  );
+}
+
+/** "Issue #n" link to the GitHub issue a task came from (https github.com only). */
+function IssueLink({ issue }: { issue?: { url: string; number: number | null } | null }) {
+  const href = safeVcsUrl(issue?.url);
+  if (!href) return null;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent no-underline hover:underline">
+      Issue{issue?.number != null ? ` #${issue.number}` : ''}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
   );
 }

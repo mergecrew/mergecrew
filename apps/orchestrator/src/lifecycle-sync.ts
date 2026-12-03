@@ -1,7 +1,8 @@
 import type { Logger } from 'pino';
 import { effectiveBaseBranch, installationAuthorizerForOrg, withTenant } from '@mergecrew/db';
-import { parseMergecrewYaml, mergeWithDefault } from '@mergecrew/config-yaml';
+import { parseMergecrewYaml } from '@mergecrew/config-yaml';
 import { createBoundGitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
+import type { MergecrewConfig } from '@mergecrew/domain';
 
 const CONFIG_PATH = 'mergecrew.yaml';
 
@@ -9,11 +10,32 @@ type SyncOutcome =
   | { synced: false; reason: string }
   | { synced: true; version: number };
 
+/** Reads `mergecrew.yaml` from the project's connected repo; throws when it isn't there. */
+export type RepoFileReader = (repo: {
+  installationId: string;
+  repoId: string | null;
+  repoFullName: string;
+  defaultBranch: string;
+  basePrBranch: string | null;
+}) => Promise<string>;
+
+/**
+ * The lifecycle a repo's `mergecrew.yaml` describes, stored exactly as
+ * written: the same rule as saving from the Lifecycle page
+ * (LifecycleService.upsertFromYaml). The built-in default workflows and
+ * agents are not merged in; a built-in agent the file names without
+ * defining falls back to its default definition in the runner. Throws
+ * when the YAML doesn't parse or fails the schema.
+ */
+export function lifecycleFromRepoYaml(yaml: string): MergecrewConfig {
+  return parseMergecrewYaml(yaml).parsed;
+}
+
 /**
  * Pull `mergecrew.yaml` from the project's connected repo at run-start and
  * persist it as a new Lifecycle version when it differs from the last
- * snapshot. The merged form (default ⊕ project) is what's stored, so the
- * orchestrator and runner only ever read a fully-resolved config.
+ * snapshot. Stored as written (`lifecycleFromRepoYaml`), like a lifecycle
+ * saved from the Lifecycle page.
  *
  * Skipped silently when:
  *   - the project has no connected repo (manual / pre-onboarding runs)
@@ -28,12 +50,36 @@ export async function syncLifecycleFromRepo(opts: {
   organizationId: string;
   projectId: string;
   logger: Logger;
+  /** Tests: read the file without GitHub. */
+  readRepoFile?: RepoFileReader;
 }): Promise<SyncOutcome> {
   const { organizationId, projectId, logger } = opts;
 
-  const ghCreds = getGitHubAppCredentials();
-  if (!ghCreds) {
-    return { synced: false, reason: 'github-app-not-configured' };
+  let readRepoFile = opts.readRepoFile;
+  if (!readRepoFile) {
+    const ghCreds = getGitHubAppCredentials();
+    if (!ghCreds) {
+      return { synced: false, reason: 'github-app-not-configured' };
+    }
+    // Refuse installations not bound to this org (org_github_installations).
+    const vcs = createBoundGitHubProvider({
+      ...ghCreds,
+      authorizeInstallation: installationAuthorizerForOrg(organizationId, withTenant),
+    });
+    readRepoFile = async (repo) => {
+      const baseBranch = effectiveBaseBranch(repo);
+      const file = await vcs.getFileAt(
+        {
+          installationId: repo.installationId,
+          repoId: repo.repoId ?? undefined,
+          repoFullName: repo.repoFullName,
+          defaultBranch: baseBranch,
+        },
+        baseBranch,
+        CONFIG_PATH,
+      );
+      return Buffer.from(file.contentBase64, 'base64').toString('utf-8');
+    };
   }
 
   const repo = await withTenant(organizationId, (tx) =>
@@ -41,26 +87,9 @@ export async function syncLifecycleFromRepo(opts: {
   );
   if (!repo) return { synced: false, reason: 'no-connected-repo' };
 
-  // Refuse installations not bound to this org (org_github_installations).
-  const vcs = createBoundGitHubProvider({
-    ...ghCreds,
-    authorizeInstallation: installationAuthorizerForOrg(organizationId, withTenant),
-  });
-
   let yaml: string;
   try {
-    const baseBranch = effectiveBaseBranch(repo);
-    const file = await vcs.getFileAt(
-      {
-        installationId: repo.installationId,
-        repoId: repo.repoId ?? undefined,
-        repoFullName: repo.repoFullName,
-        defaultBranch: baseBranch,
-      },
-      baseBranch,
-      CONFIG_PATH,
-    );
-    yaml = Buffer.from(file.contentBase64, 'base64').toString('utf-8');
+    yaml = await readRepoFile(repo);
   } catch (e: any) {
     logger.debug({ err: e?.message ?? e }, 'lifecycle-sync: mergecrew.yaml not in repo');
     return { synced: false, reason: 'no-yaml-in-repo' };
@@ -73,10 +102,9 @@ export async function syncLifecycleFromRepo(opts: {
     return { synced: false, reason: 'unchanged' };
   }
 
-  let merged;
+  let parsed: MergecrewConfig;
   try {
-    const { parsed } = parseMergecrewYaml(yaml);
-    merged = mergeWithDefault(parsed);
+    parsed = lifecycleFromRepoYaml(yaml);
   } catch (e: any) {
     logger.warn(
       { projectId, err: e?.message ?? e },
@@ -93,7 +121,7 @@ export async function syncLifecycleFromRepo(opts: {
         projectId,
         version: nextVersion,
         sourceYaml: yaml,
-        parsed: merged as any,
+        parsed: parsed as any,
       },
     }),
   );

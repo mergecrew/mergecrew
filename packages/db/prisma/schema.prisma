@@ -1298,6 +1298,20 @@ model IntentInboxItem {
   /// for the task. The Planner (and PM) get them in their initial input
   /// and read them before planning.
   contextPaths      String[] @default([]) @map("context_paths")
+  /// For tasks that came from a GitHub issue (`sourceKey`
+  /// `github:issue:<owner>/<repo>#<n>`): the issue's web URL and number,
+  /// shown on the Tasks, runs and Live pages.
+  issueUrl          String?  @map("issue_url")
+  issueNumber       Int?     @map("issue_number")
+  /// Why a cancelled task was cancelled: `user` (Tasks page),
+  /// `issue_closed` or `issue_not_approved` (the issue sync). The sync
+  /// requeues only what it cancelled itself.
+  cancelReason      String?  @map("cancel_reason")
+  /// The comment mergecrew posted on the issue for the run that picked
+  /// the task up (one per run, edited as the run ends), and what it last
+  /// said: `started`, `failed` or `cancelled`.
+  issueCommentId    String?  @map("issue_comment_id")
+  issueCommentState String?  @map("issue_comment_state")
   pickedUpRunId     String?  @map("picked_up_run_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 

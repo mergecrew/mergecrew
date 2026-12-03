@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
+import { runOptionLabels } from '@/lib/run-now';
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
@@ -170,6 +171,7 @@ export default async function RunPage({
     : streamUrl;
   const totals = computeTotals(detail);
   const budgetProfile = runBudgetProfile(detail.run.metadata);
+  const optionLabels = runOptionLabels(detail.run.metadata);
   const runFailureReason =
     typeof detail.run.metadata?.failureReason === 'string' ? detail.run.metadata.failureReason : null;
   const density = await getDensity();
@@ -235,6 +237,11 @@ export default async function RunPage({
                   · budget profile <span className="text-ink">{budgetProfile.name}</span>
                 </span>
               )}
+              {optionLabels.map((o) => (
+                <span key={o.label} className="text-muted" title={o.title}>
+                  · <span className="text-ink">{o.label}</span>
+                </span>
+              ))}
             </div>
           ) : (
           <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${dc.text}`}>
@@ -262,7 +269,9 @@ export default async function RunPage({
                 title={
                   budgetProfile.source === 'intent-tag'
                     ? `Picked by the [${budgetProfile.name}] tag on the task`
-                    : budgetProfile.unknownTag
+                    : budgetProfile.source === 'run-option'
+                      ? 'Picked when the run was started'
+                      : budgetProfile.unknownTag
                       ? `No profile named "${budgetProfile.unknownTag}"; using the default profile`
                       : 'Default budget profile'
                 }
@@ -271,6 +280,11 @@ export default async function RunPage({
                 {budgetProfile.runUsd !== null && <> (run cap ${budgetProfile.runUsd.toFixed(2)})</>}
               </span>
             )}
+            {optionLabels.map((o) => (
+              <span key={o.label} className="font-mono text-muted" title={o.title}>
+                · {o.label}
+              </span>
+            ))}
             {runFailureReason && (
               <span className="font-mono text-energy-deep">· {runFailureReason.replace(/_/g, ' ')}</span>
             )}

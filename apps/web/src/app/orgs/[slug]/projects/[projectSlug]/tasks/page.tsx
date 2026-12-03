@@ -5,11 +5,12 @@ import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { relativeTime } from '@/lib/format';
-import { taskStatus } from '@/lib/tasks';
+import { taskIssueLink, taskStatus } from '@/lib/tasks';
 import { Card, CardHead, Chip, PageHead } from '@/components/ui';
 import { LocalTime } from '@/components/local-time';
 import { NewTaskForm } from './new-task-form';
 import { CancelTaskButton } from './cancel-task-button';
+import { RunNowDialog } from '@/components/run-now-dialog';
 
 type Project = {
   name: string;
@@ -25,6 +26,9 @@ type Task = {
   status: string;
   contextPaths?: string[];
   sourceKey?: string | null;
+  issueUrl?: string | null;
+  issueNumber?: number | null;
+  cancelReason?: string | null;
   createdAt: string;
   submittedBy?: string | null;
   pickedUpRun?: { id: string; status: string; startedAt?: string | null; finishedAt?: string | null } | null;
@@ -121,9 +125,14 @@ export default async function TasksPage({
             <h2 id="queue-heading" className="m-0 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted">
               Up next · {queued.length} queued
             </h2>
-            {queued.length > 1 && (
-              <span className="text-[12px] text-muted">Picked up in this order, one per run.</span>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {queued.length > 1 && (
+                <span className="text-[12px] text-muted">Picked up in this order, one per run.</span>
+              )}
+              {canWrite && !project.demo && runNowBlockedReason === null && (
+                <RunNowDialog slug={slug} projectSlug={projectSlug} label="Run now…" size="sm" />
+              )}
+            </div>
           </div>
           <Card className="p-0">
             {tasksRes === null ? (
@@ -197,9 +206,10 @@ function TaskRow({
   const clipped = rawTitle.length > TITLE_CLIP;
   const title = clipped ? `${rawTitle.slice(0, TITLE_CLIP).trimEnd()}…` : rawTitle;
   const details = clipped ? [rawTitle, rawDescription].filter(Boolean).join('\n\n') : rawDescription;
-  const status = taskStatus(task.status, task.pickedUpRun?.status);
+  const status = taskStatus(task.status, task.pickedUpRun?.status, task.cancelReason);
   const paths = task.contextPaths ?? [];
   const source = sourceLabel(task.sourceKey);
+  const issue = taskIssueLink(task);
 
   return (
     <li className={last ? '' : 'border-b border-hair-2'}>
@@ -223,6 +233,17 @@ function TaskRow({
               {task.submittedBy ? ` by ${task.submittedBy}` : source ? ` by ${source}` : ''}
             </span>
             {budgetTag && <Chip>budget: {budgetTag}</Chip>}
+            {issue && (
+              <a
+                href={issue.href}
+                target="_blank"
+                rel="noreferrer"
+                className="text-accent no-underline hover:underline"
+                aria-label={`GitHub issue${issue.number ? ` #${issue.number}` : ''}, opens in a new tab`}
+              >
+                issue {issue.number ? `#${issue.number}` : 'on GitHub'} ↗
+              </a>
+            )}
           </div>
           {paths.length > 0 && (
             <ul className="m-0 mt-2 flex list-none flex-wrap gap-[6px] p-0" aria-label="Context from the repo">
@@ -279,5 +300,6 @@ function sourceLabel(sourceKey?: string | null): string | null {
   if (!sourceKey) return null;
   if (sourceKey.startsWith('sentry:')) return 'Sentry';
   if (sourceKey.startsWith('bug-triage:')) return 'bug triage';
+  if (sourceKey.startsWith('github:issue:')) return 'a GitHub issue';
   return null;
 }

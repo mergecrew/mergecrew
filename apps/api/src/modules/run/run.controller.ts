@@ -31,14 +31,22 @@ export class RunController {
     });
   }
 
+  /**
+   * Run now. An empty body starts one run as before; `{ intentId }`
+   * starts it on that task. Options (Run-now dialog): `intentIds` or
+   * `next`, `instruction`, `budgetProfile`, `usdCap`, `planOnly`; see
+   * RunService.runNow.
+   */
   @Post()
   @RequireRole('operator')
-  async runNow(
-    @Param('projectSlug') projectSlug: string,
-    @Body() body?: { intentId?: string },
-  ) {
-    const intentId = typeof body?.intentId === 'string' && body.intentId ? body.intentId : undefined;
-    return this.runs.runNow(projectSlug, { intentId });
+  async runNow(@Param('projectSlug') projectSlug: string, @Body() body?: unknown) {
+    return this.runs.runNow(projectSlug, body ?? {});
+  }
+
+  /** What the Run-now dialog can offer (queued tasks, budget profiles, limits). */
+  @Get('options')
+  async runNowOptions(@Param('projectSlug') projectSlug: string) {
+    return this.runs.runNowOptions(projectSlug);
   }
 
   @Get(':runId')
