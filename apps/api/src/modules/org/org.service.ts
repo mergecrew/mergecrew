@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ForbiddenError, NotFoundError, ValidationError, type OrgRole } from '@mergecrew/domain';
-import { seedDemoProject } from '@mergecrew/db';
+import { DEMO_PROJECT_SLUG, seedDemoProject } from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
+import { startOfUtcDay, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
 import { rolesAbove } from '../api-key/api-key.service.js';
 
 /**
@@ -40,14 +41,21 @@ const ORG_DETAIL_SELECT = {
   deletedAt: true,
 } as const;
 
-function startOfUtcDay(d: Date): Date {
-  const r = new Date(d);
-  r.setUTCHours(0, 0, 0, 0);
-  return r;
+/** Server-wide kill switch for demo projects (`MERGECREW_SEED_DEMO_PROJECT=0`). */
+function demoProjectsEnabled(): boolean {
+  return process.env.MERGECREW_SEED_DEMO_PROJECT !== '0';
 }
 
-function startOfUtcMonth(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+/**
+ * Where the signed-in root should send a user (#955). `reason` says which
+ * rule picked it: the last org/project they opened, the org with the most
+ * recent real run, or their oldest membership. `orgSlug` is null when the
+ * user belongs to no org.
+ */
+export interface LandingTarget {
+  orgSlug: string | null;
+  projectSlug: string | null;
+  reason: 'last_visit' | 'recent_activity' | 'first_org' | 'no_orgs';
 }
 
 @Injectable()
@@ -65,6 +73,9 @@ export class OrgService {
       tx.membership.findMany({
         where: { userId },
         include: { organization: true },
+        // Stable order (oldest membership first) instead of whatever order
+        // Postgres happens to return.
+        orderBy: { createdAt: 'asc' },
       }),
     );
     return ms
@@ -77,7 +88,12 @@ export class OrgService {
       }));
   }
 
-  async create(userId: string, name: string, slug: string) {
+  async create(
+    userId: string,
+    name: string,
+    slug: string,
+    opts: { includeDemo?: boolean } = {},
+  ) {
     const slugged = slug.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
     const existing = await this.prisma.withSystem((tx) =>
       tx.organization.findUnique({ where: { slug: slugged } }),
@@ -102,13 +118,13 @@ export class OrgService {
         },
       }),
     );
-    // Seed the per-org read-only `demo-saas` project (#437) so the FTE
-    // has something to land in (#440) and the coachmark tour (#442) has
-    // anchors to attach to. Self-hosters who want a clean install set
-    // `MERGECREW_SEED_DEMO_PROJECT=0`. Failure is swallowed — the org
-    // create should not fail if the seed throws (the operator can
-    // always recreate from the wizard).
-    if (process.env.MERGECREW_SEED_DEMO_PROJECT !== '0') {
+    // Seed the per-org read-only `demo-saas` project (#437) only when the
+    // creator asked for it (#955): a demo in every org got repetitive.
+    // It can be added later from the empty state (`addDemoProject`).
+    // `MERGECREW_SEED_DEMO_PROJECT=0` still turns demos off entirely.
+    // Failure is swallowed — the org create should not fail if the seed
+    // throws.
+    if (opts.includeDemo === true && demoProjectsEnabled()) {
       try {
         await this.prisma.withSystem((tx) => seedDemoProject(tx, org.id));
       } catch (err) {
@@ -122,6 +138,149 @@ export class OrgService {
     // affect the create return path.
     void this.telemetry.emit(org.id, 'org.created', {});
     return { id: org.id, slug: org.slug, name: org.name, role: 'owner' as const };
+  }
+
+  /**
+   * Remember that the caller just opened a page in the current org
+   * (#955). With a `projectSlug` the project is remembered too; an
+   * org-level page keeps the previously remembered project so landing
+   * still goes back to it. Unknown / deleted project slugs are ignored
+   * (the org visit still counts).
+   */
+  async recordVisit(projectSlug: string | null): Promise<void> {
+    const t = this.tenant.require();
+    let projectId: string | null = null;
+    if (projectSlug) {
+      const p = await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.project.findFirst({
+          where: { organizationId: t.organizationId, slug: projectSlug, deletedAt: null },
+          select: { id: true },
+        }),
+      );
+      projectId = p?.id ?? null;
+    }
+    await this.prisma.withSystem((tx) =>
+      tx.membership.updateMany({
+        where: { organizationId: t.organizationId, userId: t.userId },
+        data: {
+          lastVisitedAt: new Date(),
+          ...(projectId ? { lastVisitedProjectId: projectId } : {}),
+        },
+      }),
+    );
+  }
+
+  /**
+   * Pick where the signed-in root sends `userId` (#955). Only orgs the
+   * user is still a member of (and that aren't deleted) are considered:
+   *   1. the most recently visited org, plus its last project when that
+   *      project is still live;
+   *   2. else the org + project with the most recent non-demo run;
+   *   3. else the oldest membership's org.
+   */
+  async landingFor(userId: string): Promise<LandingTarget> {
+    const ms = await this.prisma.withSystem((tx) =>
+      tx.membership.findMany({
+        where: { userId, organization: { deletedAt: null } },
+        select: {
+          organizationId: true,
+          createdAt: true,
+          lastVisitedAt: true,
+          lastVisitedProjectId: true,
+          organization: { select: { slug: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    );
+    if (ms.length === 0) return { orgSlug: null, projectSlug: null, reason: 'no_orgs' };
+
+    const visited = ms
+      .filter((m) => m.lastVisitedAt !== null)
+      .sort((a, b) => b.lastVisitedAt!.getTime() - a.lastVisitedAt!.getTime())[0];
+    if (visited) {
+      let projectSlug: string | null = null;
+      if (visited.lastVisitedProjectId) {
+        const p = await this.prisma.withSystem((tx) =>
+          tx.project.findFirst({
+            where: {
+              id: visited.lastVisitedProjectId!,
+              organizationId: visited.organizationId,
+              deletedAt: null,
+              archivedAt: null,
+            },
+            select: { slug: true },
+          }),
+        );
+        projectSlug = p?.slug ?? null;
+      }
+      return { orgSlug: visited.organization.slug, projectSlug, reason: 'last_visit' };
+    }
+
+    const slugByOrg = new Map(ms.map((m) => [m.organizationId, m.organization.slug]));
+    const run = await this.prisma.withSystem((tx) =>
+      tx.dailyRun.findFirst({
+        where: {
+          organizationId: { in: [...slugByOrg.keys()] },
+          project: { deletedAt: null, archivedAt: null, demo: false },
+        },
+        orderBy: { scheduledAt: 'desc' },
+        select: { organizationId: true, project: { select: { slug: true } } },
+      }),
+    );
+    const runOrgSlug = run ? slugByOrg.get(run.organizationId) : undefined;
+    if (run && runOrgSlug) {
+      return { orgSlug: runOrgSlug, projectSlug: run.project.slug, reason: 'recent_activity' };
+    }
+
+    return { orgSlug: ms[0]!.organization.slug, projectSlug: null, reason: 'first_org' };
+  }
+
+  /**
+   * Add the read-only demo project to the current org on request (#955).
+   * Idempotent: an existing demo is kept, a previously deleted one comes
+   * back. Refuses when a real project already uses the demo slug, so the
+   * seed never writes sample runs into someone's project.
+   */
+  async addDemoProject(): Promise<{ slug: string }> {
+    const t = this.tenant.require();
+    if (!demoProjectsEnabled()) {
+      throw new ValidationError('Demo projects are turned off on this server.');
+    }
+    const existing = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.project.findFirst({
+        where: { organizationId: t.organizationId, slug: DEMO_PROJECT_SLUG },
+        select: { id: true, demo: true, deletedAt: true },
+      }),
+    );
+    if (existing && !existing.demo) {
+      throw new ValidationError(
+        `This org already has a project called "${DEMO_PROJECT_SLUG}", so the demo can't be added.`,
+      );
+    }
+    if (existing?.deletedAt) {
+      await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.project.update({ where: { id: existing.id }, data: { deletedAt: null } }),
+      );
+    }
+    await this.prisma.withSystem((tx) => seedDemoProject(tx, t.organizationId));
+    return { slug: DEMO_PROJECT_SLUG };
+  }
+
+  /**
+   * Remove the org's demo project(s) (#955). Soft delete, same as other
+   * projects, and scoped to `demo = true` rows only, so a real project
+   * can never be removed through this path.
+   */
+  async deleteDemoProject(): Promise<{ deleted: number }> {
+    const t = this.tenant.require();
+    const r = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.project.updateMany({
+        where: { organizationId: t.organizationId, demo: true, deletedAt: null },
+        data: { deletedAt: new Date() },
+      }),
+    );
+    if (r.count === 0) throw new NotFoundError('This org has no demo project.');
+    return { deleted: r.count };
   }
 
   async detail() {
@@ -140,13 +299,9 @@ export class OrgService {
   async todaysSpendUsd(): Promise<number> {
     const t = this.tenant.require();
     const since = startOfUtcDay(new Date());
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: { organizationId: t.organizationId, occurredAt: { gte: since } },
-        _sum: { usdEstimate: true },
-      }),
+    return this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, { organizationId: t.organizationId, since }),
     );
-    return Number(rows._sum.usdEstimate ?? 0);
   }
 
   /**
@@ -223,13 +378,9 @@ export class OrgService {
   async monthToDateSpendUsd(): Promise<number> {
     const t = this.tenant.require();
     const since = startOfUtcMonth(new Date());
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: { organizationId: t.organizationId, occurredAt: { gte: since } },
-        _sum: { usdEstimate: true },
-      }),
+    return this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, { organizationId: t.organizationId, since }),
     );
-    return Number(rows._sum.usdEstimate ?? 0);
   }
 
   /**
@@ -242,16 +393,14 @@ export class OrgService {
     const now = new Date();
     const startOfToday = startOfUtcDay(now);
     const windowStart = new Date(startOfToday.getTime() - days * 24 * 3600_000);
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.llmInvocation.aggregate({
-        where: {
-          organizationId: t.organizationId,
-          occurredAt: { gte: windowStart, lt: startOfToday },
-        },
-        _sum: { usdEstimate: true },
+    const sum = await this.prisma.withTenant(t.organizationId, (tx) =>
+      sumSpendUsd(tx, {
+        organizationId: t.organizationId,
+        since: windowStart,
+        until: startOfToday,
       }),
     );
-    return Number(rows._sum.usdEstimate ?? 0) / days;
+    return sum / days;
   }
 
   /**
@@ -770,31 +919,41 @@ export class OrgService {
     });
 
     const projectPath = data.project ? `/orgs/${orgSlug}/projects/${data.project.slug}` : null;
+    // Every step's destination is a page outside the wizard. Tag each
+    // link with `returnTo` so that page can send the operator back to
+    // the wizard (or at least offer a "Continue setup" button) once the
+    // step is saved, instead of stranding them in settings. The
+    // web side validates the value is a path inside this org before
+    // following it.
+    const returnTo = `returnTo=${encodeURIComponent(`/orgs/${orgSlug}/onboarding`)}`;
+    const projectSettingsUrl = projectPath
+      ? `${projectPath}/settings?${returnTo}`
+      : `/orgs/${orgSlug}/projects/new?${returnTo}`;
     const steps = [
       {
         key: 'llm_provider' as const,
         label: 'Add an LLM provider',
         status: data.llm > 0 ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/settings#llm`,
+        actionUrl: `/orgs/${orgSlug}/settings?${returnTo}#llm`,
       },
       {
         key: 'runner_profile' as const,
         label: 'Configure a runner profile',
         status: data.runnerConfigured ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/settings/runner`,
+        actionUrl: `/orgs/${orgSlug}/settings/runner?${returnTo}`,
       },
       {
         key: 'first_project' as const,
         label: 'Create your first project',
         status: data.project ? ('complete' as const) : ('pending' as const),
-        actionUrl: `/orgs/${orgSlug}/projects/new`,
+        actionUrl: `/orgs/${orgSlug}/projects/new?${returnTo}`,
       },
       {
         key: 'connected_repo' as const,
         label: 'Connect a repo',
         status:
           data.project && data.project.connectedRepo ? ('complete' as const) : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
       {
         key: 'deploy_target' as const,
@@ -803,7 +962,7 @@ export class OrgService {
           data.project && data.project.deployTargets.length > 0
             ? ('complete' as const)
             : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
       {
         key: 'promotion_strategy' as const,
@@ -816,7 +975,7 @@ export class OrgService {
           data.project && data.project.promotionStrategy
             ? ('complete' as const)
             : ('pending' as const),
-        actionUrl: projectPath ? `${projectPath}/settings` : `/orgs/${orgSlug}/projects/new`,
+        actionUrl: projectSettingsUrl,
       },
     ];
     return { steps, complete: steps.every((s) => s.status === 'complete') };

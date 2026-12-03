@@ -47,7 +47,7 @@ Wait for the log line `mergecrew-web | ✓ Ready in NNNms`. The stack is up.
 http://localhost:3000
 ```
 
-`MERGECREW_DEV_AUTO_LOGIN=true` is on by default, so you sign in directly as the seeded demo user. New orgs land **straight in the demo project** at `/orgs/{slug}/projects/demo-saas` — a read-only sandbox prepopulated with a completed multi-agent run, three agent steps, a changeset, and the timeline events a real run produces.
+`MERGECREW_DEV_AUTO_LOGIN=true` is on by default, so you sign in directly as the seeded demo user and land in the `demo` org's demo project at `/orgs/demo/projects/demo-saas` — a read-only sandbox prepopulated with a completed multi-agent run, three agent steps, a changeset, and the timeline events a real run produces.
 
 A guided **coachmark tour** (`react-joyride`-style overlay, powered by `driver.js`) auto-starts on first visit and walks you through:
 
@@ -130,11 +130,11 @@ Approve the resulting changeset from the Changesets tab when you're satisfied. T
 
 ## The demo project (`demo-saas`)
 
-Every new org receives its own `demo-saas` project (`Project.demo === true`, #437). It contains a completed planner → coder → reviewer run with three agent steps, one changeset, and the full set of timeline events a real run produces. It's the anchor for the coachmark tour and the FTE landing target.
+An org can have its own `demo-saas` project (`Project.demo === true`, #437). It's opt-in (#955): tick **Include a demo project to explore** when creating the org, or click **Add demo project** on the empty projects page later. Operators can remove it from the demo's **Project settings → Delete demo project**; only demo projects can be removed that way, and it can be added back anytime. It contains a completed planner → coder → reviewer run with three agent steps, one changeset, and the full set of timeline events a real run produces. It's the anchor for the coachmark tour and the FTE landing target.
 
 **Read-only by default.** In production-style deployments the backend rejects mutations (`POST /runs`, lifecycle edits, settings writes, etc.) with `403 demo_project_readonly`. The UI mirrors this by hiding mutation controls and showing a "DEMO" chip. `MERGECREW_DEMO_MODE=1` (the local-compose path) opts out so the demo stays runnable for the click-to-try experience.
 
-**Disable demo seeding.** Self-hosters who want a fully clean install can set `MERGECREW_SEED_DEMO_PROJECT=0`. New orgs created with the flag off land directly on the wizard instead of a demo project. The flag only affects per-org seeding via `OrgService.create` — the global compose seed always seeds `demo-saas` on the `demo` org.
+**Disable demo projects.** Self-hosters who never want per-org demos can set `MERGECREW_SEED_DEMO_PROJECT=0`; the create-org option and the **Add demo project** button then have no effect. The flag only affects per-org demos — the global compose seed always seeds `demo-saas` on the `demo` org.
 
 ## Where to go next
 

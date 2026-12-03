@@ -21,6 +21,7 @@ import {
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
+import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
 
 const logger = pino({
@@ -237,6 +238,11 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
 }
 
 async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
+  // STS AssumeRole runs with the supervisor's own AWS credentials; only
+  // trusted (operator) orgs may steer it at a role ARN.
+  if (!isTrustedOrgId(data.organizationId)) {
+    throw new Error(`fargate-byo: org ${data.organizationId} is not trusted; refusing to assume a tenant-supplied role`);
+  }
   const apiBaseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
   if (!apiBaseUrl) {
     throw new Error(

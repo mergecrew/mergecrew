@@ -5,6 +5,9 @@ import {
   NotFoundError,
   ValidationError,
   findStockLifecycleTemplate,
+  isTrustedOrgId,
+  isValidApprovalLabel,
+  usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   type AutoPromoteRule as AutoPromoteRuleType,
 } from '@mergecrew/domain';
@@ -15,7 +18,8 @@ import { CryptoService } from '../../common/crypto.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
-import { isInstallationBoundToOrg } from '@mergecrew/db';
+import { isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 
 const PAUSE_REASON_MAX = 500;
 
@@ -336,31 +340,43 @@ export class ProjectService {
     // path can coalesce to defaultBranch without a trailing-space gotcha (#469).
     const basePrBranch = input.basePrBranch?.trim() ? input.basePrBranch.trim() : null;
     const project = await this.detail(slug);
+    // The repo identity that gets stored. For a real installation it
+    // comes from GitHub (the installation's own repo list), never from
+    // the client, so a caller can only connect repos the App was granted
+    // on an installation their org owns.
+    let repo: { repoId: string; repoFullName: string; defaultBranch: string };
     if (input.installationId === 'manual') {
       if (!isDevMode()) {
         throw new ForbiddenError('a GitHub App installation is required to connect a repository');
       }
+      repo = { repoId: input.repoId, repoFullName: input.repoFullName, defaultBranch: input.defaultBranch };
     } else {
+      if (!/^\d+$/.test(input.installationId)) {
+        throw new ValidationError('installationId must be a numeric string');
+      }
       await this.assertInstallationBound(project.organizationId, input.installationId);
+      repo = await this.resolveInstallationRepo(project.organizationId, input.installationId, input);
     }
     const result = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.connectedRepo.upsert({
         where: { projectId: project.id },
         update: {
           installationId: input.installationId,
-          repoId: input.repoId,
-          repoFullName: input.repoFullName,
-          defaultBranch: input.defaultBranch,
+          repoId: repo.repoId,
+          repoFullName: repo.repoFullName,
+          defaultBranch: repo.defaultBranch,
           basePrBranch,
+          disabledAt: null,
+          disabledReason: null,
         },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
           vcsProvider: 'github',
           installationId: input.installationId,
-          repoId: input.repoId,
-          repoFullName: input.repoFullName,
-          defaultBranch: input.defaultBranch,
+          repoId: repo.repoId,
+          repoFullName: repo.repoFullName,
+          defaultBranch: repo.defaultBranch,
           basePrBranch,
         },
       }),
@@ -388,13 +404,21 @@ export class ProjectService {
         where: { projectId: project.id },
         update: {
           adapterId: 'github-issues',
-          config: { repoFullName: input.repoFullName } as any,
+          // Keep a configured intake approval label across reconnects.
+          config: {
+            repoFullName: repo.repoFullName,
+            ...((existing?.config as { approvalLabel?: string } | null)?.approvalLabel
+              ? { approvalLabel: (existing!.config as { approvalLabel: string }).approvalLabel }
+              : {}),
+          } as any,
+          disabledAt: null,
+          disabledReason: null,
         },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
           adapterId: 'github-issues',
-          config: { repoFullName: input.repoFullName } as any,
+          config: { repoFullName: repo.repoFullName } as any,
         },
       });
     });
@@ -422,7 +446,7 @@ export class ProjectService {
     const t = this.tenant.require();
     // Lazy-import so the API doesn't pull execa-via-adapters-vcs into the
     // module graph until a request actually needs it.
-    const { GitHubProvider, getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const { getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
     const creds = getGitHubAppCredentials();
     if (!creds) {
       return [];
@@ -431,8 +455,37 @@ export class ProjectService {
       throw new ValidationError('installationId must be a numeric string');
     }
     await this.assertInstallationBound(t.organizationId, installationId);
-    const gh = new GitHubProvider(creds);
+    const gh = githubProviderForOrg(this.prisma, t.organizationId, creds);
     return gh.listInstallationRepos(installationId);
+  }
+
+  /**
+   * Look the requested repo up in the installation's own repo list
+   * (GitHub App API) and return GitHub's identity for it. 403 when the
+   * installation doesn't grant the App access to that repo. Matches on
+   * the numeric repo id when the client sent one (stable across
+   * renames), otherwise on `owner/name`, case-insensitively.
+   */
+  private async resolveInstallationRepo(
+    organizationId: string,
+    installationId: string,
+    input: { repoId?: string; repoFullName: string },
+  ): Promise<{ repoId: string; repoFullName: string; defaultBranch: string }> {
+    const { getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const creds = getGitHubAppCredentials();
+    if (!creds) {
+      throw new ValidationError('GitHub App is not configured on this server; cannot verify the repository');
+    }
+    const gh = githubProviderForOrg(this.prisma, organizationId, creds);
+    const repos = await gh.listInstallationRepos(installationId);
+    const byId = input.repoId && /^\d+$/.test(input.repoId) ? repos.find((r) => r.repoId === input.repoId) : undefined;
+    const match = byId ?? repos.find((r) => sameRepoFullName(r.repoFullName, input.repoFullName));
+    if (!match) {
+      throw new ForbiddenError('repository is not accessible to this GitHub App installation', {
+        reason: 'REPO_NOT_IN_INSTALLATION',
+      });
+    }
+    return { repoId: match.repoId, repoFullName: match.repoFullName, defaultBranch: match.defaultBranch };
   }
 
   /** 403 unless the GitHub App installation is bound to `organizationId`. */
@@ -473,10 +526,19 @@ export class ProjectService {
       const installationId = String((input.config as { installationId?: unknown })?.installationId ?? '');
       await this.assertInstallationBound(project.organizationId, installationId);
     }
+    if (usesOperatorDeployCredentials(input.adapterId) && !isTrustedOrgId(project.organizationId)) {
+      // These adapters deploy with the operator's own credentials (env
+      // tokens / AWS credential chain); there is no per-tenant credential
+      // for them yet, so only trusted orgs may point them at a target.
+      throw new ForbiddenError(
+        `deploy adapter ${input.adapterId} is not available for this organization; use github-actions or external-ci`,
+        { reason: 'DEPLOY_ADAPTER_REQUIRES_TRUSTED_ORG' },
+      );
+    }
     const result = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.deployTarget.upsert({
         where: { projectId_kind: { projectId: project.id, kind: input.kind } },
-        update: { adapterId: input.adapterId, config: input.config as any },
+        update: { adapterId: input.adapterId, config: input.config as any, disabledAt: null, disabledReason: null },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
@@ -571,17 +633,48 @@ export class ProjectService {
     if (!SUPPORTED_TRACKERS.includes(input.adapterId as TrackerAdapterId)) {
       throw new ValidationError(`unsupported tracker adapter: ${input.adapterId}`);
     }
+    const project = await this.detail(slug);
     if (input.adapterId === 'github-issues') {
       const repo = (input.config?.repoFullName as string | undefined) ?? '';
       if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
         throw new ValidationError('github-issues requires config.repoFullName as "owner/repo"');
       }
+      // GitHub Issues may only target the project's connected repo: the
+      // runner acts on it with the org's App installation token, and a
+      // project must not be pointed at a repo another org owns.
+      const connected = await this.prisma.withTenant(project.organizationId, (tx) =>
+        tx.connectedRepo.findUnique({ where: { projectId: project.id } }),
+      );
+      if (!connected) {
+        throw new ValidationError('connect a repository before configuring GitHub Issues');
+      }
+      if (!sameRepoFullName(repo, connected.repoFullName)) {
+        throw new ForbiddenError(
+          `github-issues can only track the project's connected repository (${connected.repoFullName})`,
+          { reason: 'TRACKER_REPO_NOT_CONNECTED_REPO' },
+        );
+      }
+      // Trusted-only intake approval label (blank → default
+      // `mergecrew:ready`).
+      const rawLabel = input.config?.approvalLabel;
+      let approvalLabel: string | undefined;
+      if (rawLabel !== undefined && rawLabel !== null && String(rawLabel).trim() !== '') {
+        if (!isValidApprovalLabel(rawLabel)) {
+          throw new ValidationError('approvalLabel must be a GitHub label name (1–50 characters, no commas)');
+        }
+        approvalLabel = String(rawLabel).trim();
+      }
+      const { approvalLabel: _drop, ...rest } = input.config;
+      // Store GitHub's canonical casing.
+      input = {
+        ...input,
+        config: { ...rest, repoFullName: connected.repoFullName, ...(approvalLabel ? { approvalLabel } : {}) },
+      };
     }
-    const project = await this.detail(slug);
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.trackerTarget.upsert({
         where: { projectId: project.id },
-        update: { adapterId: input.adapterId, config: input.config as any },
+        update: { adapterId: input.adapterId, config: input.config as any, disabledAt: null, disabledReason: null },
         create: {
           organizationId: project.organizationId,
           projectId: project.id,
@@ -625,7 +718,11 @@ export class ProjectService {
     if (!token) return null;
     if (target.adapterId === 'github-issues') {
       const repoFullName = (target.config as any)?.repoFullName ?? '';
-      return new GitHubIssuesProvider({ installationToken: token, repoFullName });
+      return new GitHubIssuesProvider({
+        installationToken: token,
+        repoFullName,
+        approvalLabel: (target.config as any)?.approvalLabel ?? null,
+      });
     }
     return null;
   }
@@ -661,14 +758,26 @@ export class ProjectService {
     if (!SUPPORTED_ERROR_TRACKERS.includes(input.adapterId as ErrorTrackerAdapterId)) {
       throw new ValidationError(`unsupported error tracker adapter: ${input.adapterId}`);
     }
+    const project = await this.detail(slug);
     if (input.adapterId === 'sentry') {
       const org = (input.config?.org as string | undefined) ?? '';
       const proj = (input.config?.project as string | undefined) ?? '';
-      if (!org || !proj) {
+      if (!/^[A-Za-z0-9._-]+$/.test(org) || !/^[A-Za-z0-9._-]+$/.test(proj)) {
         throw new ValidationError('sentry requires config.org and config.project slugs');
       }
+      // Inbound Sentry webhooks are routed by `sentryProjectId`, which
+      // is only ever set here, from Sentry's answer to the tenant's own
+      // token. A client-supplied value is discarded.
+      const { sentryProjectId: _ignored, ...config } = input.config;
+      const token =
+        input.token && input.token.length > 0
+          ? input.token
+          : await this.getSecretPlaintext(project.id, ERROR_TRACKER_TOKEN_SECRET);
+      if (token) {
+        config.sentryProjectId = await this.verifySentryProject(org, proj, token);
+      }
+      input = { ...input, config };
     }
-    const project = await this.detail(slug);
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.errorTarget.upsert({
         where: { projectId: project.id },
@@ -688,6 +797,30 @@ export class ProjectService {
       provider: input.adapterId,
     });
     return target;
+  }
+
+  /** Overridable in tests. */
+  fetchImpl: typeof fetch = (...args) => fetch(...args);
+
+  /**
+   * Prove the tenant's Sentry token can read `org/project` and return
+   * Sentry's numeric project id (what inbound webhooks are routed by).
+   */
+  private async verifySentryProject(org: string, project: string, token: string): Promise<string> {
+    const url = `https://sentry.io/api/0/projects/${encodeURIComponent(org)}/${encodeURIComponent(project)}/`;
+    let r: Response;
+    try {
+      r = await this.fetchImpl(url, { headers: { authorization: `Bearer ${token}` } });
+    } catch {
+      throw new ValidationError('could not reach Sentry to verify the project');
+    }
+    if (!r.ok) {
+      throw new ValidationError(`the Sentry token cannot access ${org}/${project} (HTTP ${r.status})`);
+    }
+    const j = (await r.json().catch(() => null)) as { id?: unknown } | null;
+    const id = j?.id != null ? String(j.id) : '';
+    if (!/^\d+$/.test(id)) throw new ValidationError('unexpected response from Sentry while verifying the project');
+    return id;
   }
 
   async deleteErrorTarget(slug: string) {

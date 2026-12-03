@@ -74,13 +74,28 @@ permissions above are the ceiling; individual tokens never carry more.
 Tokens are passed to git per invocation and are never written into the
 workspace's `.git/config`.
 
-**Organization permissions** — none required for basic install.
+**Organization permissions**
+
+| Permission | Access |
+|---|---|
+| Members | Read-only. Needed so the install callback can check that the person installing on a GitHub **organization** is an admin of it (`GET /user/memberships/orgs/{org}`). Without it, installs on organizations fail with `installation_admin_required`; installs on personal accounts still work. |
 
 **Subscribe to events**: at minimum `pull_request`, `push`,
-`workflow_run`. (`installation` events are always delivered to GitHub
-Apps; mergecrew uses them to drop the org binding when the App is
-uninstalled and to pause it while the installation is suspended.) Add `check_run`, `check_suite`, `issues` if you want
-mergecrew to react to CI failures and external issue activity.
+`workflow_run` and `repository`. `installation`,
+`installation_repositories` and `installation_target` events are always
+delivered to GitHub Apps. Mergecrew uses them to keep bindings and
+connected repos in sync:
+
+- uninstall drops the binding;
+- suspend pauses the binding;
+- a repo removed from the installation drops its connected repo and
+  tracker;
+- an account rename updates the binding.
+
+`repository.transferred` disables the connected repo of a repo that
+moved to another account. Add `check_run`, `check_suite` and `issues`
+if you want mergecrew to react to CI failures and external issue
+activity.
 
 ## 3. Generate the private key
 
@@ -129,9 +144,18 @@ and refuses to use installations that aren't bound to the caller's org:
 - `GET /v1/orgs/:slug/projects/:p/installation-repos/:id`,
   `POST /v1/orgs/:slug/projects/:p/connect-repo` and GitHub Actions deploy
   targets return **403** for an installation not bound to the org.
-- The runner refuses to mint installation tokens for a connected repo
-  (or GitHub Actions deploy target) whose installation isn't bound to the
-  repo's org.
+- `connect-repo` looks the repo up in the installation's own repo list
+  (GitHub App API) and stores GitHub's repo id, `owner/name` and default
+  branch, not the values the client sent. A repo the installation can't
+  access returns **403**.
+- A `github-issues` tracker can only target the project's connected repo
+  (case-insensitive); anything else returns **403**.
+- Every service that mints installation tokens (runner clone / push /
+  PRs / tracker / deploy, and the API's changeset diff, rollback, drop,
+  lifecycle PR, promote, inception and smoke test, plus the
+  orchestrator's `mergecrew.yaml` sync) checks the binding against the
+  repo's org first. Tokens are scoped to the single repository, and the
+  runner's tracker refuses a tracker repo that isn't the connected repo.
 - The `manual` placeholder installation is accepted only in dev mode
   (`MERGECREW_DEV_AUTO_LOGIN=true`, which defaults to true when
   `NODE_ENV` isn't `production`).
@@ -144,18 +168,42 @@ installation belongs to the person who started it:
 2. GitHub redirects to the callback with `installation_id`. That
    parameter can be spoofed, so the callback pins it into a fresh signed
    state and sends the user through the App's user authorization step.
-3. With the returned `code`, the API obtains a user access token and
-   requires the installation to appear in `GET /user/installations`
-   for that GitHub user. The token is used once and discarded.
+3. With the returned `code`, the API obtains a user access token. The
+   installation has to appear in `GET /user/installations` for that
+   GitHub user, and the user has to **administer** the account it is
+   installed on. Listing alone isn't enough, because a collaborator who
+   can merely see the installation is listed too.
+   - Personal account: the GitHub user must be that account.
+   - Organization: the user must be an active org admin. This check
+     needs the Members read permission.
+
+   The token is used for these calls only and then discarded.
 4. The API issues a 10-minute signed grant and redirects to the web tier
    (`/orgs/<slug>/github-install/complete`), which redeems it via
    `POST /v1/orgs/:slug/github/installations/confirm` with the signed-in
    user's session. The binding is saved only if the grant was issued to
    that same user and org.
 
-An installation can belong to one org only; installing it for a second
-org returns `?github_install_error=installation_bound_to_other_org`.
-Reinstalling / reconfiguring from the owning org refreshes the binding.
+An installation can belong to one org only.
+- If another org holds an admin-verified binding, installing it for a
+  second org returns `?github_install_error=installation_bound_to_other_org`.
+- If the other org's binding was never admin-verified (it was created
+  before this check existed, or by the backfill), a verified admin
+  **re-claims** it. The previous org's connected repos, GitHub Issues
+  trackers and GitHub Actions deploy targets on that installation are
+  disabled.
+- Reinstalling or reconfiguring from the owning org refreshes the
+  binding.
+
+Bindings that were never proven through this flow are **unverified**:
+`verified_at` is NULL, as on rows created by the backfill migration.
+Nothing can use them until the owner runs **Install GitHub App** again.
+The `20261202000000_installation_binding_hardening` migration marks
+these rows. It also sets `disabled_at` / `disabled_reason` on
+connected repos, trackers and GitHub Actions deploy targets whose
+installation isn't verified-bound to the same org. The runner ignores
+disabled rows, and saving the row again from project settings clears
+the flag.
 
 **Upgrading an existing deployment.** The migration
 `20261126100000_org_github_installations` backfills a binding for every
@@ -163,6 +211,46 @@ installation id already used by `connected_repos` rows of exactly one
 org. Installation ids used by several orgs are left unbound (the
 migration prints a `NOTICE` for each); repos on them stop working until
 the legitimate owner re-runs **Install GitHub App** from their org.
+
+## Trusted-only intake (issues and pull requests)
+
+On a public repo anyone can open issues, comment and open fork PRs.
+Mergecrew only feeds GitHub content to agents when someone who can
+already change the repo vouches for it. An issue or PR is **eligible**
+when either:
+
+- **(a) trusted author:** its author has `admin`, `maintain` or `write`
+  permission on the repo
+  (`GET /repos/{owner}/{repo}/collaborators/{user}/permission`), or is
+  the mergecrew App's bot user (`<GITHUB_APP_SLUG>[bot]`); or
+- **(b) trusted approval:** it carries the project's **approval label**
+  (default `mergecrew:ready`; set it under Project settings → Issue
+  tracker). The label must also have been applied by someone who
+  passes (a), judged by the most recent `labeled` event for that label.
+  A label added by anyone else doesn't count. Removing the label makes
+  the item ineligible again.
+
+Where it is enforced:
+
+- `tracker.list_issues` returns only eligible issues.
+- `tracker.get_issue` and `tracker.comment_issue` refuse ineligible
+  issues.
+- `tracker.get_issue` returns only comments whose author passes (a).
+  The others are counted as "N comments from other users hidden".
+- `repo.git.comment_pr` and `repo.git.revert_pr` refuse ineligible pull
+  requests. Mergecrew's own PRs are authored by the App bot, so the
+  Reviewer can still read and comment on them.
+- The web skills (`web.fetch_url`, `web.screenshot_url`, …) refuse
+  GitHub issue, PR and discussion URLs, as well as the issues / pulls /
+  GraphQL APIs. Agents can't use them to route around the tracker.
+- GitHub webhooks (`pull_request`, `issues`, `issue_comment`) are not
+  used as agent input. Any future consumer must apply the same gate
+  (`GitHubTrustGate` in `@mergecrew/domain`).
+
+It fails closed: if the permission or events API errors, the item (or
+comment) is treated as ineligible. Permission lookups are cached per
+run. The rule applies with the App token and with a user-supplied
+`TRACKER_TOKEN`.
 
 ## 5. Verify
 

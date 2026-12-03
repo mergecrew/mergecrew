@@ -1,0 +1,102 @@
+/**
+ * Claiming queued tasks, against a real database:
+ *
+ *   - the oldest queued task is taken, flipped to picked_up with the run id
+ *   - its repo context paths come along for the Planner / PM input
+ *   - cancelled (or already picked up) tasks are never taken
+ *   - nothing queued → null
+ */
+import { afterAll, describe, expect, it } from 'vitest';
+import { buildClientForUrl } from '@mergecrew/db';
+import { claimQueuedIntent, contextPathsInstruction } from '../src/intent-claim.js';
+
+const hasDb = !!process.env.DATABASE_URL;
+const prisma = hasDb ? buildClientForUrl(process.env.DATABASE_URL!) : (null as never);
+const PREFIX = `intent-claim-${Date.now()}`;
+const orgIds: string[] = [];
+
+async function seed(suffix: string) {
+  const org = await prisma.organization.create({ data: { slug: `${PREFIX}-${suffix}`, name: suffix } });
+  orgIds.push(org.id);
+  const project = await prisma.project.create({
+    data: { organizationId: org.id, slug: 'p', name: 'P' },
+  });
+  const lc = await prisma.lifecycle.create({
+    data: { organizationId: org.id, projectId: project.id, version: 1, sourceYaml: '', parsed: {} as any },
+  });
+  const run = await prisma.dailyRun.create({
+    data: {
+      organizationId: org.id,
+      projectId: project.id,
+      lifecycleId: lc.id,
+      scheduledAt: new Date(),
+      status: 'running',
+    },
+  });
+  return { organizationId: org.id, projectId: project.id, runId: run.id };
+}
+
+async function intent(
+  s: { organizationId: string; projectId: string },
+  body: string,
+  opts: { status?: string; contextPaths?: string[]; at: number },
+) {
+  return prisma.intentInboxItem.create({
+    data: {
+      organizationId: s.organizationId,
+      projectId: s.projectId,
+      body,
+      status: opts.status ?? 'queued',
+      contextPaths: opts.contextPaths ?? [],
+      createdAt: new Date(opts.at),
+    },
+  });
+}
+
+afterAll(async () => {
+  if (!hasDb) return;
+  await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
+  await prisma.$disconnect();
+});
+
+describe.skipIf(!hasDb)('claimQueuedIntent', () => {
+  it('takes the oldest queued task, with its context paths, skipping cancelled ones', async () => {
+    const s = await seed('oldest');
+    await intent(s, 'withdrawn', { status: 'cancelled', at: 1_000 });
+    const first = await intent(s, 'Add a CSV export', {
+      contextPaths: ['docs/MISSION.md', 'docs/specs/'],
+      at: 2_000,
+    });
+    await intent(s, 'later task', { at: 3_000 });
+
+    const claimed = await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    expect(claimed).toMatchObject({
+      id: first.id,
+      body: 'Add a CSV export',
+      contextPaths: ['docs/MISSION.md', 'docs/specs/'],
+    });
+    const row = await prisma.intentInboxItem.findUniqueOrThrow({ where: { id: first.id } });
+    expect(row.status).toBe('picked_up');
+    expect(row.pickedUpRunId).toBe(s.runId);
+
+    const next = await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    expect(next?.body).toBe('later task');
+    expect(next?.contextPaths).toEqual([]);
+  });
+
+  it('returns null when nothing is queued', async () => {
+    const s = await seed('empty');
+    await intent(s, 'gone', { status: 'cancelled', at: 1_000 });
+    expect(await claimQueuedIntent(s.organizationId, s.projectId, s.runId)).toBeNull();
+  });
+});
+
+describe('contextPathsInstruction', () => {
+  it('is empty without paths and tells the agent to read them first otherwise', () => {
+    expect(contextPathsInstruction([])).toBe('');
+    const line = contextPathsInstruction(['docs/specs/']);
+    expect(line).toMatch(/Before planning, read/);
+    expect(line).toMatch(/repo\.read_file/);
+    expect(line).toMatch(/repo\.list_paths/);
+  });
+});

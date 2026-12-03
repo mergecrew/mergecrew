@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ProviderRef } from './capability.js';
+import { validatePathGlob } from './path-glob.js';
 
 export const GateKind = z.enum(['auto', 'notify', 'require-approval']);
 export type GateKind = z.infer<typeof GateKind>;
@@ -34,6 +35,43 @@ export const SkillBindingDef = z.union([
     config: z.record(z.unknown()).optional(),
   }),
 ]);
+
+/** Token / USD cap. Shared by agent budgets and budget profiles. */
+export const BudgetSpec = z.object({
+  tokens: z.number().int().positive().optional(),
+  usd: z.number().positive().optional(),
+});
+export type BudgetSpec = z.infer<typeof BudgetSpec>;
+
+/**
+ * Conditional agent (specialist reviewers). When set, the agent only
+ * runs if the run's changeset touches at least one path matching one of
+ * `changedPaths` (picomatch globs, repo-relative, `dot: true`). The
+ * runner evaluates it right before the step would start, against the
+ * run branch diffed with the base branch. No match: the step completes
+ * as skipped with the reason, makes no model call, and a Reviewer-kind
+ * agent counts as approving. See docs/03-infrastructure/18-multi-agent.md.
+ */
+export const RunWhenDef = z
+  .object({
+    changedPaths: z
+      .array(z.string())
+      .min(1, 'runWhen.changedPaths needs at least one glob')
+      .superRefine((globs, ctx) => {
+        globs.forEach((g, i) => {
+          const problem = validatePathGlob(g);
+          if (problem) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [i],
+              message: `invalid glob "${g}": ${problem}`,
+            });
+          }
+        });
+      }),
+  })
+  .strict();
+export type RunWhenDef = z.infer<typeof RunWhenDef>;
 
 export const AgentDefinition = z.object({
   kind: z.string(),
@@ -72,6 +110,8 @@ export const AgentDefinition = z.object({
       usd: z.number().positive().optional(),
     })
     .optional(),
+  /** Run this agent only when the change touches matching paths. */
+  runWhen: RunWhenDef.optional(),
 });
 export type AgentDefinition = z.infer<typeof AgentDefinition>;
 
@@ -190,7 +230,81 @@ export const BuildConfig = z.object({
 });
 export type BuildConfig = z.infer<typeof BuildConfig>;
 
-export const MergecrewConfig = z.object({
+/**
+ * Per-agent override inside a budget profile. Either the shorthand
+ * `{ usd, tokens }`, which caps the agent at that much per step AND in
+ * total for the run, or the explicit `{ budget, runBudget }` form that
+ * mirrors AgentDefinition. Overrides are per dimension: a field the
+ * profile leaves out keeps the agent's own value.
+ */
+export const BudgetProfileAgentOverride = z
+  .object({
+    tokens: z.number().int().positive().optional(),
+    usd: z.number().positive().optional(),
+    budget: BudgetSpec.strict().optional(),
+    runBudget: BudgetSpec.strict().optional(),
+  })
+  .strict()
+  .superRefine((o, ctx) => {
+    const shorthand = o.tokens !== undefined || o.usd !== undefined;
+    const explicit = o.budget !== undefined || o.runBudget !== undefined;
+    if (shorthand && explicit) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'use either { usd, tokens } or { budget, runBudget }, not both',
+      });
+    }
+    if (!shorthand && !explicit) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'an agent override needs usd, tokens, budget or runBudget',
+      });
+    }
+  });
+export type BudgetProfileAgentOverride = z.infer<typeof BudgetProfileAgentOverride>;
+
+/**
+ * Budget profile (per-task budgets). A task picks one with a leading
+ * `[name]` tag in its intent body; `default` (when defined) applies to
+ * every other run. `run` caps the whole run's spend: when it is hit the
+ * run stops as failed with reason `run_budget_exhausted`. `agents`
+ * overrides agent budgets for that run only.
+ */
+export const BudgetProfile = z
+  .object({
+    description: z.string().optional(),
+    run: BudgetSpec.strict().optional(),
+    agents: z.record(BudgetProfileAgentOverride).default({}),
+  })
+  .strict();
+export type BudgetProfile = z.infer<typeof BudgetProfile>;
+
+/** Profile names double as intent tags: `[research] Find …`. */
+export const BUDGET_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * Agent refs a lifecycle may use without defining them: the careful
+ * stock agents (resolved by `resolveAgentByRef`) and the default
+ * roster agents that `mergeWithDefault` adds. Kept in sync by
+ * packages/domain/test/lifecycle-validation.test.ts.
+ */
+export const BUILTIN_AGENT_REFS: readonly string[] = [
+  'planner',
+  'coder',
+  'reviewer',
+  'discovery',
+  'pm',
+  'backend_engineer',
+  'frontend_engineer',
+  'qa',
+  'sre',
+  'observation',
+  'design_reviewer',
+  'bug_triage',
+  'doc_writer',
+];
+
+const MergecrewConfigShape = z.object({
   version: z.literal(1),
   lifecycle: z.object({
     workflows: z.array(WorkflowDef),
@@ -200,5 +314,45 @@ export const MergecrewConfig = z.object({
   skills: z.record(CustomSkillDef).default({}),
   runner: RunnerConfig.optional(),
   build: BuildConfig.optional(),
+  budgetProfiles: z.record(BudgetProfile).optional(),
+});
+
+/**
+ * Cross-field checks: every agent a workflow or budget profile names
+ * must exist (defined under `agents:` or built in), and profile names
+ * must be usable as intent tags.
+ */
+export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
+  const known = new Set<string>([...Object.keys(cfg.agents ?? {}), ...BUILTIN_AGENT_REFS]);
+  const definedList = () => Object.keys(cfg.agents ?? {}).join(', ') || '(none)';
+  cfg.lifecycle.workflows.forEach((wf, wi) => {
+    wf.agents.forEach((ref, ai) => {
+      if (!known.has(ref)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['lifecycle', 'workflows', wi, 'agents', ai],
+          message: `workflow "${wf.id}" names unknown agent "${ref}"; define it under agents: (defined: ${definedList()})`,
+        });
+      }
+    });
+  });
+  for (const [name, profile] of Object.entries(cfg.budgetProfiles ?? {})) {
+    if (!BUDGET_PROFILE_NAME_RE.test(name)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['budgetProfiles', name],
+        message: `budget profile name "${name}" must be lowercase letters, digits, "-" or "_" (it is used as an intent tag like [${name}])`,
+      });
+    }
+    for (const ref of Object.keys(profile.agents ?? {})) {
+      if (!known.has(ref)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['budgetProfiles', name, 'agents', ref],
+          message: `budget profile "${name}" names unknown agent "${ref}" (defined: ${definedList()})`,
+        });
+      }
+    }
+  }
 });
 export type MergecrewConfig = z.infer<typeof MergecrewConfig>;

@@ -150,14 +150,14 @@ model Organization {
 /// about whether the address has an account, and no membership exists
 /// until the invitee (signed in with that exact email) accepts it.
 model OrgInvitation {
-  id              String    @id @default(uuid()) @db.Uuid
-  organizationId  String    @map("organization_id") @db.Uuid
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
   /// Lower-cased invitee email.
   email           String
   role            OrgRole
-  invitedByUserId String?   @map("invited_by_user_id") @db.Uuid
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  invitedByUserId String?  @map("invited_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt       DateTime @map("expires_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -218,6 +218,14 @@ model Membership {
   userId         String   @map("user_id") @db.Uuid
   role           OrgRole
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// When this member last opened a page in this org (#955). The signed-in
+  /// root redirects to the most recently visited org the user still belongs
+  /// to. Null until the first visit after the column was added.
+  lastVisitedAt        DateTime? @map("last_visited_at") @db.Timestamptz(6)
+  /// Last project page this member opened in this org (#955). Plain uuid,
+  /// no FK: projects are soft-deleted, so the landing lookup re-checks the
+  /// project is still live (same org, not deleted or archived) on read.
+  lastVisitedProjectId String?   @map("last_visited_project_id") @db.Uuid
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -313,8 +321,10 @@ model Project {
   /// seeded for FTE walkthroughs — its runs, changesets, and timeline
   /// are illustrative. The API rejects mutations on demo projects (see
   /// `assertNotDemo` in the project module) so the read-only invariant
-  /// holds even if the UI surfaces an action button. Seeded per-org on
-  /// createOrg when `MERGECREW_SEED_DEMO_PROJECT=1` (default on).
+  /// holds even if the UI surfaces an action button. Opt-in per org
+  /// (#955): seeded on createOrg only when the creator ticks "Include a
+  /// demo project", or later via POST /v1/orgs/:slug/demo-project.
+  /// `MERGECREW_SEED_DEMO_PROJECT=0` turns both off.
   demo               Boolean   @default(false)
   /// Per-project run kill switch (#625). When non-null, blocks every
   /// run-dispatch path for this project: cron tick skips enqueue with a
@@ -356,20 +366,26 @@ model Project {
 }
 
 model ConnectedRepo {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  projectId      String   @unique @map("project_id") @db.Uuid
-  vcsProvider    String   @map("vcs_provider")
-  installationId String   @map("installation_id")
-  repoId         String   @map("repo_id")
-  repoFullName   String   @map("repo_full_name")
-  defaultBranch  String   @map("default_branch")
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  projectId      String    @unique @map("project_id") @db.Uuid
+  vcsProvider    String    @map("vcs_provider")
+  installationId String    @map("installation_id")
+  repoId         String    @map("repo_id")
+  repoFullName   String    @map("repo_full_name")
+  defaultBranch  String    @map("default_branch")
   /// Branch mergecrew opens new PRs against (#469). NULL coalesces to
   /// `defaultBranch` so trunk-based teams keep the old behavior. Branch-
   /// per-env shops (developer → dev, qa → stage, main → prod) point this
   /// at their integration branch.
-  basePrBranch   String?  @map("base_pr_branch")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  basePrBranch   String?   @map("base_pr_branch")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime? @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?   @map("disabled_reason")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -393,6 +409,18 @@ model OrgGithubInstallation {
   accountLogin    String?   @map("account_login")
   createdByUserId String?   @map("created_by_user_id") @db.Uuid
   suspendedAt     DateTime? @map("suspended_at") @db.Timestamptz(6)
+  /// When the binding was proven through the install flow (a GitHub
+  /// user-to-server token that lists the installation). NULL for rows the
+  /// 20261126100000 backfill created from existing data: those are
+  /// unverified and never usable until the owner re-runs the install.
+  verifiedAt      DateTime? @map("verified_at") @db.Timestamptz(6)
+  /// When the binder was additionally proven to administer the
+  /// installation's account (the account itself, or an admin of the
+  /// GitHub org). A binding without it can be re-claimed by a verified
+  /// admin from another org (anti-squatting).
+  adminVerifiedAt DateTime? @map("admin_verified_at") @db.Timestamptz(6)
+  /// GitHub account type the App is installed on: 'User' | 'Organization'.
+  accountType     String?   @map("account_type")
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -469,6 +497,12 @@ model DeployTarget {
   config         Json
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime?        @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?          @map("disabled_reason")
 
   project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   deploys Deploy[]
@@ -478,13 +512,19 @@ model DeployTarget {
 }
 
 model TrackerTarget {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  projectId      String   @unique @map("project_id") @db.Uuid
-  adapterId      String   @map("adapter_id")
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  projectId      String    @unique @map("project_id") @db.Uuid
+  adapterId      String    @map("adapter_id")
   config         Json
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Set when the row was switched off because its GitHub App
+  /// installation isn't (or is no longer) bound to this org, or the repo
+  /// left the installation. The runner ignores disabled rows; saving the
+  /// row again from project settings clears it.
+  disabledAt     DateTime? @map("disabled_at") @db.Timestamptz(6)
+  disabledReason String?   @map("disabled_reason")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -1236,10 +1276,15 @@ model IntentInboxItem {
   /// Nullable for system-originated intents (Sentry webhook, etc.).
   submittedByUserId String?  @map("submitted_by_user_id") @db.Uuid
   body              String   @db.Text
+  /// queued → picked_up (a run took it), or cancelled before pickup.
   status            String   @default("queued")
   /// Optional source tag, e.g. `sentry:issue:1234`. Used by webhook
   /// dedup to suppress duplicate intents within a short window.
   sourceKey         String?  @map("source_key")
+  /// Repo files / folders (relative to the repo root) picked as context
+  /// for the task. The Planner (and PM) get them in their initial input
+  /// and read them before planning.
+  contextPaths      String[] @default([]) @map("context_paths")
   pickedUpRunId     String?  @map("picked_up_run_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 

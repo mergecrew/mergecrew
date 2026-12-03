@@ -16,6 +16,9 @@ import {
   type GitHttpAuth,
 } from './safe-git.js';
 import type {
+  CiCheck,
+  CiState,
+  CiSummary,
   CommitOpts,
   ConnectedRepoRef,
   DispatchWorkflowOpts,
@@ -27,14 +30,41 @@ import type {
   MergedPullRequest,
   PostReviewOpts,
   PullRequest,
+  PullRequestDetail,
   PullRequestFile,
   PullRequestOpts,
+  PullRequestSnapshot,
+  PullRequestState,
   VcsEvent,
   VcsProvider,
 } from './types.js';
 import { parseUnifiedPatch } from './parse-patch.js';
+import {
+  GitHubTrustGate,
+  IneligibleGitHubItemError,
+  type GitHubIssueEvent,
+  type GitHubTrustPolicy,
+  type TrustCache,
+} from '@mergecrew/domain';
 
-interface GitHubProviderConfig {
+/**
+ * The only supported way to build a {@link GitHubProvider} outside this
+ * package. `authorizeInstallation` is mandatory: it runs before every
+ * installation-token mint and must throw for an installation that the
+ * caller's org doesn't own. Apps wire it to the org binding
+ * (`org_github_installations`); a repo-wide test fails on any other
+ * `new GitHubProvider(...)`.
+ */
+export function createBoundGitHubProvider(
+  cfg: GitHubProviderConfig & { authorizeInstallation: (installationId: string) => Promise<void> },
+): GitHubProvider {
+  if (typeof cfg.authorizeInstallation !== 'function') {
+    throw new Error('createBoundGitHubProvider: authorizeInstallation is required');
+  }
+  return new GitHubProvider(cfg);
+}
+
+export interface GitHubProviderConfig {
   appId: string;
   privateKey: string;
   clientId?: string;
@@ -55,6 +85,11 @@ interface GitHubProviderConfig {
    * installations that aren't bound to the repo's org.
    */
   authorizeInstallation?: (installationId: string) => Promise<void>;
+  /**
+   * Trusted-only intake for pull requests (see `@mergecrew/domain`
+   * github-trust): approval label + per-run permission cache.
+   */
+  trustPolicy?: GitHubTrustPolicy & { cache?: TrustCache };
 }
 
 export class GitHubProvider implements VcsProvider {
@@ -65,10 +100,12 @@ export class GitHubProvider implements VcsProvider {
   private apiUrl: string;
   private host: string;
   private authorizeInstallation?: (installationId: string) => Promise<void>;
+  private trustPolicy: GitHubTrustPolicy & { cache?: TrustCache };
 
   constructor(cfg: GitHubProviderConfig) {
     this.appId = cfg.appId;
     this.authorizeInstallation = cfg.authorizeInstallation;
+    this.trustPolicy = cfg.trustPolicy ?? {};
     this.privateKey = cfg.privateKey;
     const { apiUrl, host } = resolveBaseUrls(cfg.baseUrl);
     this.apiUrl = apiUrl;
@@ -192,6 +229,51 @@ export class GitHubProvider implements VcsProvider {
     };
   }
 
+  /**
+   * Trusted-only intake for a PR: opened by someone with write access
+   * (or this App's bot), or approved with the label by such a person.
+   * Fail-closed on any API error.
+   */
+  async assertPullRequestEligible(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
+    const kit = await this.kit(repo, { pull_requests: 'read', issues: 'read', metadata: 'read' });
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const gate = new GitHubTrustGate(
+      {
+        getPermission: async (login) => {
+          const r = await kit.request('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
+            owner,
+            repo: name,
+            username: login,
+          });
+          const d = r.data as { role_name?: string | null; permission?: string | null };
+          return d.role_name ?? d.permission ?? null;
+        },
+        listIssueEvents: async (number) =>
+          (await kit.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', {
+            owner,
+            repo: name,
+            issue_number: number,
+            per_page: 100,
+          })) as GitHubIssueEvent[],
+      },
+      this.trustPolicy,
+      this.trustPolicy.cache,
+    );
+    let pr: any;
+    try {
+      pr = (await kit.pulls.get({ owner, repo: name, pull_number: prNumber })).data;
+    } catch {
+      throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
+    }
+    const e = await gate.eligibility({
+      number: prNumber,
+      user: pr.user,
+      author_association: pr.author_association,
+      labels: pr.labels,
+    });
+    if (!e.eligible) throw new IneligibleGitHubItemError('pull request', prNumber, gate.approvalLabel);
+  }
+
   async commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void> {
     const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
@@ -237,7 +319,10 @@ export class GitHubProvider implements VcsProvider {
   }
 
   async markReadyForReview(repo: ConnectedRepoRef, prNumber: number): Promise<void> {
-    const kit = await this.kit(repo, PERMS.prWrite);
+    // GitHub's markPullRequestReadyForReview mutation is FORBIDDEN for an
+    // installation token without contents:write, even with
+    // pull_requests:write.
+    const kit = await this.kit(repo, PERMS.markReady);
     const { owner, name } = parseRepo(repo.repoFullName);
     // Need the PR's node_id for the GraphQL mutation. REST PR object
     // exposes it on `data.node_id`.
@@ -334,6 +419,41 @@ export class GitHubProvider implements VcsProvider {
     }));
   }
 
+  async getPullRequestStates(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>> {
+    const out = new Map<number, PullRequestState>();
+    const wanted = new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0));
+    if (wanted.size === 0) return out;
+    const oldest = Math.min(...wanted);
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    // Newest first; PR numbers grow with creation time, so once a page
+    // ends at or below the oldest number we want, nothing further can match.
+    for (let page = 1; page <= GET_PR_STATES_MAX_PAGES; page++) {
+      const r = await kit.pulls.list({
+        owner,
+        repo: name,
+        state: 'all',
+        sort: 'created',
+        direction: 'desc',
+        per_page: 100,
+        page,
+      });
+      for (const p of r.data) {
+        if (!wanted.has(p.number)) continue;
+        out.set(
+          p.number,
+          p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
+        );
+      }
+      const last = r.data[r.data.length - 1];
+      if (r.data.length < 100 || out.size === wanted.size || (last && last.number <= oldest)) break;
+    }
+    return out;
+  }
+
   async getDefaultBranch(repo: ConnectedRepoRef): Promise<string> {
     const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
@@ -354,6 +474,27 @@ export class GitHubProvider implements VcsProvider {
       throw new Error(`not a file or unsupported: ${filepath}`);
     }
     return { contentBase64: data.content };
+  }
+
+  /**
+   * Every path in the repo at `ref` (one recursive tree call). GitHub
+   * cuts very large trees short and says so with `truncated`. Used by the
+   * "New task" context picker; read-only, repo-scoped token.
+   */
+  async listTree(
+    repo: ConnectedRepoRef,
+    ref: string,
+  ): Promise<{ entries: Array<{ path: string; type: 'file' | 'dir' }>; truncated: boolean }> {
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const r = await kit.git.getTree({ owner, repo: name, tree_sha: ref, recursive: 'true' });
+    const entries: Array<{ path: string; type: 'file' | 'dir' }> = [];
+    for (const e of r.data.tree) {
+      if (!e.path) continue;
+      if (e.type === 'tree') entries.push({ path: e.path, type: 'dir' });
+      else if (e.type === 'blob') entries.push({ path: e.path, type: 'file' });
+    }
+    return { entries, truncated: Boolean(r.data.truncated) };
   }
 
   async getPullRequestFiles(
@@ -403,6 +544,83 @@ export class GitHubProvider implements VcsProvider {
       defaultBranch: r.default_branch ?? 'main',
       private: !!r.private,
     }));
+  }
+
+  // ─── PR snapshots for the changeset pages ───────────────────────────────
+
+  /**
+   * State, size and CI for several PRs in one GraphQL request. Missing
+   * PRs are left out of the map. CI needs `checks: read`; if the App
+   * doesn't hold it, the token mint fails and we retry without CI, so
+   * `ci` comes back null instead of the whole call failing.
+   */
+  async getPullRequestSnapshots(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestSnapshot>> {
+    const numbers = [...new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0))].slice(0, 100);
+    const out = new Map<number, PullRequestSnapshot>();
+    if (numbers.length === 0) return out;
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const run = async (withChecks: boolean) => {
+      const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+      const fields = prSnapshotFields(withChecks);
+      const aliases = numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join('\n');
+      return graphqlPartial(kit, `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, { owner, name });
+    };
+    const { data, withChecks } = await withChecksFallback(run);
+    const repoNode = (data as any)?.repository ?? {};
+    for (const n of numbers) {
+      const node = repoNode[`pr${n}`];
+      if (node) out.set(n, toSnapshot(node, withChecks));
+    }
+    return out;
+  }
+
+  /**
+   * One PR with its body, commits (first 100) and per-file stats (first
+   * 100). Returns null when the PR doesn't exist.
+   */
+  async getPullRequestDetail(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestDetail | null> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) return null;
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const run = async (withChecks: boolean) => {
+      const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+      const query = `query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            ${prSnapshotFields(withChecks)}
+            body
+            commits(first: 100) { nodes { commit { oid messageHeadline messageBody committedDate url } } }
+            files(first: 100) { nodes { path additions deletions changeType } }
+          }
+        }
+      }`;
+      return graphqlPartial(kit, query, { owner, name, number: prNumber });
+    };
+    const { data, withChecks } = await withChecksFallback(run);
+    const node = (data as any)?.repository?.pullRequest;
+    if (!node) return null;
+    return {
+      ...toSnapshot(node, withChecks),
+      body: typeof node.body === 'string' ? node.body : null,
+      commits: (node.commits?.nodes ?? [])
+        .map((c: any) => c?.commit)
+        .filter(Boolean)
+        .map((c: any) => ({
+          sha: String(c.oid),
+          headline: String(c.messageHeadline ?? ''),
+          body: String(c.messageBody ?? ''),
+          committedAt: c.committedDate ?? null,
+          url: c.url ?? null,
+        })),
+      files: (node.files?.nodes ?? []).filter(Boolean).map((f: any) => ({
+        path: String(f.path),
+        additions: Number(f.additions ?? 0),
+        deletions: Number(f.deletions ?? 0),
+        changeType: String(f.changeType ?? 'modified').toLowerCase(),
+      })),
+    };
   }
 
   // ─── promote engine helpers (#471) ──────────────────────────────────────
@@ -546,12 +764,128 @@ function resolveBaseUrls(baseUrl: string | undefined): { apiUrl: string; host: s
  */
 const PERMS = {
   read: { contents: 'read', pull_requests: 'read', metadata: 'read' },
+  readChecks: { contents: 'read', pull_requests: 'read', checks: 'read', metadata: 'read' },
   push: { contents: 'write', metadata: 'read' },
   prWrite: { pull_requests: 'write', contents: 'read', metadata: 'read' },
+  markReady: { pull_requests: 'write', contents: 'write', metadata: 'read' },
   merge: { contents: 'write', pull_requests: 'write', metadata: 'read' },
   revert: { pull_requests: 'write', contents: 'read', metadata: 'read' },
   dispatch: { actions: 'write', contents: 'read', metadata: 'read' },
 } as const satisfies Record<string, Record<string, 'read' | 'write'>>;
+
+// ─── PR snapshot helpers ──────────────────────────────────────────────────
+
+function prSnapshotFields(withChecks: boolean): string {
+  const checks = withChecks
+    ? `commits(last: 1) { nodes { commit { oid checkSuites(first: 20) { nodes {
+         workflowRun { workflow { name } }
+         checkRuns(first: 30) { nodes { name status conclusion detailsUrl startedAt completedAt } }
+       } } } } }`
+    : 'commits(last: 1) { nodes { commit { oid } } }';
+  return `number title url state isDraft createdAt mergedAt closedAt
+    additions deletions changedFiles headRefName baseRefName ${checks}`;
+}
+
+/**
+ * GraphQL returns partial data plus `errors` when one aliased PR is
+ * missing; octokit throws in that case. Keep the data we did get.
+ */
+async function graphqlPartial(kit: Octokit, query: string, vars: Record<string, unknown>): Promise<unknown> {
+  try {
+    return await kit.graphql(query, vars);
+  } catch (err: any) {
+    if (err && typeof err === 'object' && err.data && typeof err.data === 'object') return err.data;
+    throw err;
+  }
+}
+
+async function withChecksFallback(
+  run: (withChecks: boolean) => Promise<unknown>,
+): Promise<{ data: unknown; withChecks: boolean }> {
+  try {
+    return { data: await run(true), withChecks: true };
+  } catch {
+    return { data: await run(false), withChecks: false };
+  }
+}
+
+function toSnapshot(node: any, withChecks: boolean): PullRequestSnapshot {
+  const rawState = String(node.state ?? '').toUpperCase();
+  const state: PullRequestSnapshot['state'] =
+    rawState === 'MERGED' || node.mergedAt ? 'merged' : rawState === 'CLOSED' ? 'closed' : 'open';
+  const head = node.commits?.nodes?.[0]?.commit ?? null;
+  let ci: CiSummary | null = null;
+  if (withChecks && head) {
+    const runs: CiCheck[] = [];
+    for (const suite of head.checkSuites?.nodes ?? []) {
+      const workflowName = suite?.workflowRun?.workflow?.name ?? null;
+      for (const r of suite?.checkRuns?.nodes ?? []) {
+        if (!r) continue;
+        runs.push({
+          name: String(r.name ?? 'check'),
+          workflowName,
+          status: checkStatus(r.status),
+          conclusion: r.conclusion ? String(r.conclusion).toLowerCase() : null,
+          url: r.detailsUrl ?? null,
+          startedAt: r.startedAt ?? null,
+          completedAt: r.completedAt ?? null,
+        });
+      }
+    }
+    ci = summarizeChecks(runs);
+  }
+  return {
+    number: Number(node.number),
+    title: String(node.title ?? ''),
+    url: String(node.url ?? ''),
+    state,
+    isDraft: !!node.isDraft,
+    createdAt: node.createdAt ?? null,
+    mergedAt: node.mergedAt ?? null,
+    closedAt: node.closedAt ?? null,
+    headBranch: String(node.headRefName ?? ''),
+    baseBranch: String(node.baseRefName ?? ''),
+    headSha: head?.oid ? String(head.oid) : null,
+    additions: Number(node.additions ?? 0),
+    deletions: Number(node.deletions ?? 0),
+    changedFiles: Number(node.changedFiles ?? 0),
+    ci,
+  };
+}
+
+function checkStatus(s: unknown): CiCheck['status'] {
+  const v = String(s ?? '').toUpperCase();
+  if (v === 'COMPLETED') return 'completed';
+  if (v === 'IN_PROGRESS') return 'in_progress';
+  return 'queued';
+}
+
+const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
+
+/**
+ * Collapse check runs into one CI state. Re-runs share a name, so only
+ * the latest run per (workflow, name) counts: a failure followed by a
+ * green re-run is passing.
+ */
+export function summarizeChecks(runs: CiCheck[]): CiSummary {
+  const latest = new Map<string, CiCheck>();
+  const ts = (c: CiCheck) => Date.parse(c.startedAt ?? c.completedAt ?? '') || 0;
+  for (const r of runs) {
+    const key = `${r.workflowName ?? ''}\u0000${r.name}`;
+    const prev = latest.get(key);
+    if (!prev || ts(r) >= ts(prev)) latest.set(key, r);
+  }
+  const checks = [...latest.values()];
+  let state: CiState = 'none';
+  if (checks.some((c) => c.status === 'completed' && c.conclusion && FAILING_CONCLUSIONS.has(c.conclusion))) {
+    state = 'failing';
+  } else if (checks.some((c) => c.status !== 'completed')) {
+    state = 'pending';
+  } else if (checks.length > 0) {
+    state = 'passing';
+  }
+  return { state, checks };
+}
 
 function scopeFor(
   repo: ConnectedRepoRef,
@@ -559,6 +893,9 @@ function scopeFor(
 ): InstallationTokenScope {
   return { repoId: repo.repoId, repoFullName: repo.repoFullName, permissions };
 }
+
+/** Page cap for getPullRequestStates: 3 x 100 newest PRs. */
+const GET_PR_STATES_MAX_PAGES = 3;
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 

@@ -98,3 +98,30 @@ describe('irreversible skills', () => {
     expect(READ_ONLY_KIND_NETWORK_PROBES.has('web.fetch_url')).toBe(false);
   });
 });
+
+describe("agent do-not-touch refuses the call instead of gating the run", () => {
+  const policy = new PolicyEngine({ ...base, agentDoNotTouch: ['docs/BACKLOG.md', '.github/**'] });
+
+  it('refuses a write to a do-not-touch path, without asking for approval', async () => {
+    const d = await policy.checkCall('repo.write_file', { path: 'docs/BACKLOG.md', content: 'x' });
+    expect(d).toMatchObject({ ok: false, refuse: true });
+    expect(d.hard).toBeFalsy();
+  });
+
+  it('wins over the built-in CI gate for paths the agent was told to leave alone', async () => {
+    const d = await policy.checkCall('repo.write_file', { path: '.github/workflows/ci.yml', content: 'x' });
+    expect(d).toMatchObject({ ok: false, refuse: true });
+  });
+
+  it('leaves other paths alone', async () => {
+    expect(await policy.checkCall('repo.write_file', { path: 'src/a.ts', content: 'x' })).toEqual({ ok: true });
+  });
+});
+
+describe('repo.edit_file goes through the same path policy as repo.write_file', () => {
+  it('is refused on a do-not-touch path and hard-blocked on .env', async () => {
+    const policy = new PolicyEngine({ ...base, agentDoNotTouch: ['docs/BACKLOG.md'] });
+    expect(await policy.checkCall('repo.edit_file', { path: 'docs/BACKLOG.md', old_string: 'a', new_string: 'b' })).toMatchObject({ ok: false, refuse: true });
+    expect(await policy.checkCall('repo.edit_file', { path: '.env', old_string: 'a', new_string: 'b' })).toMatchObject({ ok: false, hard: true });
+  });
+});

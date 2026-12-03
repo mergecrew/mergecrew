@@ -49,8 +49,8 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GitHubProvider, requireGitHubAppCredentials } from '@mergecrew/adapters-vcs';
-import { GitHubActionsProvider } from '@mergecrew/adapters-deploy';
+import { createBoundGitHubProvider, requireGitHubAppCredentials } from '@mergecrew/adapters-vcs';
+import { createBoundGitHubActionsProvider } from '@mergecrew/adapters-deploy';
 
 function requireEnv(name: string): string {
   const v = process.env[name];
@@ -78,8 +78,13 @@ async function main(): Promise<void> {
   const branch = `mergecrew/smoke-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const correlationId = `smoke-${Date.now().toString(36)}`;
 
-  const vcs = new GitHubProvider(ghCreds);
-  const deploy = new GitHubActionsProvider(ghCreds);
+  // Operator CLI: the operator names the installation explicitly; the
+  // providers refuse any other installation id.
+  const authorizeInstallation = async (id: string) => {
+    if (id !== installationId) throw new Error(`dogfood smoke is pinned to installation ${installationId}`);
+  };
+  const vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation });
+  const deploy = createBoundGitHubActionsProvider({ ...ghCreds, authorizeInstallation });
 
   const repoRef = { installationId, repoFullName, defaultBranch };
   const targetRef = {

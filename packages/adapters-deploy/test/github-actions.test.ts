@@ -18,15 +18,19 @@ const kitMock = {
   },
 };
 
+const authCalls: unknown[] = [];
 vi.mock('@octokit/auth-app', () => ({
-  createAppAuth: () => async () => ({ token: 'gh_test_token' }),
+  createAppAuth: () => async (args: unknown) => {
+    authCalls.push(args);
+    return { token: 'gh_test_token' };
+  },
 }));
 
 vi.mock('@octokit/rest', () => ({
   Octokit: vi.fn().mockImplementation(() => kitMock),
 }));
 
-import { GitHubActionsProvider } from '../src/github-actions.js';
+import { GitHubActionsProvider, createBoundGitHubActionsProvider } from '../src/github-actions.js';
 import {
   expectValidHandle,
   expectValidStatus,
@@ -272,6 +276,59 @@ describe('GitHubActionsProvider — observe mode (#259)', () => {
         correlationId: 'cid-obs',
       }),
     ).rejects.toThrow(/no workflow run for deploy-dev\.yml on branch feature-x/);
+  });
+});
+
+describe('GitHubActionsProvider — installation binding + token scope', () => {
+  it('scopes the token to the target repo and refuses unbound installations before minting', async () => {
+    authCalls.length = 0;
+    kitMock.actions.createWorkflowDispatch.mockResolvedValue({ data: {} });
+    kitMock.actions.listWorkflowRuns.mockResolvedValue({
+      data: { workflow_runs: [{ id: 7, head_branch: 'main', created_at: new Date().toISOString() }] },
+    });
+    kitMock.actions.listJobsForWorkflowRun.mockResolvedValue({ data: { jobs: [{ name: 'cid-1' }] } });
+
+    const seen: string[] = [];
+    const bound = new GitHubActionsProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async (id) => {
+        seen.push(id);
+      },
+    });
+    await bound.triggerDeploy(target, { ref: 'sha', branch: 'main', correlationId: 'cid-1' });
+    expect(seen).toEqual(['12345']);
+    expect(authCalls).toEqual([
+      expect.objectContaining({
+        installationId: 12345,
+        repositoryNames: ['web'],
+        permissions: { actions: 'write', metadata: 'read' },
+      }),
+    ]);
+
+    authCalls.length = 0;
+    const unbound = new GitHubActionsProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      authorizeInstallation: async () => {
+        throw new Error('installation not bound to org');
+      },
+    });
+    await expect(unbound.triggerDeploy(target, { ref: 'sha', branch: 'main', correlationId: 'cid-2' })).rejects.toThrow(
+      /not bound/,
+    );
+    expect(authCalls).toHaveLength(0);
+  });
+});
+
+describe('createBoundGitHubActionsProvider', () => {
+  it('requires an authorizeInstallation hook', () => {
+    expect(() => createBoundGitHubActionsProvider({ appId: '1', privateKey: 'TEST' } as any)).toThrow(
+      /authorizeInstallation is required/,
+    );
+    expect(
+      createBoundGitHubActionsProvider({ appId: '1', privateKey: 'TEST', authorizeInstallation: async () => {} }),
+    ).toBeInstanceOf(GitHubActionsProvider);
   });
 });
 

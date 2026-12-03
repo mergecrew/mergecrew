@@ -44,8 +44,15 @@ function makeController(opts: {
   return c;
 }
 
-/** Fake GitHub: token exchange + /user/installations. */
-function fakeGitHub(installations: Array<{ id: number; login: string }>, opts: { tokenOk?: boolean } = {}) {
+/**
+ * Fake GitHub: token exchange + /user/installations + the admin checks
+ * (/user for user-account installs, /user/memberships/orgs/:org for
+ * org installs).
+ */
+function fakeGitHub(
+  installations: Array<{ id: number; login: string; type?: 'User' | 'Organization' }>,
+  opts: { tokenOk?: boolean; me?: string; orgRoles?: Record<string, { role: string; state: string } | number> } = {},
+) {
   const calls: string[] = [];
   const impl: FetchLike = async (url, init) => {
     calls.push(`${init?.method ?? 'GET'} ${url}`);
@@ -63,9 +70,25 @@ function fakeGitHub(installations: Array<{ id: number; login: string }>, opts: {
         status: 200,
         json: async () => ({
           total_count: installations.length,
-          installations: installations.map((i) => ({ id: i.id, account: { login: i.login } })),
+          installations: installations.map((i) => ({
+            id: i.id,
+            target_type: i.type ?? 'Organization',
+            account: { login: i.login, type: i.type ?? 'Organization' },
+          })),
         }),
       };
+    }
+    if (url === 'https://api.github.com/user') {
+      expect(init?.headers?.authorization).toBe('Bearer ghu_user_token');
+      return { ok: true, status: 200, json: async () => ({ login: opts.me ?? 'octocat' }) };
+    }
+    const m = url.match(/^https:\/\/api\.github\.com\/user\/memberships\/orgs\/([^/?]+)$/);
+    if (m) {
+      expect(init?.headers?.authorization).toBe('Bearer ghu_user_token');
+      const v = (opts.orgRoles ?? { 'acme-gh': { role: 'admin', state: 'active' } })[decodeURIComponent(m[1]!)];
+      if (v === undefined) return { ok: false, status: 404, json: async () => ({}) };
+      if (typeof v === 'number') return { ok: false, status: v, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => v };
     }
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -156,6 +179,8 @@ describe('GitHubAppController', () => {
         orgId: ORG_ID,
         installationId: '4242',
         accountLogin: 'acme-gh',
+        accountType: 'Organization',
+        adminVerified: true,
         setupAction: 'install',
       });
       expect(gh.calls[0]).toMatch(/^POST https:\/\/github.com\/login\/oauth\/access_token/);
@@ -170,6 +195,35 @@ describe('GitHubAppController', () => {
         'good-code',
       );
       expect(new URL(r.url).pathname).toBe('/orgs/acme/github-install/complete');
+    });
+
+    it('refuses an org installation when the user is only a member, not an admin', async () => {
+      for (const roles of [
+        { 'acme-gh': { role: 'member', state: 'active' } },
+        { 'acme-gh': { role: 'admin', state: 'pending' } },
+        {},
+        { 'acme-gh': 403 }, // App lacks "Members: read" → fail closed
+      ]) {
+        const gh = fakeGitHub([{ id: 4242, login: 'acme-gh' }], { orgRoles: roles as any });
+        const r = await makeController({ fetchImpl: gh.impl }).callback(
+          '4242',
+          signInstallState(baseClaims),
+          undefined,
+          'good-code',
+        );
+        expect(r.url).toBe(`${WEB}/orgs/acme/projects/shop/settings?github_install_error=installation_admin_required`);
+      }
+    });
+
+    it('binds a user-account installation only for that same GitHub user', async () => {
+      const mine = fakeGitHub([{ id: 4242, login: 'ThiagoTigaz', type: 'User' }], { me: 'thiagotigaz' });
+      const ok = await makeController({ fetchImpl: mine.impl }).callback('4242', signInstallState(baseClaims), undefined, 'good-code');
+      expect(new URL(ok.url).pathname).toBe('/orgs/acme/github-install/complete');
+      expect(verifyInstallGrant(new URL(ok.url).searchParams.get('grant')!)).toMatchObject({ accountType: 'User' });
+
+      const collaborator = fakeGitHub([{ id: 4242, login: 'thiagotigaz', type: 'User' }], { me: 'someone-else' });
+      const no = await makeController({ fetchImpl: collaborator.impl }).callback('4242', signInstallState(baseClaims), undefined, 'good-code');
+      expect(no.url).toContain('github_install_error=installation_admin_required');
     });
 
     it("refuses an installation the GitHub user can't access", async () => {

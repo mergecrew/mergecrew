@@ -12,8 +12,9 @@ import { EgressBlocked, recordAndAssertEgress, skillFetch } from '../egress-poli
 
 // Every web.* skill sends agent-chosen data (URL, query string, headers)
 // to an external host, so they are classed `write_external`, not `read`:
-// read-only agent kinds don't get them by default, and their inputs go
-// through the executor's outbound secret scan.
+// read-only agent kinds don't get them by default (web.fetch_url only as a
+// capped opt-in, see readOnlyKindMayUse in agent-runtime), and their inputs
+// go through the executor's outbound secret scan.
 
 const webFetchUrl: AnySkill = {
   name: 'web.fetch_url',

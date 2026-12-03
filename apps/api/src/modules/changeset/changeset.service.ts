@@ -1,14 +1,79 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { NotFoundError, GateRequiredError, ValidationError, type DecisionKind } from '@mergecrew/domain';
-import { GitHubProvider, getGitHubAppCredentials, type PullRequestFile } from '@mergecrew/adapters-vcs';
+import {
+  getGitHubAppCredentials,
+  type PullRequestDetail,
+  type PullRequestFile,
+  type PullRequestSnapshot,
+} from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
+import {
+  buildTimeline,
+  coderReportOf,
+  costByAgent,
+  deriveDisplayStatus,
+  deriveSummary,
+  planOf,
+  prBodyText,
+  taskHeadline,
+  usd,
+  type ReviewVerdict,
+  type StoryStep,
+} from './changeset-story.js';
+
+/** Live PR reads must never hold a page hostage. */
+const GITHUB_TIMEOUT_MS = 5_000;
+/** PR state, CI and size change slowly enough that a minute is fresh. */
+const PR_CACHE_TTL_MS = 60_000;
+const PR_CACHE_MAX = 5_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+function numOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** The PR fields list rows and the detail header share. */
+function prBrief(pr: PullRequestSnapshot) {
+  return {
+    number: pr.number,
+    title: pr.title,
+    url: pr.url,
+    state: pr.state,
+    isDraft: pr.isDraft,
+    createdAt: pr.createdAt,
+    mergedAt: pr.mergedAt,
+    closedAt: pr.closedAt,
+    headBranch: pr.headBranch,
+    ciState: pr.ci?.state ?? null,
+  };
+}
 
 @Injectable()
 export class ChangesetService {
+  private readonly logger = new Logger(ChangesetService.name);
+  private readonly prCache = new Map<string, { value: PullRequestSnapshot; expires: number }>();
+  private readonly prDetailCache = new Map<string, { value: PullRequestDetail | null; expires: number }>();
+
   constructor(
     private prisma: PrismaService,
     private tenant: TenantContextService,
@@ -16,13 +81,17 @@ export class ChangesetService {
     private elSvc: EventlogService,
   ) {}
 
-  async list(projectSlug: string, opts: { status?: string; runId?: string }) {
+  async list(projectSlug: string, opts: { status?: string; runId?: string; limit?: number }) {
     const t = this.tenant.require();
     const project = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.project.findFirst({ where: { slug: projectSlug, organizationId: t.organizationId } }),
     );
     if (!project) throw new NotFoundError();
-    return this.prisma.withTenant(t.organizationId, (tx) =>
+    const take =
+      opts.limit != null && Number.isFinite(opts.limit)
+        ? Math.max(1, Math.min(Math.trunc(opts.limit), 200))
+        : undefined;
+    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.changeset.findMany({
         where: {
           projectId: project.id,
@@ -30,8 +99,208 @@ export class ChangesetService {
           ...(opts.runId ? { dailyRunId: opts.runId } : {}),
         },
         orderBy: { updatedAt: 'desc' },
+        ...(take ? { take } : {}),
       }),
     );
+    return this.withListSummaries(t.organizationId, project.id, rows);
+  }
+
+  /**
+   * Adds what a list row needs to explain itself: a summary line, the
+   * task's headline, run cost, diff size, live PR state and CI, and a
+   * single display status. Everything past the stored row is best-effort:
+   * a missing piece leaves its field null, and GitHub being slow or
+   * unreachable falls back to the stored status.
+   */
+  private async withListSummaries<
+    R extends {
+      id: string;
+      dailyRunId: string;
+      workflowRunId: string | null;
+      status: string;
+      prNumber: number | null;
+      isDryRun: boolean;
+      droppedAt: Date | null;
+      estimatedUsd: unknown;
+      riskScoreBreakdown: unknown;
+    },
+  >(organizationId: string, projectId: string, rows: R[]) {
+    if (rows.length === 0) return [];
+    const dailyRunIds = [...new Set(rows.map((r) => r.dailyRunId))];
+    const ids = rows.map((r) => r.id);
+    const [steps, coderSteps, intents, reviews, prs] = await Promise.all([
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.agentStep.findMany({
+          where: { organizationId, workflowRun: { dailyRunId: { in: dailyRunIds } } },
+          select: { workflowRunId: true, totalUsdEstimate: true, workflowRun: { select: { dailyRunId: true } } },
+        }),
+      ),
+      // First finished Coder step per workflow run: its report opens with
+      // what the change did.
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.agentStep.findMany({
+          where: {
+            organizationId,
+            workflowRun: { dailyRunId: { in: dailyRunIds } },
+            status: 'done',
+            OR: [{ graphNodeKey: { contains: 'coder' } }, { agentKind: { contains: 'Coder' } }],
+          },
+          orderBy: { startedAt: 'asc' },
+          distinct: ['workflowRunId'],
+          select: { workflowRunId: true, output: true, workflowRun: { select: { dailyRunId: true } } },
+        }),
+      ),
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.findMany({
+          where: { organizationId, pickedUpRunId: { in: dailyRunIds } },
+          orderBy: { createdAt: 'asc' },
+          select: { pickedUpRunId: true, body: true },
+        }),
+      ),
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.timelineEvent.findMany({
+          where: { organizationId, changesetId: { in: ids }, type: 'CHANGESET_REVIEW_POSTED' },
+          orderBy: { occurredAt: 'desc' },
+          select: { changesetId: true, payload: true },
+        }),
+      ),
+      this.prSnapshots(
+        organizationId,
+        projectId,
+        rows.map((r) => r.prNumber).filter((n): n is number => typeof n === 'number'),
+      ),
+    ]);
+
+    const costByWorkflow = new Map<string, number>();
+    const costByDaily = new Map<string, number>();
+    for (const s of steps) {
+      const v = usd(s.totalUsdEstimate);
+      costByWorkflow.set(s.workflowRunId, (costByWorkflow.get(s.workflowRunId) ?? 0) + v);
+      const d = s.workflowRun.dailyRunId;
+      costByDaily.set(d, (costByDaily.get(d) ?? 0) + v);
+    }
+    const intentByRun = new Map<string, string>();
+    for (const i of intents) {
+      if (i.pickedUpRunId && !intentByRun.has(i.pickedUpRunId)) intentByRun.set(i.pickedUpRunId, i.body);
+    }
+    const verdictByCs = new Map<string, ReviewVerdict>();
+    for (const e of reviews) {
+      const v = (e.payload as { verdict?: unknown } | null)?.verdict;
+      if (e.changesetId && !verdictByCs.has(e.changesetId) && (v === 'approve' || v === 'request_changes')) {
+        verdictByCs.set(e.changesetId, v);
+      }
+    }
+
+    return rows.map((r) => {
+      const coder =
+        coderSteps.find((s) => r.workflowRunId && s.workflowRunId === r.workflowRunId) ??
+        coderSteps.find((s) => s.workflowRun.dailyRunId === r.dailyRunId);
+      const task = intentByRun.get(r.dailyRunId) ?? null;
+      const pr = r.prNumber != null ? (prs.get(r.prNumber) ?? null) : null;
+      const runCost = r.workflowRunId ? costByWorkflow.get(r.workflowRunId) : costByDaily.get(r.dailyRunId);
+      const breakdown = (r.riskScoreBreakdown ?? null) as { filesChanged?: unknown; linesChanged?: unknown } | null;
+      const reviewVerdict = verdictByCs.get(r.id) ?? null;
+      return {
+        ...r,
+        summary: deriveSummary({ coderReport: coderReportOf(coder), task }),
+        taskHeadline: taskHeadline(task),
+        costUsd: runCost && runCost > 0 ? runCost : usd(r.estimatedUsd),
+        filesChanged: pr ? pr.changedFiles : numOrNull(breakdown?.filesChanged),
+        additions: pr ? pr.additions : null,
+        deletions: pr ? pr.deletions : null,
+        linesChanged: pr ? pr.additions + pr.deletions : numOrNull(breakdown?.linesChanged),
+        reviewVerdict,
+        pr: pr ? prBrief(pr) : null,
+        displayStatus: deriveDisplayStatus({
+          status: r.status,
+          isDryRun: r.isDryRun,
+          droppedAt: r.droppedAt,
+          prNumber: r.prNumber,
+          pr,
+          ci: pr?.ci?.state ?? null,
+          reviewVerdict,
+        }),
+      };
+    });
+  }
+
+  /**
+   * Live PR snapshots for a project's PRs, keyed by number. Best-effort:
+   * returns an empty map when the project has no GitHub repo, the App
+   * isn't configured, or GitHub doesn't answer in time.
+   */
+  private async prSnapshots(
+    organizationId: string,
+    projectId: string,
+    numbers: number[],
+  ): Promise<Map<number, PullRequestSnapshot>> {
+    const out = new Map<number, PullRequestSnapshot>();
+    if (numbers.length === 0) return out;
+    const now = Date.now();
+    const missing: number[] = [];
+    for (const n of numbers) {
+      const hit = this.prCache.get(`${organizationId}:${projectId}:${n}`);
+      if (hit && hit.expires > now) out.set(n, hit.value);
+      else missing.push(n);
+    }
+    if (missing.length === 0) return out;
+    try {
+      const gh = await this.githubFor(organizationId, projectId);
+      if (!gh) return out;
+      const fresh = await withTimeout(gh.provider.getPullRequestSnapshots(gh.repoRef, missing), GITHUB_TIMEOUT_MS);
+      this.trimCache();
+      for (const [n, snap] of fresh) {
+        out.set(n, snap);
+        this.prCache.set(`${organizationId}:${projectId}:${n}`, { value: snap, expires: now + PR_CACHE_TTL_MS });
+      }
+    } catch (err) {
+      this.logger.warn(`PR snapshot fetch failed: ${(err as Error)?.message ?? err}`);
+    }
+    return out;
+  }
+
+  private async prDetail(
+    organizationId: string,
+    projectId: string,
+    prNumber: number,
+  ): Promise<{ pr: PullRequestDetail | null; unavailable: boolean }> {
+    const key = `${organizationId}:${projectId}:${prNumber}:detail`;
+    const hit = this.prDetailCache.get(key);
+    if (hit && hit.expires > Date.now()) return { pr: hit.value, unavailable: false };
+    try {
+      const gh = await this.githubFor(organizationId, projectId);
+      if (!gh) return { pr: null, unavailable: true };
+      const pr = await withTimeout(gh.provider.getPullRequestDetail(gh.repoRef, prNumber), GITHUB_TIMEOUT_MS);
+      this.trimCache();
+      this.prDetailCache.set(key, { value: pr, expires: Date.now() + PR_CACHE_TTL_MS });
+      return { pr, unavailable: false };
+    } catch (err) {
+      this.logger.warn(`PR detail fetch failed: ${(err as Error)?.message ?? err}`);
+      return { pr: null, unavailable: true };
+    }
+  }
+
+  private async githubFor(organizationId: string, projectId: string) {
+    const creds = getGitHubAppCredentials();
+    if (!creds) return null;
+    const repo = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.connectedRepo.findUnique({ where: { projectId } }),
+    );
+    if (!repo || repo.disabledAt || (repo.vcsProvider && repo.vcsProvider !== 'github')) return null;
+    return {
+      provider: githubProviderForOrg(this.prisma, organizationId, creds),
+      repoRef: {
+        installationId: repo.installationId,
+        repoId: repo.repoId ?? undefined,
+        repoFullName: repo.repoFullName,
+        defaultBranch: effectiveBaseBranch(repo),
+      },
+    };
+  }
+
+  private trimCache() {
+    if (this.prCache.size > PR_CACHE_MAX) this.prCache.clear();
+    if (this.prDetailCache.size > PR_CACHE_MAX) this.prDetailCache.clear();
   }
 
   /**
@@ -87,7 +356,134 @@ export class ChangesetService {
           at: latestReview?.occurredAt ?? null,
         }
       : null;
-    return { ...r, agentReview };
+    const story = await this.story(t.organizationId, r, agentReview?.verdict ?? null);
+    return { ...r, agentReview, ...story };
+  }
+
+  /**
+   * The detail page's story of a change: what was asked (the task the
+   * run picked up), what changed (summary, plan, Coder report, files),
+   * how it went (a timeline from plan to merge with per-agent cost) and
+   * the run it came from. Stored data first; the live PR (body, commits,
+   * files, CI, merge) is added when GitHub answers.
+   */
+  private async story(
+    organizationId: string,
+    cs: {
+      id: string;
+      projectId: string;
+      dailyRunId: string;
+      workflowRunId: string | null;
+      status: string;
+      title: string;
+      whyParagraph: string | null;
+      prNumber: number | null;
+      isDryRun: boolean;
+      droppedAt: Date | null;
+      estimatedUsd: unknown;
+      riskScoreBreakdown: unknown;
+    },
+    reviewVerdict: ReviewVerdict | null,
+  ) {
+    const [run, steps, intent, events, live] = await Promise.all([
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.dailyRun.findFirst({
+          where: { id: cs.dailyRunId, organizationId },
+          select: { id: true, status: true, startedAt: true, finishedAt: true, scheduledAt: true },
+        }),
+      ),
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.agentStep.findMany({
+          where: cs.workflowRunId
+            ? { organizationId, workflowRunId: cs.workflowRunId }
+            : { organizationId, workflowRun: { dailyRunId: cs.dailyRunId } },
+          orderBy: { startedAt: 'asc' },
+          select: {
+            id: true,
+            agentKind: true,
+            graphNodeKey: true,
+            status: true,
+            attempt: true,
+            startedAt: true,
+            finishedAt: true,
+            totalUsdEstimate: true,
+            output: true,
+            failureReason: true,
+          },
+        }),
+      ),
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.findFirst({
+          where: { organizationId, pickedUpRunId: cs.dailyRunId },
+          orderBy: { createdAt: 'asc' },
+          select: { body: true },
+        }),
+      ),
+      this.prisma.withTenant(organizationId, (tx) =>
+        tx.timelineEvent.findMany({
+          where: {
+            organizationId,
+            OR: [{ changesetId: cs.id }, { dailyRunId: cs.dailyRunId, type: 'REVIEW_LOOP_EXHAUSTED' }],
+          },
+          orderBy: { occurredAt: 'asc' },
+          select: { type: true, occurredAt: true, payload: true },
+          take: 200,
+        }),
+      ),
+      cs.prNumber != null
+        ? this.prDetail(organizationId, cs.projectId, cs.prNumber)
+        : Promise.resolve({ pr: null, unavailable: false }),
+    ]);
+
+    const pr = live.pr;
+    const isKind = (s: StoryStep, k: string) => (s.graphNodeKey || s.agentKind || '').toLowerCase().includes(k);
+    const plan = planOf(steps.find((s) => s.status === 'done' && isKind(s, 'planner')));
+    const coderReport = coderReportOf(steps.find((s) => s.status === 'done' && isKind(s, 'coder')));
+    const task = intent?.body ?? null;
+    const prBody = prBodyText(pr?.body, pr?.title ?? cs.title);
+    const stepCost = steps.reduce((sum, s) => sum + usd(s.totalUsdEstimate), 0);
+    const breakdown = (cs.riskScoreBreakdown ?? null) as { filesChanged?: unknown; linesChanged?: unknown } | null;
+
+    return {
+      summary: deriveSummary({ coderReport, prBody, plan, task: task ?? cs.whyParagraph }),
+      task,
+      taskHeadline: taskHeadline(task),
+      plan,
+      coderReport,
+      prBody,
+      costUsd: stepCost > 0 ? stepCost : usd(cs.estimatedUsd),
+      costByAgent: costByAgent(steps),
+      filesChanged: pr ? pr.changedFiles : numOrNull(breakdown?.filesChanged),
+      additions: pr ? pr.additions : null,
+      deletions: pr ? pr.deletions : null,
+      linesChanged: pr ? pr.additions + pr.deletions : numOrNull(breakdown?.linesChanged),
+      files: pr?.files ?? [],
+      commits: pr?.commits ?? [],
+      pr: pr ? { ...prBrief(pr), baseBranch: pr.baseBranch, ci: pr.ci } : null,
+      prUnavailable: cs.prNumber != null && live.unavailable,
+      reviewVerdict,
+      displayStatus: deriveDisplayStatus({
+        status: cs.status,
+        isDryRun: cs.isDryRun,
+        droppedAt: cs.droppedAt,
+        prNumber: cs.prNumber,
+        pr,
+        ci: pr?.ci?.state ?? null,
+        reviewVerdict,
+      }),
+      timeline: buildTimeline({ steps, events, pr }),
+      runs: run
+        ? [
+            {
+              id: run.id,
+              workflowRunId: cs.workflowRunId,
+              status: run.status,
+              startedAt: run.startedAt ?? run.scheduledAt,
+              finishedAt: run.finishedAt,
+            },
+          ]
+        : [],
+    };
   }
 
   async digestFor(projectSlug: string, dateISO: string) {
@@ -116,7 +512,7 @@ export class ChangesetService {
 
   async decide(csId: string, kind: DecisionKind, comment?: string, projectSlug?: string) {
     const t = this.tenant.require();
-    const cs = await this.get(csId, projectSlug);
+    const cs = await this.findScoped(csId, projectSlug);
 
     // Hard product invariant: production promote requires operator+.
     if (kind === 'promote' && t.role !== 'owner' && t.role !== 'admin' && t.role !== 'operator') {
@@ -196,7 +592,7 @@ export class ChangesetService {
     if (!creds) {
       throw new ValidationError('GitHub App not configured on this server');
     }
-    const provider = new GitHubProvider(creds);
+    const provider = githubProviderForOrg(this.prisma, t.organizationId, creds);
     const files = await provider.getPullRequestFiles(
       {
         installationId: repo.installationId,
@@ -251,7 +647,7 @@ export class ChangesetService {
     if (!creds) {
       throw new ValidationError('GitHub App not configured on this server');
     }
-    const provider = new GitHubProvider(creds);
+    const provider = githubProviderForOrg(this.prisma, t.organizationId, creds);
     const repoRef = {
       installationId: repo.installationId,
       repoId: repo.repoId ?? undefined,
@@ -371,7 +767,7 @@ export class ChangesetService {
     if (!process.env.GITHUB_APP_ID || !process.env.GITHUB_APP_PRIVATE_KEY) {
       throw new ValidationError('github_app_not_configured');
     }
-    const provider = new GitHubProvider({
+    const provider = githubProviderForOrg(this.prisma, t.organizationId, {
       appId: process.env.GITHUB_APP_ID,
       privateKey: process.env.GITHUB_APP_PRIVATE_KEY,
     });

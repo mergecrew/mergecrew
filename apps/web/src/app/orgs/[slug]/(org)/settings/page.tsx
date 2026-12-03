@@ -17,11 +17,14 @@ import { SettingsLayout, Section } from '@/components/shell/settings-layout';
 import { LlmProvidersCard } from '@/components/llm-providers-card';
 import { LlmProfilesCard } from '@/components/llm-profiles-card';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
+import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { safeReturnTo } from '@/lib/return-to';
 import { OrgGeneralForm } from './org-general-form';
 import { MembersSection } from './members-section';
 import { SlackWebhookForm } from './slack-webhook-form';
 import { AlertRoutesForm } from './alert-routes-form';
 import type { AlertRoutesResponse } from './alert-routes-actions';
+import { LocalTime } from '@/components/local-time';
 
 interface BudgetInfo {
   dailyBudgetUsd: number | null;
@@ -97,8 +100,15 @@ async function setEvalsAction(formData: FormData) {
   revalidatePath(`/orgs/${slug}/settings`);
 }
 
-export default async function OrgSettingsPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function OrgSettingsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { slug } = await params;
+  const returnTo = safeReturnTo(((await searchParams) ?? {}).returnTo, slug);
   const session = await requireSession();
   const [
     org,
@@ -238,6 +248,8 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
           </span>
         }
       />
+
+      {returnTo && <ContinueSetupBanner href={returnTo} />}
 
       {showMfaNudge && (
         <div className="mb-6">
@@ -739,7 +751,7 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
             </div>
             {evals.lastRanAt && (
               <p className="m-0 font-mono text-[11.5px] text-muted">
-                Last cron run: {new Date(evals.lastRanAt).toLocaleString()}
+                Last cron run: <LocalTime value={evals.lastRanAt} format="datetime" />
               </p>
             )}
             {canEdit ? (
@@ -942,9 +954,8 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                       <div className="grid grid-cols-1 items-baseline gap-2 px-5 py-3 text-[13px] md:grid-cols-[170px_220px_1fr] md:gap-4">
                         <span
                           className="font-mono text-[11.5px] text-muted"
-                          title={new Date(e.occurredAt).toLocaleString()}
                         >
-                          {new Date(e.occurredAt).toLocaleString()}
+                          <LocalTime value={e.occurredAt} format="datetime" />
                         </span>
                         <span className="bg-accent-tint px-[8px] py-[2px] font-mono text-[10.5px] uppercase tracking-[0.06em] text-accent-deep">
                           {e.action}
@@ -1011,7 +1022,7 @@ export default async function OrgSettingsPage({ params }: { params: Promise<{ sl
                   {telemetryRecent.items.map((ev, i) => (
                     <li key={`${ev.occurredAt}-${i}`} className="px-3 py-2 text-[12px]">
                       <span className="font-mono text-muted">
-                        {new Date(ev.occurredAt).toLocaleTimeString()}
+                        <LocalTime value={ev.occurredAt} />
                       </span>{' '}
                       <span className="font-mono text-ink">{ev.type}</span>
                     </li>

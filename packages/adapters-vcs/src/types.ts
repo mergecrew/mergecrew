@@ -57,6 +57,9 @@ export interface PullRequest {
   state: 'open' | 'closed' | 'merged';
 }
 
+/** A PR's state on the host. `draft` is an open PR marked as a draft. */
+export type PullRequestState = 'open' | 'draft' | 'closed' | 'merged';
+
 export interface MergeOpts {
   method: 'merge' | 'squash' | 'rebase';
   commitTitle?: string;
@@ -106,6 +109,74 @@ export interface PostReviewOpts {
   body: string;
   /** Optional inline comments. Empty/unset is fine. */
   comments?: InlineReviewComment[];
+}
+
+/** One CI check run on a PR's head commit. */
+export interface CiCheck {
+  name: string;
+  /** Workflow name for GitHub Actions runs; null for other check apps. */
+  workflowName: string | null;
+  status: 'queued' | 'in_progress' | 'completed';
+  /** Lower-case GitHub conclusion (`success`, `failure`, …); null while running. */
+  conclusion: string | null;
+  url: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** Overall CI state of a PR's head commit, derived from its check runs. */
+export type CiState = 'passing' | 'failing' | 'pending' | 'none';
+
+export interface CiSummary {
+  state: CiState;
+  /** Latest run per check name (re-runs replace earlier attempts). */
+  checks: CiCheck[];
+}
+
+/**
+ * Live read-only view of a PR, used by the changeset pages to show
+ * state, size and CI without storing GitHub's copy of it.
+ */
+export interface PullRequestSnapshot {
+  number: number;
+  title: string;
+  url: string;
+  state: 'open' | 'closed' | 'merged';
+  isDraft: boolean;
+  createdAt: string | null;
+  mergedAt: string | null;
+  closedAt: string | null;
+  headBranch: string;
+  baseBranch: string;
+  headSha: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Null when CI could not be read (e.g. the App has no checks permission). */
+  ci: CiSummary | null;
+}
+
+export interface PullRequestCommit {
+  sha: string;
+  headline: string;
+  body: string;
+  committedAt: string | null;
+  url: string | null;
+}
+
+export interface PullRequestFileStat {
+  path: string;
+  additions: number;
+  deletions: number;
+  /** Lower-case GitHub change type: added, modified, deleted, renamed, copied, changed. */
+  changeType: string;
+}
+
+/** Snapshot plus the body, commits and per-file stats for the detail page. */
+export interface PullRequestDetail extends PullRequestSnapshot {
+  body: string | null;
+  commits: PullRequestCommit[];
+  files: PullRequestFileStat[];
 }
 
 /**
@@ -198,6 +269,14 @@ export interface VcsProvider {
   push(workspace: string, branch: string, repo: ConnectedRepoRef, opts?: PushOpts): Promise<void>;
 
   openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest>;
+  /**
+   * Trusted-only intake for pull requests (GitHub): throws unless the PR
+   * was opened by someone with write access (or the mergecrew App), or
+   * carries the approval label applied by such a person. Agent skills
+   * that act on a PR by number call this first. Adapters without it
+   * don't enforce intake.
+   */
+  assertPullRequestEligible?(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
   commentOnPullRequest(repo: ConnectedRepoRef, prNumber: number, body: string): Promise<void>;
   /**
    * Post a structured PR review (#419, V2.al). Used by the runner to
@@ -223,6 +302,18 @@ export interface VcsProvider {
   closePullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
 
   listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]>;
+  /**
+   * Current state of a set of PRs by number, for list views (#958) that
+   * show "PR #31 · merged". Reads the repo's PR list newest first and
+   * stops once every requested number is found or a page cap is hit, so
+   * a page of runs costs one or two API calls. PRs it doesn't find are
+   * left out. Adapters without it return nothing and callers fall back
+   * to what they stored.
+   */
+  getPullRequestStates?(
+    repo: ConnectedRepoRef,
+    prNumbers: number[],
+  ): Promise<Map<number, PullRequestState>>;
   getDefaultBranch(repo: ConnectedRepoRef): Promise<string>;
   getFileAt(repo: ConnectedRepoRef, ref: string, path: string): Promise<{ contentBase64: string }>;
   getPullRequestFiles(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestFile[]>;

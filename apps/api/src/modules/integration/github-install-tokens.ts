@@ -42,6 +42,14 @@ export interface InstallGrantClaims {
   from: InstallFrom;
   installationId: string;
   accountLogin: string | null;
+  /** 'User' | 'Organization'. */
+  accountType: string | null;
+  /**
+   * Always true: the callback only issues a grant after proving the
+   * GitHub user administers the installation's account. Grants without
+   * it (minted before that check existed) are rejected.
+   */
+  adminVerified: true;
   setupAction?: string;
 }
 
@@ -49,7 +57,7 @@ type Kind = 'state' | 'grant';
 
 const VERSION: Record<Kind, string> = {
   state: 'gh-install-state-v3',
-  grant: 'gh-install-grant-v1',
+  grant: 'gh-install-grant-v2',
 };
 
 export const STATE_TTL_MS = 15 * 60 * 1000;
@@ -148,6 +156,8 @@ export function verifyInstallGrant(token: string, now?: number): InstallGrantCla
   const installationId = str(obj.installationId);
   if (!installationId || !/^\d+$/.test(installationId)) return null;
   const accountLogin = str(obj.accountLogin);
+  const accountType = str(obj.accountType);
+  if (obj.adminVerified !== true) return null;
   const setupAction = str(obj.setupAction) ?? undefined;
-  return { ...base, installationId, accountLogin, setupAction };
+  return { ...base, installationId, accountLogin, accountType, adminVerified: true, setupAction };
 }

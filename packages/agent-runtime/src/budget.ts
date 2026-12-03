@@ -15,8 +15,8 @@ export class BudgetTracker {
   }
 
   exhausted(): { exhausted: boolean; reason?: 'tokens' | 'usd' } {
-    if (this.spec?.tokens && this.tokens >= this.spec.tokens) return { exhausted: true, reason: 'tokens' };
-    if (this.spec?.usd && this.usd >= this.spec.usd) return { exhausted: true, reason: 'usd' };
+    if (this.spec?.tokens !== undefined && this.tokens >= this.spec.tokens) return { exhausted: true, reason: 'tokens' };
+    if (this.spec?.usd !== undefined && this.usd >= this.spec.usd) return { exhausted: true, reason: 'usd' };
     return { exhausted: false };
   }
 

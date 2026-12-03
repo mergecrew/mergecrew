@@ -14,8 +14,16 @@ export class ChangesetController {
     @Param('projectSlug') projectSlug: string,
     @Query('status') status?: string,
     @Query('run_id') runId?: string,
+    @Query('limit') limit?: string,
   ) {
-    return { items: await this.cs.list(projectSlug, { status, runId }) };
+    const n = limit ? Number(limit) : undefined;
+    return {
+      items: await this.cs.list(projectSlug, {
+        status,
+        runId,
+        limit: n != null && Number.isFinite(n) ? n : undefined,
+      }),
+    };
   }
 
   @Get('changesets/:csId')

@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { applyGraphEdits, type GraphEdit } from '@mergecrew/config-yaml';
-import { GitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
+import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { NotFoundError, ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
+import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 export interface LifecyclePrResult {
@@ -79,7 +80,7 @@ export class LifecyclePrService {
       );
     }
 
-    const vcs = new GitHubProvider(creds);
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, creds);
     const baseBranch = effectiveBaseBranch(repo);
     const repoRef = {
       installationId: repo.installationId,
@@ -171,7 +172,7 @@ export class LifecyclePrService {
     if (!creds) {
       return { baseHash: null };
     }
-    const vcs = new GitHubProvider(creds);
+    const vcs = githubProviderForOrg(this.prisma, t.organizationId, creds);
     try {
       const baseBranch = effectiveBaseBranch(repo);
       const file = await vcs.getFileAt(

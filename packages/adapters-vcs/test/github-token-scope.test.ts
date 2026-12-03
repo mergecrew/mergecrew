@@ -14,7 +14,11 @@ vi.mock('@octokit/auth-app', () => ({
 }));
 
 const kit = {
-  pulls: { create: vi.fn(async () => ({ data: { number: 7, html_url: 'u', state: 'open', merged_at: null } })) },
+  pulls: {
+    create: vi.fn(async () => ({ data: { number: 7, html_url: 'u', state: 'open', merged_at: null } })),
+    get: vi.fn(async () => ({ data: { node_id: 'PR_node' } })),
+  },
+  graphql: vi.fn(async () => ({ markPullRequestReadyForReview: { pullRequest: { isDraft: false } } })),
   actions: { createWorkflowDispatch: vi.fn(async () => ({})) },
   apps: { listReposAccessibleToInstallation: vi.fn() },
   paginate: vi.fn(async () => []),
@@ -73,6 +77,11 @@ describe('GitHubProvider token scoping', () => {
   it('PR creation gets pull_requests:write without contents:write', async () => {
     await gh().openPullRequest(repo, { head: 'mergecrew/x', base: 'main', title: 't', body: 'b' });
     expect(authCalls[0]).toMatchObject({ repositoryIds: [1234], permissions: { pull_requests: 'write', contents: 'read' } });
+  });
+
+  it('markReadyForReview gets contents:write, which GitHub requires for the mutation', async () => {
+    await gh().markReadyForReview(repo, 7);
+    expect(authCalls.at(-1).permissions).toMatchObject({ pull_requests: 'write', contents: 'write' });
   });
 
   it('falls back to repositoryNames when repoId is unknown', async () => {

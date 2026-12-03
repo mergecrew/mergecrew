@@ -17,12 +17,15 @@ export interface Session {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  /** The API's own human-readable message (`error.message`), when it sent one. */
+  readonly apiMessage: string | null;
 
-  constructor(status: number, code: string | null, message: string) {
+  constructor(status: number, code: string | null, message: string, apiMessage: string | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.apiMessage = apiMessage;
   }
 }
 
@@ -59,7 +62,8 @@ export async function api<T>(
       body = await r.json();
     } catch {}
     const code = body?.error?.code ?? null;
-    throw new ApiError(r.status, code, `API ${r.status}: ${code ?? r.statusText}`);
+    const apiMessage = typeof body?.error?.message === 'string' ? body.error.message : null;
+    throw new ApiError(r.status, code, `API ${r.status}: ${code ?? r.statusText}`, apiMessage);
   }
   // Tolerate empty / 204 responses — NestJS serializes `null` returns as empty bodies.
   const text = await r.text();

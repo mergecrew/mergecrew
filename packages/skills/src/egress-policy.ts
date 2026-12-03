@@ -64,6 +64,34 @@ import {
   type SafeFetchOptions,
 } from '@mergecrew/net';
 
+const GITHUB_WEB_HOSTS = new Set(['github.com', 'www.github.com']);
+const GITHUB_API_HOSTS = new Set(['api.github.com']);
+
+/**
+ * True for URLs that return GitHub issue / pull request / discussion /
+ * comment content (web pages, their `.atom`/`.diff`/`.patch` variants,
+ * and the REST + GraphQL APIs). On a public repo that content comes
+ * from anyone, so agents only get it via the trusted-only tracker
+ * adapter. Code (`/blob`, `/tree`, raw files) stays reachable.
+ */
+export function isGitHubDiscussionContentUrl(u: URL): boolean {
+  const host = normalizeHostname(u.hostname);
+  const parts = u.pathname.split('/').filter(Boolean).map((p) => p.toLowerCase());
+  if (GITHUB_WEB_HOSTS.has(host)) {
+    // /{owner}/{repo}/(issues|pull|pulls|discussions)[/...]
+    const section = (parts[2] ?? '').replace(/\.(atom|diff|patch)$/, '');
+    return ['issues', 'pull', 'pulls', 'discussions'].includes(section);
+  }
+  if (GITHUB_API_HOSTS.has(host)) {
+    if (parts[0] === 'graphql') return true;
+    // /repos/{owner}/{repo}/(issues|pulls)[/...] and /search/issues
+    if (parts[0] === 'repos') return ['issues', 'pulls'].includes(parts[3] ?? '');
+    if (parts[0] === 'search') return parts[1] === 'issues';
+    return false;
+  }
+  return false;
+}
+
 export class EgressBlocked extends Error {
   readonly code = 'EGRESS_BLOCKED';
   constructor(host: string, message?: string) {
@@ -204,6 +232,16 @@ export async function recordAndAssertEgress(
     throw new EgressBlocked(url, 'cannot parse URL');
   }
   const host = normalizeHostname(parsed.hostname);
+  if (isGitHubDiscussionContentUrl(parsed)) {
+    // Trusted-only intake: issues / PRs / discussions are third-party
+    // input once a repo is public. Agents read them only through the
+    // tracker adapter, which filters by author and approval label.
+    await safeEmit(ctx, { source: 'skill', origin, host, decision: 'blocked', reason: 'github_untrusted_content' });
+    throw new EgressBlocked(
+      host,
+      'GitHub issues, pull requests and discussions are not fetched directly; use tracker.list_issues / tracker.get_issue, which apply trusted-only intake',
+    );
+  }
   const literal = literalBlockReason(host, ctx.egressAllowlist);
   if (literal || !isHostAllowed(host, ctx.egressAllowlist)) {
     await safeEmit(ctx, {

@@ -64,6 +64,12 @@ export interface PolicyDecision {
   reason?: GateReason;
   detail?: string;
   hard?: boolean; // hard means: cannot be approved away.
+  /**
+   * Refuse just this call and tell the agent why; the step keeps going.
+   * Used for the agent's own do-not-touch list: the agent should leave
+   * the path alone, not stall the run on a human gate or fail the step.
+   */
+  refuse?: boolean;
 }
 
 /**
@@ -191,7 +197,7 @@ export class PolicyEngine {
     for (const p of written) {
       for (const pat of this.ctx.agentDoNotTouch) {
         if (minimatch(p, pat, { dot: true })) {
-          return { ok: false, reason: 'sensitive_path', detail: `${p} matches agent do-not-touch ${pat}` };
+          return { ok: false, reason: 'sensitive_path', detail: `${p} matches agent do-not-touch ${pat}`, refuse: true };
         }
       }
     }
@@ -221,7 +227,7 @@ export class PolicyEngine {
 function pathsFromInput(skillName: string, input: unknown): string[] {
   if (!input || typeof input !== 'object') return [];
   const i = input as any;
-  if (skillName === 'repo.write_file') {
+  if (skillName === 'repo.write_file' || skillName === 'repo.edit_file') {
     return typeof i.path === 'string' ? [normalizeRel(i.path)] : [];
   }
   if (skillName === 'repo.read_file' || skillName === 'repo.list_paths' || skillName === 'repo.search') {
