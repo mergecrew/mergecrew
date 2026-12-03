@@ -108,7 +108,7 @@ Mergecrew has no managed offering. To run it for a team:
 - Build and run the four service Dockerfiles in `infra/docker/`:
   - `Dockerfile.api`
   - `Dockerfile.orchestrator`
-  - `Dockerfile.runner`
+  - `Dockerfile.runner` (default target is the full image; `--target runtime-slim` is a smaller variant for `RUNNER_SANDBOX=docker`, see [runner images](22-runner-images.md#runner-supervisor-image-full-vs-slim))
   - `Dockerfile.worker-cron`
   - `Dockerfile.web`
 - Inject the env vars listed above. Rotate `JWT_SECRET`, `NEXTAUTH_SECRET`, `KMS_MASTER_KEY`, and `BFF_TRUST_TOKEN` to non-default values before exposing the API publicly.

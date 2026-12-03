@@ -50,7 +50,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [api, orchestrator, runner, worker-cron, web]
+        # `runner-slim` (the runner's `runtime-slim` target, pushed as
+        # runner:<tag>-slim) is only built when the repo variable
+        # RUNNER_IMAGE_VARIANT is `slim`; the VM selects it with the same
+        # setting in its .env. See docs/03-infrastructure/22-runner-images.md.
+        service: ${{ fromJSON(vars.RUNNER_IMAGE_VARIANT == 'slim' && '["api","orchestrator","runner","runner-slim","worker-cron","web"]' || '["api","orchestrator","runner","worker-cron","web"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +62,17 @@ jobs:
 
       - name: Compute image tag
         id: tag
-        run: echo "image_tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          echo "image_tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          # runner-slim is a build target of Dockerfile.runner, published
+          # under the runner image with a `-slim` tag suffix.
+          if [ "$SERVICE" = runner-slim ]; then
+            { echo "image=runner"; echo "dockerfile=runner"; echo "target=runtime-slim"; echo "suffix=-slim"; } >> "$GITHUB_OUTPUT"
+          else
+            { echo "image=$SERVICE"; echo "dockerfile=$SERVICE"; echo "target="; echo "suffix="; } >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -80,12 +94,13 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: infra/docker/Dockerfile.${{ matrix.service }}
+          file: infra/docker/Dockerfile.${{ steps.tag.outputs.dockerfile }}
+          target: ${{ steps.tag.outputs.target }}
           push: true
           platforms: ${{ vars.VM_BUILD_PLATFORM || 'linux/arm64' }}
           tags: |
-            ${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:${{ steps.tag.outputs.image_tag }}
-            ${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:latest
+            ${{ env.IMAGE_NAMESPACE }}/${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.image_tag }}${{ steps.tag.outputs.suffix }}
+            ${{ env.IMAGE_NAMESPACE }}/${{ steps.tag.outputs.image }}:latest${{ steps.tag.outputs.suffix }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 

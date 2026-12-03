@@ -101,6 +101,9 @@ Same page, **Variables** tab:
 | `VM_REPO_PATH` | `/home/ec2-user/data/mergecrew` | Override only if the repo lives elsewhere on the VM |
 | `VM_BUILD_RUNNER` | `ubuntu-24.04-arm` (ARM-native) | `ubuntu-latest` if your VM is amd64 |
 | `VM_BUILD_PLATFORM` | `linux/arm64` | `linux/amd64` (single) or `linux/amd64,linux/arm64` (multi-arch via QEMU) |
+| `RUNNER_IMAGE_VARIANT` | unset → only the full runner image is built | `slim` to also build and push `runner:<sha>-slim` / `runner:latest-slim` (see below) |
+
+**Slim runner image (optional).** If the VM runs `RUNNER_SANDBOX=docker`, the runner doesn't need the build toolchain in its own image. Set the repository variable `RUNNER_IMAGE_VARIANT=slim`, then add `RUNNER_IMAGE_VARIANT=slim` to the VM's `.env`; the next deploy pulls and runs the `-slim` runner. Details and caveats: [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim).
 
 The arch defaults assume AWS Graviton. **If your VM is amd64, set both `VM_BUILD_RUNNER=ubuntu-latest` and `VM_BUILD_PLATFORM=linux/amd64`** before the first deploy — otherwise the pull on the VM will fail with `no matching manifest for linux/amd64`.
 

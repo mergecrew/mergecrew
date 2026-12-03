@@ -7,7 +7,9 @@
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
-# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key).
+# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key), and
+# RUNNER_SANDBOX=docker (or another container driver) when
+# RUNNER_IMAGE_VARIANT=slim.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -59,6 +61,22 @@ if [ -z "$skill_key" ]; then
 elif [ "${#skill_key}" -lt 32 ]; then
   err "SKILL_SIGNING_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
 fi
+
+# Slim runner image (no build toolchain): only valid with a container
+# sandbox driver. The runner also refuses to start otherwise; failing
+# here keeps the running stack untouched.
+image_variant="$(env_value RUNNER_IMAGE_VARIANT)"
+sandbox_mode="$(env_value RUNNER_SANDBOX | tr '[:upper:]' '[:lower:]')"
+case "$image_variant" in
+  '') ;;
+  slim)
+    case "$sandbox_mode" in
+      docker | kubernetes | k8s | fargate) ;;
+      *) err "RUNNER_IMAGE_VARIANT=slim needs RUNNER_SANDBOX=docker (or kubernetes / fargate); got '${sandbox_mode:-process (default)}'. Unset RUNNER_IMAGE_VARIANT to use the full runner image." ;;
+    esac
+    ;;
+  *) err "RUNNER_IMAGE_VARIANT must be empty or 'slim', got '$image_variant'." ;;
+esac
 
 if [ -n "$system_url" ] && [ -n "$migrate_url" ]; then
   if [ "$system_url" = "$migrate_url" ] || [ "$(url_user "$system_url")" = "$(url_user "$migrate_url")" ]; then
