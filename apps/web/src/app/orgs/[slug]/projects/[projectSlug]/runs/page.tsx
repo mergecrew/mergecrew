@@ -20,6 +20,7 @@ import {
   type RunListItem,
   type RunListResponse,
 } from '@/lib/runs-list';
+import { EFFICIENCY_NOTE, costLine, costTooltip, efficiencyTiles, type Efficiency } from '@/lib/run-cost';
 
 const PAGE_SIZE = 30;
 
@@ -75,10 +76,12 @@ export default async function RunsListPage({
   const filters = parseRunFilters((await searchParams) ?? {});
   const session = await requireSession();
   const base = `/orgs/${slug}/projects/${projectSlug}/runs`;
-  const list = await api<RunListResponse>(
-    `/v1/orgs/${slug}/projects/${projectSlug}/runs?${runListApiQuery(filters, PAGE_SIZE)}`,
-    { session },
-  ).catch(() => ({ items: [] }) as RunListResponse);
+  const [list, efficiency] = await Promise.all([
+    api<RunListResponse>(`/v1/orgs/${slug}/projects/${projectSlug}/runs?${runListApiQuery(filters, PAGE_SIZE)}`, {
+      session,
+    }).catch(() => ({ items: [] }) as RunListResponse),
+    api<Efficiency>(`/v1/orgs/${slug}/projects/${projectSlug}/runs/efficiency?last=20`, { session }).catch(() => null),
+  ]);
 
   const items = list.items ?? [];
   const total = list.total ?? items.length;
@@ -120,6 +123,23 @@ export default async function RunsListPage({
             <Tile key={t.k} k={t.k} v={t.v} n={t.n} accent={i === 0} />
           ))}
           <p className="col-span-2 m-0 text-[12.5px] text-ink-2 md:col-span-4">{spendNote(summary)}</p>
+        </section>
+      )}
+
+      {efficiency && efficiency.runs > 0 && (
+        <section aria-labelledby="efficiency-heading" className="mb-6">
+          <h2
+            id="efficiency-heading"
+            className="m-0 mb-2 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted"
+          >
+            Efficiency · last {efficiency.runs} {efficiency.runs === 1 ? 'run' : 'runs'}
+          </h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {efficiencyTiles(efficiency).map((t) => (
+              <Tile key={t.k} k={t.k} v={t.v} n={t.n} />
+            ))}
+          </div>
+          <p className="m-0 mt-2 text-[12.5px] text-ink-2">{EFFICIENCY_NOTE}</p>
         </section>
       )}
 
@@ -319,9 +339,12 @@ function RunRow({ run: r, href, last }: { run: RunListItem; href: string; last: 
             <span className="text-muted-2">{r.id.slice(0, 8)}</span>
           </div>
         </div>
-        <div className="shrink-0 text-right">
+        <div className="shrink-0 text-right" title={costTooltip(r.cost)}>
           <div className="font-mono text-[13px] text-ink">{formatUsd(r.totalUsdEstimate)}</div>
           <div className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-muted">cost</div>
+          {costLine(r.cost) && (
+            <div className="mt-0.5 font-mono text-[10.5px] text-muted">{costLine(r.cost)}</div>
+          )}
         </div>
       </div>
     </li>

@@ -27,6 +27,8 @@ export type RunListItem = {
   branch?: string | null;
   trigger?: string | null;
   prCount?: number | null;
+  /** Cost and cache metrics from the same usage rows as totalUsdEstimate (lib/run-cost.ts). */
+  cost?: import('./run-cost').CostSummary | null;
 };
 
 export type RunListSummary = {

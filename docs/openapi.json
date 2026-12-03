@@ -1349,6 +1349,20 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/runs/efficiency": {
+      "get": {
+        "operationId": "RunController_efficiency",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Run"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/projects/{projectSlug}/runs": {
       "get": {
         "operationId": "RunController_list",
@@ -1392,6 +1406,20 @@
     "/v1/orgs/{slug}/projects/{projectSlug}/runs/{runId}/full": {
       "get": {
         "operationId": "RunController_full",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Run"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/runs/{runId}/cost-metrics": {
+      "get": {
+        "operationId": "RunController_costMetrics",
         "parameters": [],
         "responses": {
           "200": {
@@ -1456,6 +1484,20 @@
         },
         "tags": [
           "Run"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/runs/efficiency": {
+      "get": {
+        "operationId": "RunEfficiencyController_efficiency",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "RunEfficiency"
         ]
       }
     },

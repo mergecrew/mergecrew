@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
+import type { RunCostMetrics } from '@/lib/run-cost';
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
@@ -140,6 +141,13 @@ export default async function RunPage({
     `/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/network-summary`,
     { session },
   ).catch(() => null);
+
+  const costMetrics =
+    tab === 'story'
+      ? await api<RunCostMetrics>(`/v1/orgs/${slug}/projects/${projectSlug}/runs/${runId}/cost-metrics`, {
+          session,
+        }).catch(() => null)
+      : null;
 
   const changesets = await api<{ items: StoryChangeset[] }>(
     `/v1/orgs/${slug}/projects/${projectSlug}/changesets?run_id=${encodeURIComponent(runId)}`,
@@ -315,6 +323,7 @@ export default async function RunPage({
             streamUrl={storyStreamUrl}
             rawHref={`${runPath}?tab=raw`}
             networkBlocked={network?.mode === 'enforced' ? network.totals.blocked : 0}
+            costMetrics={costMetrics}
           />
         ) : (
           <RawView>

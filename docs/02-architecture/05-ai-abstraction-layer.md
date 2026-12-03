@@ -168,6 +168,23 @@ interface Usage {
 
 Caller-placed markers are kept and the total never exceeds the API's four. Earlier blocks, including thinking blocks and their signatures, go out exactly as the API returned them, so the prefix is byte-identical between turns. The agent loop turns this on; one-shot `chat()` calls leave it off, since a cache write nobody reads costs 1.25x. Prompts under the model's minimum (512 tokens on the Claude 5.5 models) are not cached and do not error. Bedrock (`cachePoint`) is not wired yet.
 
+## Run cost and cache metrics
+
+The runs list (cost column and its tooltip), the run page's **Cost and cache** panel (Story tab), and the efficiency tiles (project Runs page: last 20 runs; org Costs page: last 50 runs, all projects) are all computed from `llm_invocations`. That is the same table every other spend figure and the spend caps sum, so a run's total here matches its cost on the runs list. The formulas are in `apps/api/src/modules/run/run-cost.ts`:
+
+| Metric | Formula |
+|---|---|
+| Total cost | Σ `usd_estimate`: tokens at the model's `model_price_table` rates (uncached input, cache read, cache write and output, each at its own rate), plus server-side web search fees, which the agent loop adds to the call that made the searches |
+| LLM calls | number of `llm_invocations` rows |
+| Input, split | uncached = Σ `input_tokens`; cache write = Σ `cache_write_tokens`; cache read = Σ `cache_read_tokens`; total input = their sum |
+| Cache hit share | cache read ÷ total input (shown as "—" when there was no input) |
+| Web searches | `tool_calls` named `web.search` in the run's steps; their cost = searches × $0.01, already part of the total |
+| Cost per step / agent | the same sums grouped by `agent_step_id`; agents are the step's `agentRef`. The per-agent costs add up to the run total |
+| Cost per merged PR | run cost ÷ the run's merged PRs (GitHub's PR state when it can be read, else a changeset that shipped or was rolled back) |
+| Efficiency (last N ended runs) | average cost per run = Σ cost ÷ runs; cost per merged PR = Σ cost ÷ Σ merged PRs (failed and PR-less runs count in the cost); cache hit share = Σ cache read ÷ Σ input. These are ratios of sums, not averages of per-run ratios |
+
+`GET …/projects/:projectSlug/runs/:runId/cost-metrics` returns one run's numbers with `steps` and `agents`. `GET …/projects/:projectSlug/runs/efficiency?last=N` and `GET /v1/orgs/:slug/runs/efficiency?last=N` return the summary (N defaults to 20, at most 100). `llm_invocations(run_id)` is indexed for these lookups.
+
 ## Embeddings
 
 Embeddings are wired through this layer the same way chat models are: the registry exposes `buildEmbeddings(providerId, modelId)` that returns a LangChain `Embeddings` instance for embedding-capable providers (`packages/llm/src/registry.ts`). The factory in `models.ts` (`buildEmbeddingsModel`) maps provider kinds to LangChain's `OpenAIEmbeddings`, `BedrockEmbeddings`, or `OllamaEmbeddings`; Anthropic does not ship an embeddings model and throws if requested. The catalog declares `embedding: true` for `text-embedding-*` (OpenAI), `amazon.titan-embed-*` / `cohere.embed-*` (Bedrock), and `nomic-embed-*` / `mxbai-embed-*` (Ollama).

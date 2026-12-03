@@ -7,6 +7,12 @@ import { RequireRole, RoleGuard } from '../../common/role.guard.js';
 export class RunController {
   constructor(private runs: RunService) {}
 
+  /** Cost and cache efficiency over the project's last N ended runs (default 20, max 100). */
+  @Get('efficiency')
+  async efficiency(@Param('projectSlug') projectSlug: string, @Query('last') last?: string) {
+    return this.runs.efficiency({ projectSlug, last: last ? Number(last) : undefined });
+  }
+
   @Get()
   async list(
     @Param('projectSlug') projectSlug: string,
@@ -43,6 +49,12 @@ export class RunController {
   @Get(':runId/full')
   async full(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
     return this.runs.detail(runId, projectSlug);
+  }
+
+  /** The run's cost, input split by cache bucket, cache hit share and per-agent cost. */
+  @Get(':runId/cost-metrics')
+  async costMetrics(@Param('projectSlug') projectSlug: string, @Param('runId') runId: string) {
+    return this.runs.cost(runId, projectSlug);
   }
 
   @Post(':runId/cancel')
