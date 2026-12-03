@@ -39,6 +39,8 @@ export interface RawGitHubIssue {
   user?: { login?: string | null; type?: string | null } | null;
   author_association?: string | null;
   labels?: Array<string | { name?: string | null }> | null;
+  assignee?: { login?: string | null; type?: string | null } | null;
+  assignees?: Array<{ login?: string | null; type?: string | null }> | null;
   pull_request?: unknown;
   updated_at?: string;
 }

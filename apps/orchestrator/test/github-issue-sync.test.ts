@@ -7,6 +7,7 @@ import pino from 'pino';
 import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
 import {
   DEFAULT_APPROVAL_LABEL,
+  DEFAULT_IN_PROGRESS_LABEL,
   GitHubTrustGate,
   issueIntakeSettings,
   type ExistingIssueTask,
@@ -279,12 +280,125 @@ describe('issues webhook', () => {
 
   it('ignores pull requests and unrelated actions', async () => {
     const gh = fakeGitHub(new Map());
-    expect(await handleIssuesWebhook(hook('assigned', issue(1)), deps(target(), gh, memoryStore()))).toEqual([]);
+    expect(await handleIssuesWebhook(hook('milestoned', issue(1)), deps(target(), gh, memoryStore()))).toEqual([]);
     expect(
       await handleIssuesWebhook(hook('opened', { ...issue(1), pull_request: {} }), deps(target(), gh, memoryStore())),
     ).toEqual([]);
   });
 });
+
+describe('issues someone else took', () => {
+  const key = (n: number) => `github:issue:acme/widgets#${n}`;
+  const approve = (t: IssueSyncTarget, gh: ReturnType<typeof fakeGitHub>, mem: ReturnType<typeof memoryStore>, n: number) =>
+    handleIssuesWebhook(hook('labeled', approved(n), { label: { name: DEFAULT_APPROVAL_LABEL } }), deps(t, gh, mem));
+
+  it('an assigned issue is not queued, even when a maintainer adds the approval label', async () => {
+    const assigned = { ...approved(50), assignees: [STRANGER] };
+    const gh = fakeGitHub(new Map([[50, assigned]]), { 50: labeledByMaintainer });
+    const mem = memoryStore();
+    const r = await approve(target(), gh, mem, 50);
+    expect(r[0]?.action).toEqual({ kind: 'none', reason: 'not_queued' });
+    expect(mem.rows).toHaveLength(0);
+  });
+
+  it('assigning cancels the queued task; unassigning queues it again', async () => {
+    const issues = new Map([[51, approved(51)]]);
+    const gh = fakeGitHub(issues, { 51: labeledByMaintainer });
+    const mem = memoryStore();
+    const t = target();
+    await approve(t, gh, mem, 51);
+    issues.set(51, { ...approved(51), assignees: [MAINTAINER], assignee: MAINTAINER });
+    await handleIssuesWebhook(hook('assigned', issues.get(51)!), deps(t, gh, mem));
+    expect(mem.rows.map((r) => [r.status, r.cancelReason])).toEqual([['cancelled', 'issue_claimed']]);
+    // Replays change nothing.
+    await handleIssuesWebhook(hook('assigned', issues.get(51)!), deps(t, gh, mem));
+    expect(mem.rows).toHaveLength(1);
+
+    issues.set(51, { ...approved(51), assignees: [], assignee: null });
+    await handleIssuesWebhook(hook('unassigned', issues.get(51)!), deps(t, gh, mem));
+    expect(mem.rows.map((r) => r.status)).toEqual(['cancelled', 'queued']);
+  });
+
+  it("another project's in-progress label cancels the queued task; taking it off queues it again", async () => {
+    const issues = new Map([[52, approved(52)]]);
+    const gh = fakeGitHub(issues, { 52: labeledByMaintainer });
+    const mem = memoryStore();
+    const t = target();
+    await approve(t, gh, mem, 52);
+    issues.set(52, { ...approved(52), labels: [DEFAULT_APPROVAL_LABEL, DEFAULT_IN_PROGRESS_LABEL] });
+    await handleIssuesWebhook(
+      hook('labeled', issues.get(52)!, { sender: APP, label: { name: DEFAULT_IN_PROGRESS_LABEL } }),
+      deps(t, gh, mem),
+    );
+    expect(mem.rows[0]).toMatchObject({ status: 'cancelled', cancelReason: 'issue_claimed' });
+
+    issues.set(52, approved(52));
+    await handleIssuesWebhook(
+      hook('unlabeled', issues.get(52)!, { sender: APP, label: { name: DEFAULT_IN_PROGRESS_LABEL } }),
+      deps(t, gh, mem),
+    );
+    expect(mem.rows.map((r) => r.status)).toEqual(['cancelled', 'queued']);
+  });
+
+  it("this project's own label doesn't count: a task handed back to the queue stays queued", async () => {
+    const issues = new Map([[53, { ...approved(53), labels: [DEFAULT_APPROVAL_LABEL, DEFAULT_IN_PROGRESS_LABEL] }]]);
+    const gh = fakeGitHub(issues, { 53: labeledByMaintainer });
+    const mem = memoryStore();
+    mem.rows.push({
+      id: 'planned',
+      status: 'queued',
+      cancelReason: null,
+      body: issueBody(53),
+      createdAt: new Date(0),
+      sourceKey: key(53),
+      issueUrl: null,
+      issueNumber: 53,
+      issueLabelState: 'added',
+    });
+    const r = await reconcileProjectIssues({ target: target(), since: new Date(0), deps: deps(target(), gh, mem) });
+    expect(r).toMatchObject({ cancelled: 0, created: 0 });
+    expect(mem.rows[0]!.status).toBe('queued');
+  });
+
+  it('a run of this project holding the label never gets a second task while it works', async () => {
+    const issues = new Map([[54, { ...approved(54), labels: [DEFAULT_APPROVAL_LABEL, DEFAULT_IN_PROGRESS_LABEL] }]]);
+    const gh = fakeGitHub(issues, { 54: labeledByMaintainer });
+    const mem = memoryStore();
+    mem.rows.push({
+      id: 'running',
+      status: 'picked_up',
+      runActive: true,
+      cancelReason: null,
+      body: 'x',
+      createdAt: new Date(0),
+      sourceKey: key(54),
+      issueUrl: null,
+      issueNumber: 54,
+      issueLabelState: 'added',
+    });
+    // A maintainer re-applying the approval label while the run works.
+    const r = await approve(target(), gh, mem, 54);
+    expect(r[0]?.action).toEqual({ kind: 'none', reason: 'run_active' });
+    expect(mem.rows).toHaveLength(1);
+  });
+
+  it('other labels and the reconcile pass follow the same rule', async () => {
+    const issues = new Map([
+      [55, { ...approved(55), assignees: [STRANGER] }],
+      [56, { ...approved(56), labels: [DEFAULT_APPROVAL_LABEL, DEFAULT_IN_PROGRESS_LABEL] }],
+      [57, approved(57)],
+    ]);
+    const gh = fakeGitHub(issues, { 55: labeledByMaintainer, 56: labeledByMaintainer, 57: labeledByMaintainer });
+    const mem = memoryStore();
+    const r = await reconcileProjectIssues({ target: target(), since: new Date(0), deps: deps(target(), gh, mem) });
+    expect(r).toMatchObject({ checked: 3, created: 1 });
+    expect(mem.rows.map((x) => x.issueNumber)).toEqual([57]);
+  });
+});
+
+function issueBody(n: number): string {
+  return `Issue ${n}\n\nDetails\n\nFrom GitHub issue #${n}: https://github.com/${REPO}/issues/${n}`;
+}
 
 describe('reconcile', () => {
   it('catches up on a missed label and a missed close in one list call', async () => {

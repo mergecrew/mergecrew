@@ -18,9 +18,14 @@
  * label. The App applying the approval label doesn't count either, so
  * agents can't feed themselves work.
  *
+ * An issue someone already took is never queued: it has an assignee, or
+ * it carries the in-progress label (default `mergecrew:in-progress`)
+ * that another run or project put on it. mergecrew adds that label when
+ * a run claims the issue's task, so other tools and agents can skip it.
+ *
  * Settings live on the project's tracker config (`tracker_targets.config`):
- * `approvalLabel`, `proposedLabel`, `autoQueueMaintainerIssues`,
- * `maxIssuesPerRun`.
+ * `approvalLabel`, `proposedLabel`, `inProgressLabel`,
+ * `autoQueueMaintainerIssues`, `maxIssuesPerRun`.
  */
 import {
   approvalLabelOrDefault,
@@ -38,6 +43,8 @@ import {
 } from './task-intent.js';
 
 export const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
+/** Label mergecrew puts on an issue while a run works on it. */
+export const DEFAULT_IN_PROGRESS_LABEL = 'mergecrew:in-progress';
 /** Issues one run may file with tracker.create_issue unless configured. */
 export const DEFAULT_MAX_ISSUES_PER_RUN = 5;
 export const MAX_ISSUES_PER_RUN_LIMIT = 50;
@@ -45,13 +52,20 @@ export const MAX_ISSUES_PER_RUN_LIMIT = 50;
 /** Why a task created from an issue was cancelled. */
 export const CANCEL_REASON_ISSUE_CLOSED = 'issue_closed';
 export const CANCEL_REASON_ISSUE_NOT_APPROVED = 'issue_not_approved';
+/** Someone else took the issue: it was assigned, or another run or project labelled it in progress. */
+export const CANCEL_REASON_ISSUE_CLAIMED = 'issue_claimed';
 export const CANCEL_REASON_USER = 'user';
 /** Cancellations the issue sync made, which the sync may undo when the issue qualifies again. */
-const SYNC_CANCEL_REASONS = new Set([CANCEL_REASON_ISSUE_CLOSED, CANCEL_REASON_ISSUE_NOT_APPROVED]);
+const SYNC_CANCEL_REASONS = new Set([
+  CANCEL_REASON_ISSUE_CLOSED,
+  CANCEL_REASON_ISSUE_NOT_APPROVED,
+  CANCEL_REASON_ISSUE_CLAIMED,
+]);
 
 export interface IssueIntakeSettings {
   approvalLabel: string;
   proposedLabel: string;
+  inProgressLabel: string;
   autoQueueMaintainerIssues: boolean;
   maxIssuesPerRun: number;
 }
@@ -59,6 +73,11 @@ export interface IssueIntakeSettings {
 /** Normalize a configured proposed label; blank → default. */
 export function proposedLabelOrDefault(label: unknown): string {
   return typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_PROPOSED_LABEL;
+}
+
+/** Normalize a configured in-progress label; blank → default. */
+export function inProgressLabelOrDefault(label: unknown): string {
+  return typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_IN_PROGRESS_LABEL;
 }
 
 /** Normalize the per-run issue cap; anything invalid → default. */
@@ -74,6 +93,7 @@ export function issueIntakeSettings(config: unknown): IssueIntakeSettings {
   return {
     approvalLabel: approvalLabelOrDefault(c.approvalLabel),
     proposedLabel: proposedLabelOrDefault(c.proposedLabel),
+    inProgressLabel: inProgressLabelOrDefault(c.inProgressLabel),
     autoQueueMaintainerIssues: c.autoQueueMaintainerIssues === true,
     maxIssuesPerRun: maxIssuesPerRunOrDefault(c.maxIssuesPerRun),
   };
@@ -134,6 +154,8 @@ export interface IssueLike {
   user?: GitHubActor | null;
   author_association?: string | null;
   labels?: Array<string | { name?: string | null }> | null;
+  assignee?: GitHubActor | null;
+  assignees?: GitHubActor[] | null;
   pull_request?: unknown;
 }
 
@@ -141,8 +163,42 @@ export type IssueQueueVerdict =
   | { queue: true; via: 'approval_label' | 'maintainer_opened' }
   | {
       queue: false;
-      reason: 'pull_request' | 'closed' | 'app_proposed' | 'auto_queue_off' | 'not_approved';
+      reason: 'pull_request' | 'closed' | 'claimed' | 'app_proposed' | 'auto_queue_off' | 'not_approved';
     };
+
+// ─── Claims ─────────────────────────────────────────────────────────────
+
+/**
+ * What a project's own task rows say about the in-progress label:
+ * `checked` (the claim re-check passed, the label is being added),
+ * `added` (the run's label is on), `kept` (the run finished with a PR
+ * that closes the issue, so the label stays until it merges),
+ * `removed` (taken off again) or `skipped` (the claim found the issue
+ * taken and the run was cancelled without touching the issue).
+ */
+export type IssueLabelState = 'checked' | 'added' | 'kept' | 'removed' | 'skipped';
+
+/** Label states meaning this project put the in-progress label on the issue and still owns it. */
+export const HELD_LABEL_STATES: ReadonlySet<string> = new Set(['checked', 'added', 'kept']);
+
+function hasLabel(labels: IssueLike['labels'], name: string): boolean {
+  const want = name.trim().toLowerCase();
+  return (labels ?? []).some((l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim().toLowerCase() === want);
+}
+
+/**
+ * Has someone else taken this issue? True when it has an assignee, or
+ * carries the in-progress label and this project doesn't hold that
+ * label itself (`heldHere`: one of its runs put it there).
+ */
+export function issueClaimedElsewhere(
+  issue: Pick<IssueLike, 'labels' | 'assignee' | 'assignees'>,
+  inProgressLabel: string,
+  heldHere = false,
+): boolean {
+  if ((issue.assignees ?? []).some((a) => !!a?.login) || !!issue.assignee?.login) return true;
+  return !heldHere && hasLabel(issue.labels, inProgressLabel);
+}
 
 function isBot(user: GitHubActor | null | undefined): boolean {
   const login = user?.login ?? '';
@@ -154,6 +210,8 @@ function isBot(user: GitHubActor | null | undefined): boolean {
  *
  * `labeledBy` is the sender of a signed `issues.labeled` webhook for the
  * approval label; without it the latest `labeled` event is looked up.
+ * `heldHere`: this project's own run put the in-progress label on the
+ * issue, so that label doesn't count as someone else's claim.
  * Cheap checks come first, so an unlabeled issue costs no API call unless
  * the project auto-queues maintainer-opened issues. Fail-closed: an API
  * error while checking means "don't queue".
@@ -161,11 +219,16 @@ function isBot(user: GitHubActor | null | undefined): boolean {
 export async function issueQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
-  settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'>,
-  opts: { labeledBy?: GitHubActor | null } = {},
+  settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> & Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
+  opts: { labeledBy?: GitHubActor | null; heldHere?: boolean } = {},
 ): Promise<IssueQueueVerdict> {
   if (issue.pull_request) return { queue: false, reason: 'pull_request' };
   if ((issue.state ?? 'open') !== 'open') return { queue: false, reason: 'closed' };
+  // Someone else took it (assigned, or labelled in progress by another
+  // run or project): never queue it, so two agents don't work one ticket.
+  if (issueClaimedElsewhere(issue, inProgressLabelOrDefault(settings.inProgressLabel), opts.heldHere)) {
+    return { queue: false, reason: 'claimed' };
+  }
 
   if (gate.hasApprovalLabel(issue)) {
     const approver = opts.labeledBy ?? (await gate.approvalLabeler(issue));
@@ -193,6 +256,8 @@ export interface ExistingIssueTask {
   createdAt: Date;
   /** For picked-up tasks: the run that took it is still going. */
   runActive?: boolean;
+  /** The in-progress label as this task's run left it (`IssueLabelState`). */
+  issueLabelState?: string | null;
 }
 
 /**
@@ -213,12 +278,12 @@ export type IssueTaskAction =
  * queued now. Idempotent: replaying the same input after applying the
  * action yields `none`.
  *
- * - Not queueable: cancel its still-queued task (closed, or no longer
- *   approved). Picked-up tasks are left alone.
+ * - Not queueable: cancel its still-queued task (closed, taken by
+ *   someone else, or no longer approved). Picked-up tasks are left alone.
  * - Queueable with a queued task: refresh the body when the issue changed.
  * - Queueable without one: create a task when the issue never had one, or
- *   its last task was cancelled by the sync (the issue was closed or lost
- *   its label and now qualifies again). A task a person cancelled on the
+ *   its last task was cancelled by the sync (the issue was closed, taken
+ *   by someone else, or lost its label, and now qualifies again). A task a person cancelled on the
  *   Tasks page, or one a run already took, comes back only when a
  *   maintainer re-applies the approval label (`explicit`), and never while
  *   a run is still working on it.
@@ -236,7 +301,12 @@ export function planIssueTask(input: {
     return {
       kind: 'cancel',
       ids: queued.map((t) => t.id),
-      reason: verdict.reason === 'closed' ? CANCEL_REASON_ISSUE_CLOSED : CANCEL_REASON_ISSUE_NOT_APPROVED,
+      reason:
+        verdict.reason === 'closed'
+          ? CANCEL_REASON_ISSUE_CLOSED
+          : verdict.reason === 'claimed'
+            ? CANCEL_REASON_ISSUE_CLAIMED
+            : CANCEL_REASON_ISSUE_NOT_APPROVED,
     };
   }
   if (queued.length > 0) {

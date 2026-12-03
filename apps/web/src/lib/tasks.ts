@@ -72,7 +72,14 @@ export function taskStatus(status: string, runStatus?: string | null, cancelReas
   }
   if (status === 'cancelled') {
     if (cancelReason === 'issue_closed') {
-      return { label: 'Cancelled', kind: 'neutral', hint: 'The GitHub issue was closed before a run picked it up.' };
+      return { label: 'Cancelled', kind: 'neutral', hint: 'The GitHub issue was closed before a run started work on it.' };
+    }
+    if (cancelReason === 'issue_claimed') {
+      return {
+        label: 'Cancelled',
+        kind: 'neutral',
+        hint: 'Someone else took the GitHub issue (it was assigned or marked in progress). It is queued again once they let it go.',
+      };
     }
     if (cancelReason === 'issue_not_approved') {
       return {

@@ -35,6 +35,12 @@ describe('run story for runs started with options', () => {
     const skipped = plannedRun('cancelled', { cancelReason: 'task_unavailable' });
     skipped.workflows = [];
     expect(buildRunStory(skipped, now).outcome).toMatch(/^Skipped: its task was cancelled or taken/);
+    const claimed = plannedRun('cancelled', { cancelReason: 'issue_claimed' });
+    claimed.workflows = [];
+    expect(buildRunStory(claimed, now).outcome).toMatch(/^Stopped: someone else had already taken its GitHub issue/);
+    const closed = plannedRun('cancelled', { cancelReason: 'issue_closed' });
+    closed.workflows = [];
+    expect(buildRunStory(closed, now).outcome).toMatch(/^Stopped: its GitHub issue was closed/);
     const stopped = plannedRun('cancelled', { cancelReason: 'batch_cancelled' });
     stopped.workflows = [];
     expect(buildRunStory(stopped, now).outcome).toBe(
