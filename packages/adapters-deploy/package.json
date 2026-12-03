@@ -22,9 +22,9 @@
     "@octokit/rest": "^21.0.2"
   },
   "optionalDependencies": {
-    "@aws-sdk/client-cloudfront": "^3.1053.0",
-    "@aws-sdk/client-ecs": "^3.1053.0",
-    "@aws-sdk/client-lambda": "^3.1053.0"
+    "@aws-sdk/client-cloudfront": "^3.1183.0",
+    "@aws-sdk/client-ecs": "^3.1183.0",
+    "@aws-sdk/client-lambda": "^3.1183.0"
   },
   "devDependencies": {
     "@aws-sdk/client-cloudfront": "^3.658.0",

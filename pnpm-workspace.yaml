@@ -10,3 +10,10 @@ allowBuilds:
   msgpackr-extract: false
   prisma: true
   sharp: true
+# Security overrides for transitive deps whose parent pins an exact vulnerable
+# version. Drop each one once the parent ships a release with the fixed dep.
+overrides:
+  # @prisma/config pins effect 3.20.0 (fixed in 3.22.1)
+  "@prisma/config>effect": "^3.22.6"
+  # @nestjs/cli pins glob 13.0.6 (advisories fixed in 13.0.7 and 14.0.6)
+  "@nestjs/cli>glob": "^14.0.6"
