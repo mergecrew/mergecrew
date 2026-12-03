@@ -199,6 +199,20 @@ export class GitHubIssuesProvider implements TrackerProvider {
     };
   }
 
+  /**
+   * Post a comment as the App and return its id. No trust check: for the
+   * issue sync's own run-status comments on issues it already queued.
+   */
+  async postComment(number: number, body: string): Promise<{ id: number }> {
+    const r = await this.kit.issues.createComment({ owner: this.owner, repo: this.name, issue_number: number, body });
+    return { id: r.data.id };
+  }
+
+  /** Replace the body of a comment the App posted. Throws on 404 (deleted). */
+  async editComment(commentId: number, body: string): Promise<void> {
+    await this.kit.issues.updateComment({ owner: this.owner, repo: this.name, comment_id: commentId, body });
+  }
+
   async commentIssue(id: string, body: string): Promise<void> {
     await this.eligibleIssue(id);
     await this.kit.issues.createComment({

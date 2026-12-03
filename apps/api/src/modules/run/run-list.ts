@@ -49,6 +49,9 @@ export interface ChangesetLike {
 export interface IntentLike {
   body: string;
   sourceKey: string | null;
+  /** Set on tasks queued from a GitHub issue. */
+  issueUrl?: string | null;
+  issueNumber?: number | null;
 }
 
 const TITLE_MAX = 120;
@@ -218,12 +221,13 @@ export function runAgents(steps: StepLike[]): RunAgent[] {
   return out;
 }
 
-const ISSUE_KEY = /^(?:github|gh):issue:(\d+)$/i;
+/** `github:issue:<n>`, or `github:issue:<owner>/<repo>#<n>` (issues as the backlog). */
+const ISSUE_KEY = /^(?:github|gh):issue:(?:([^/\s#]+\/[^/\s#]+)#)?(\d+)$/i;
 const ISSUE_REF = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|issue)\s*:?\s+#(\d+)\b/i;
 
 /**
  * The GitHub issue a run's task came from, when the task says so: a
- * `github:issue:<n>` source key, a link to an issue in the connected
+ * `github:issue:[<owner>/<repo>#]<n>` source key, a link to an issue in the connected
  * repo, or "fixes #12" / "issue #12" in the text. Only for GitHub repos.
  */
 export function linkedIssue(
@@ -242,7 +246,10 @@ export function linkedIssue(
   );
   for (const i of intents) {
     const fromKey = i.sourceKey ? ISSUE_KEY.exec(i.sourceKey) : null;
-    if (fromKey) return make(fromKey[1]);
+    // An issue key for another repo isn't this project's issue.
+    if (fromKey && (!fromKey[1] || fromKey[1].toLowerCase() === repo.repoFullName.toLowerCase())) {
+      return make(fromKey[2]);
+    }
     const fromUrl = urlRe.exec(i.body);
     if (fromUrl) return make(fromUrl[1]);
     const fromRef = ISSUE_REF.exec(i.body);

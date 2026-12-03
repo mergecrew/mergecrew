@@ -1305,6 +1305,11 @@ model IntentInboxItem {
   /// `issue_closed` or `issue_not_approved` (the issue sync). The sync
   /// requeues only what it cancelled itself.
   cancelReason      String?  @map("cancel_reason")
+  /// The comment mergecrew posted on the issue for the run that picked
+  /// the task up (one per run, edited as the run ends), and what it last
+  /// said: `started`, `failed` or `cancelled`.
+  issueCommentId    String?  @map("issue_comment_id")
+  issueCommentState String?  @map("issue_comment_state")
   pickedUpRunId     String?  @map("picked_up_run_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 

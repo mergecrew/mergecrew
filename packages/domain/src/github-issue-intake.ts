@@ -252,3 +252,32 @@ export function planIssueTask(input: {
   if (trigger === 'explicit') return { kind: 'create' };
   return { kind: 'none', reason: 'already_handled' };
 }
+
+// ─── Pull request ↔ issue ───────────────────────────────────────────────
+
+/**
+ * Issue numbers a PR on `repoFullName` should close: the tasks the run
+ * worked on that came from issues on that same repo. Sorted, unique.
+ */
+export function issuesClosedByRun(sourceKeys: Array<string | null | undefined>, repoFullName: string): number[] {
+  const repo = repoFullName.trim().toLowerCase();
+  const out = new Set<number>();
+  for (const key of sourceKeys) {
+    const parsed = parseIssueSourceKey(key);
+    if (parsed && parsed.repoFullName.toLowerCase() === repo) out.add(parsed.number);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * `body` with a `Closes #<n>` line for each issue it doesn't already
+ * close (any of GitHub's closing keywords counts).
+ */
+export function withClosingKeywords(body: string, issueNumbers: number[]): string {
+  const missing = issueNumbers.filter(
+    (n) => !new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#${n}\\b`, 'i').test(body),
+  );
+  if (missing.length === 0) return body;
+  const lines = missing.map((n) => `Closes #${n}`).join('\n');
+  return body.trimEnd() ? `${body.trimEnd()}\n\n${lines}` : lines;
+}

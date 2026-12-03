@@ -44,6 +44,10 @@ export const TimelineEventType = z.enum([
   // Budget profiles: which profile the run uses (intent tag or default).
   // Payload: { profile, source, unknownTag?, intentId, run, agents }.
   'BUDGET_PROFILE_APPLIED',
+  // A Planner / PM step claimed a queued task that came from a GitHub
+  // issue. The orchestrator comments on the issue once per run with a
+  // link to the run. Payload: { intentId, issueNumber }.
+  'TASK_CLAIMED',
   'AGENT_TOOL_CALL',
   'AGENT_DECISION',
   // Multi-agent (#332-#334). PLAN_PROPOSED carries the planner's

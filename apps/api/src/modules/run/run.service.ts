@@ -722,7 +722,7 @@ export class RunService {
         tx.intentInboxItem.findFirst({
           where: { pickedUpRunId: run.id, organizationId: t.organizationId },
           orderBy: { createdAt: 'asc' },
-          select: { id: true, body: true, sourceKey: true, createdAt: true },
+          select: { id: true, body: true, sourceKey: true, issueUrl: true, createdAt: true },
         }),
       ),
     ]);
