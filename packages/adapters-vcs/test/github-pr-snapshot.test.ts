@@ -18,7 +18,7 @@ vi.mock('@octokit/auth-app', () => ({
 const kit = { graphql: vi.fn() };
 vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function () { return kit; }) }));
 
-import { GitHubProvider, summarizeChecks } from '../src/github.js';
+import { GitHubProvider, pullRequestStateOf, summarizeChecks } from '../src/github.js';
 import type { CiCheck } from '../src/types.js';
 
 const repo = { installationId: '42', repoId: '1234', repoFullName: 'acme/web', defaultBranch: 'main' };
@@ -106,6 +106,51 @@ describe('getPullRequestSnapshots', () => {
   it('skips the call entirely for no PRs', async () => {
     expect((await gh().getPullRequestSnapshots(repo, [])).size).toBe(0);
     expect(kit.graphql).not.toHaveBeenCalled();
+  });
+
+  it('with withChecks: false asks for state only, with a token that has no checks permission', async () => {
+    kit.graphql.mockResolvedValue({ repository: { pr5: prNode(5) } });
+    const out = await gh().getPullRequestSnapshots(repo, [5], { withChecks: false });
+    expect(kit.graphql).toHaveBeenCalledTimes(1);
+    expect(kit.graphql.mock.calls[0]![0]).not.toContain('checkSuites');
+    expect(authCalls).toHaveLength(1);
+    expect(authCalls[0].permissions.checks).toBeUndefined();
+    expect(out.get(5)).toMatchObject({ state: 'open', ci: null });
+  });
+
+  it('splits more than 100 PRs into batches of 100', async () => {
+    kit.graphql.mockImplementation(async (query: string) => {
+      const nums = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
+      return { repository: Object.fromEntries(nums.map((n) => [`pr${n}`, prNode(n)])) };
+    });
+    const numbers = Array.from({ length: 150 }, (_, i) => i + 1);
+    const out = await gh().getPullRequestSnapshots(repo, numbers, { withChecks: false });
+    expect(kit.graphql).toHaveBeenCalledTimes(2);
+    expect(out.size).toBe(150);
+  });
+});
+
+describe('pullRequestStateOf', () => {
+  it('maps merged, closed, draft and open PRs', async () => {
+    kit.graphql.mockResolvedValue({
+      repository: {
+        pr6: prNode(6, { state: 'MERGED', mergedAt: '2026-12-01T00:00:00Z' }),
+        pr7: prNode(7, { state: 'CLOSED' }),
+        pr8: prNode(8),
+        pr9: prNode(9, { isDraft: true }),
+      },
+    });
+    const out = await gh().getPullRequestSnapshots(repo, [6, 7, 8, 9], { withChecks: false });
+    expect(Object.fromEntries([...out].map(([n, pr]) => [n, pullRequestStateOf(pr)]))).toEqual({
+      6: 'merged',
+      7: 'closed',
+      8: 'open',
+      9: 'draft',
+    });
+  });
+
+  it('only an open PR counts as draft', () => {
+    expect(pullRequestStateOf({ state: 'closed', isDraft: true })).toBe('closed');
   });
 });
 
