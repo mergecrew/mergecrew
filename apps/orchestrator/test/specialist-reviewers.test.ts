@@ -328,9 +328,10 @@ describe('whole-run budget cap', () => {
     expect(recorded.some((e) => e.type === 'RUN_COMPLETED')).toBe(false);
   });
 
-  it("a step's own budget running out keeps the old behavior (run advances and completes)", async () => {
+  it("a step's own budget running out ends the chain and fails the run", async () => {
     const seed = await seedRun('stepcap');
     seeds.push(seed);
+    recorded.length = 0;
     let step = await pending(seed);
     await complete(seed, step!.id, { planMarkdown: '## Plan' });
     step = await pending(seed);
@@ -342,8 +343,14 @@ describe('whole-run budget cap', () => {
       stepId: step!.id,
       outcome: { kind: 'budget_exhausted', reason: 'usd' },
     });
+    expect(await pending(seed)).toBeNull();
+    const wfr = await prisma.workflowRun.findUnique({ where: { id: seed.workflowRunId } });
+    expect(wfr?.status).toBe('failed');
     const run = await prisma.dailyRun.findUnique({ where: { id: seed.runId } });
-    expect(run?.status).toBe('done');
-    expect((run?.metadata as Record<string, unknown>).failureReason).toBeUndefined();
+    expect(run?.status).toBe('failed');
+    expect(run?.finishedAt).not.toBeNull();
+    expect(run?.metadata).toMatchObject({ failureReason: 'usd', failedStepId: step!.id });
+    expect(recorded.find((e) => e.type === 'RUN_FAILED')?.payload).toEqual({ reason: 'usd' });
+    expect(recorded.some((e) => e.type === 'RUN_COMPLETED')).toBe(false);
   });
 });
