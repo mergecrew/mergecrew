@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const Uuid = z.string().uuid();
+export const Uuid = z.guid();
 export type Uuid = z.infer<typeof Uuid>;
 
 export const ChangesetId = z.string().regex(/^cs_[A-Za-z0-9]{4,12}$/);
