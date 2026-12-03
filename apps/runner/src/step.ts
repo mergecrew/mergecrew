@@ -18,6 +18,7 @@ import {
   computeRiskScore,
   isTrustedOrgId,
   issuesClosedByRun,
+  backlogFileEdits,
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
@@ -87,6 +88,7 @@ import {
   skipStepForRunWhen,
 } from './run-gates.js';
 import { buildPrBody } from './pr-body.js';
+import { issueFilingPolicyForRun } from './issue-filing.js';
 import {
   announceIssueClaim,
   claimQueuedIntent,
@@ -919,6 +921,8 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         const gate = await checkDeployAllowed({ workspacePath, branch, baseBranch: repo.defaultBranch });
         if (!gate.ok) throw new ValidationError(`deploy refused: ${gate.message}`);
       },
+      // `tracker.create_issue`: per-run cap, proposed label, no approval label.
+      ...(trackerTarget ? { issueFiling: issueFilingPolicyForRun(organizationId, runId, trackerTarget.config) } : {}),
       // `repo.git.open_pr`: issues (same repo) this run's tasks came
       // from, so the PR body says `Closes #<n>`.
       closesIssues: async (): Promise<number[]> => {
@@ -2084,6 +2088,12 @@ async function openPendingChangesetPrs(opts: {
     issueTasks.map((i) => i.sourceKey),
     repo.repoFullName,
   );
+  // With a tracker configured, follow-ups belong in issues: flag edits
+  // to backlog / TODO / roadmap files for reviewers in the PR body.
+  const hasTracker =
+    (await withTenant(organizationId, (tx) =>
+      tx.trackerTarget.count({ where: { projectId, disabledAt: null } }),
+    )) > 0;
 
   // For branch-per-env teams the integration branch differs from
   // GitHub's reported default; effectiveBaseBranch() coalesces #469.
@@ -2144,7 +2154,9 @@ async function openPendingChangesetPrs(opts: {
         continue;
       }
 
-      const body = buildPrBody(cs, closesIssues);
+      const body = buildPrBody(cs, closesIssues, {
+        backlogFiles: hasTracker ? backlogFileEdits(stats.map((f) => f.path)) : [],
+      });
       // Outbound secret scan before anything leaves: PR title / body,
       // branch name and every added line of the diff. Fails closed.
       const leaks = await scanChangesetBeforePush({

@@ -179,6 +179,20 @@ export class GitHubIssuesProvider implements TrackerProvider {
     return data as RawGitHubIssue;
   }
 
+  async listOpenIssueTitles(max = 100): Promise<Array<{ id: string; title: string }>> {
+    const r = await this.kit.issues.listForRepo({
+      owner: this.owner,
+      repo: this.name,
+      state: 'open',
+      sort: 'created',
+      direction: 'desc',
+      per_page: Math.max(1, Math.min(max, 100)),
+    });
+    return (r.data as any[])
+      .filter((i) => !i.pull_request)
+      .map((i) => ({ id: String(i.number), title: String(i.title ?? '') }));
+  }
+
   async createIssue(input: CreateIssueInput): Promise<Issue> {
     const r = await this.kit.issues.create({
       owner: this.owner,

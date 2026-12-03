@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
+import { DEFAULT_MERGECREW_YAML } from '../src/default-mergecrew-yaml.js';
 import {
+  backlogFileEdits,
+  findSimilarIssue,
+  issueTitleSimilarity,
   CANCEL_REASON_ISSUE_CLOSED,
   CANCEL_REASON_ISSUE_NOT_APPROVED,
   CANCEL_REASON_USER,
@@ -281,6 +286,56 @@ describe('settings, source keys and bodies', () => {
     const body = issueTaskBody({ number: 5, title: 'Long', body: 'x'.repeat(TASK_DESCRIPTION_MAX * 2) });
     expect(body.length).toBeLessThanOrEqual(TASK_DESCRIPTION_MAX + 10);
     expect(body.endsWith('From GitHub issue #5')).toBe(true);
+  });
+});
+
+describe('issue title similarity', () => {
+  it('treats near-identical titles as duplicates', () => {
+    expect(issueTitleSimilarity('Add retry to export job', 'add retry to the export job!')).toBeGreaterThanOrEqual(0.8);
+    expect(issueTitleSimilarity('Add retry to export job', 'Dark mode for settings')).toBe(0);
+    expect(issueTitleSimilarity('#', '#')).toBe(1);
+  });
+
+  it('finds the closest open issue above the threshold', () => {
+    const open = [
+      { id: '1', title: 'Export job retries on timeout' },
+      { id: '2', title: 'Add retry to export job' },
+    ];
+    expect(findSimilarIssue('add retry to export job', open)?.id).toBe('2');
+    expect(findSimilarIssue('Something else entirely', open)).toBeNull();
+  });
+});
+
+describe('default lifecycle: follow-ups as issues', () => {
+  it('binds tracker.create_issue to the writing agents and tells them not to keep backlog files', () => {
+    const cfg = parseYaml(DEFAULT_MERGECREW_YAML) as {
+      agents: Record<string, { systemPrompt?: string; skills?: string[] }>;
+    };
+    for (const ref of ['backend_engineer', 'frontend_engineer', 'doc_writer']) {
+      const a = cfg.agents[ref]!;
+      expect(a.skills).toContain('tracker.create_issue');
+      expect(a.systemPrompt).toMatch(/file it with tracker\.create_issue/);
+      expect(a.systemPrompt).toMatch(/Never record\s+follow-ups, TODO lists or backlogs in repo files/);
+      expect(a.systemPrompt).toMatch(/no secrets,\s+credentials, infrastructure details or internal URLs/);
+    }
+  });
+});
+
+describe('backlogFileEdits', () => {
+  it('flags backlog / TODO / roadmap docs, not source files', () => {
+    expect(
+      backlogFileEdits([
+        'BACKLOG.md',
+        'docs/TODO.md',
+        'docs/roadmap-2027.md',
+        'TODO',
+        'notes/follow-ups.txt',
+        'src/todo.ts',
+        'apps/web/roadmap.tsx',
+        'docs/specs/export.md',
+        'README.md',
+      ]),
+    ).toEqual(['BACKLOG.md', 'docs/TODO.md', 'docs/roadmap-2027.md', 'TODO', 'notes/follow-ups.txt']);
   });
 });
 

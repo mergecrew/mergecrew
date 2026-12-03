@@ -86,6 +86,38 @@ They are driven by `TASK_CLAIMED`, `RUN_FAILED` and `RUN_CANCELLED`
 timeline events and serialized on the orchestrator's `github.issues`
 queue.
 
+## Agents file issues instead of editing backlog files
+
+Parallel runs that edit the same BACKLOG / TODO file conflict, so
+follow-ups go to the tracker instead:
+
+- The default lifecycle and the stock prompts of the agents that write
+  (Coder, Backend / Frontend Engineer, Doc Writer) say: file follow-ups,
+  discoveries and deferred work with `tracker.create_issue`, never in
+  BACKLOG / TODO / ROADMAP files. Docs keep the mission, specs and
+  decisions only. The default lifecycle binds `tracker.create_issue` to
+  those agents. Read-only kinds (Discovery, PM, QA, …) mention follow-ups
+  in their output instead.
+- `tracker.create_issue` tells the model to keep issues concise and
+  product-level, with no secrets, credentials, infrastructure details or
+  internal URLs, because the repo may be public. Titles are capped at
+  120 characters and bodies at 4000.
+- Every issue an agent files gets the **proposed label**. The approval
+  label is stripped if an agent asks for it. Agent-filed issues are
+  never queued until a maintainer approves them.
+- **Rate limit:** a run files at most `maxIssuesPerRun` issues (default
+  5) across all its steps. Further calls are refused with a message
+  telling the agent to list the follow-ups in its output.
+- **Dedupe:** before filing, the open issues' titles are fetched (one
+  call). If one is similar enough (word-overlap ≥ 0.8), the issue isn't
+  filed and the agent is told the existing issue's number only. Open
+  issues can come from anyone, so their titles are never shown to the
+  agent. Refused filings don't count against the cap.
+- **Reviewer note:** with a tracker configured, a PR whose changes touch
+  files named like backlog / todo / roadmap / follow-ups (docs, not
+  source files) gets a "Reviewer note" in its body listing them. The
+  edit isn't blocked.
+
 ## How it is delivered
 
 - **Webhook.** The GitHub App's `issues` events (opened, edited, closed,
@@ -117,6 +149,7 @@ Project settings → **Issue tracker** (GitHub Issues):
 | Approval label | `approvalLabel` | `mergecrew:ready` |
 | Auto-queue issues opened by maintainers | `autoQueueMaintainerIssues` | off |
 | Proposed label | `proposedLabel` | `mergecrew:proposed` |
+| Most issues an agent run may file | `maxIssuesPerRun` | 5 (0 turns filing off, max 50) |
 
 The proposed label must differ from the approval label.
 
