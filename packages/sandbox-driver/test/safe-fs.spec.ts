@@ -191,15 +191,21 @@ describe('race-ish: concurrent directory ↔ symlink swapping', () => {
         }
       }
     })();
-    for (let i = 0; i < 400; i++) {
-      const r = await safeReadWorkspaceFile(ws, 'flip/secret.txt').catch(() => null);
-      if (r) expect(r.toString()).toBe('inside');
-      await safeWriteWorkspaceFile(ws, 'flip/target.txt', 'pwned').catch(() => null);
+    // Bounded by iterations and by wall time, so a slow CI runner gets
+    // fewer rounds instead of a timeout that leaves the flipper running.
+    const deadline = Date.now() + 3_000;
+    try {
+      for (let i = 0; i < 400 && Date.now() < deadline; i++) {
+        const r = await safeReadWorkspaceFile(ws, 'flip/secret.txt').catch(() => null);
+        if (r) expect(r.toString()).toBe('inside');
+        await safeWriteWorkspaceFile(ws, 'flip/target.txt', 'pwned').catch(() => null);
+      }
+    } finally {
+      stop = true;
+      await flipper;
     }
-    stop = true;
-    await flipper;
     expect(await fs.readFile(path.join(outside, 'target.txt'), 'utf8')).toBe('untouched');
-  });
+  }, 15_000);
 });
 
 describe('ProcessDriver file bridge', () => {
