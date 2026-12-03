@@ -44,6 +44,14 @@ export {
   DEMO_PROJECT_NAME,
   type SeedDemoProjectOptions,
 } from './demo-project-seed.js';
+export {
+  ensureDemoOrg,
+  isOrgIdTrustedByEnv,
+  DEMO_ORG_ID,
+  DEMO_ORG_SLUG,
+  DEMO_ORG_NAME,
+  type EnsureDemoOrgOptions,
+} from './demo-org-seed.js';
 export { Prisma } from '@prisma/client';
 export type {
   User,
