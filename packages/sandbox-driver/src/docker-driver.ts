@@ -13,6 +13,15 @@ import type {
 import { classifySensitiveKey } from './env.js';
 import { chownWorkspaceForSandbox } from './workspace-prep.js';
 import { assertTextuallyInside, safeReadWorkspaceFile, safeWriteWorkspaceFile } from './safe-fs.js';
+import {
+  classifyOrphan,
+  parseInspectOutput,
+  SANDBOX_RUN_LABEL,
+  type InspectedContainer,
+} from './orphan-sweep.js';
+
+/** Container IDs per `docker inspect` call in the orphan sweep. */
+const INSPECT_BATCH = 50;
 
 export { CONTAINER_WORKSPACE, SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
 import { CONTAINER_WORKSPACE, SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
@@ -262,9 +271,18 @@ export class DockerDriver implements SandboxDriver {
    * was in flight (#831). Without this, crash-loops accumulate dead
    * `mergecrew-*` containers and image-layer disk usage.
    *
-   * Best-effort: every individual `docker rm -f` failure is warn-logged
-   * and skipped; the sweep itself never throws. Capped at `maxRemovals`
-   * so a pathological pileup can't block startup.
+   * Works on Docker CLI 20.10 and newer (and Podman): candidates come
+   * from `docker ps -aq` filtered by our label and finished states, and
+   * their state / finish time from `docker inspect`'s default JSON
+   * output — no `--format` fields that only some CLI versions know.
+   * Which containers qualify is decided by `classifyOrphan` (our name
+   * prefix AND label, exited / dead / never-started, older than
+   * `maxAgeMs`). Removal is a plain `docker rm` (no `-f`), so a
+   * container that was restarted in the meantime is never killed.
+   *
+   * Best-effort: a failing list / inspect / rm is warn-logged and the
+   * sweep never throws. Capped at `maxRemovals` so a pathological
+   * pileup can't block startup.
    *
    * Called once from the runner's main.ts after the driver promise
    * resolves and before the BullMQ worker starts consuming.
@@ -277,68 +295,90 @@ export class DockerDriver implements SandboxDriver {
     const maxAgeMs = opts.maxAgeMs ?? 60 * 60 * 1000;
     const maxRemovals = opts.maxRemovals ?? 100;
     const now = opts.now ?? (() => Date.now());
+    const empty = { candidates: 0, removed: 0, skippedRecent: 0 };
+    const failed = (step: string, stderr: unknown, extra: Record<string, unknown> = {}) => {
+      this.logger?.warn(
+        `orphan sweep: ${step} failed; finished sandbox containers were NOT cleaned up and will accumulate until a later sweep succeeds`,
+        {
+          event: 'runner.orphan_sweep_failed',
+          step,
+          stderr: String(stderr ?? '').trim().slice(0, 500),
+          ...extra,
+        },
+      );
+    };
 
     const listResult = await execa(
       this.bin,
       [
         'ps',
         '-a',
+        '-q',
+        '--no-trunc',
         '--filter',
-        'name=^/mergecrew-',
+        `label=${SANDBOX_RUN_LABEL}`,
         '--filter',
         'status=exited',
         '--filter',
+        'status=dead',
+        '--filter',
         'status=created',
-        '--format',
-        '{{.Names}}\t{{.FinishedAt}}\t{{.State}}',
       ],
       { reject: false },
     );
     if (listResult.exitCode !== 0) {
-      this.logger?.warn('orphan sweep: docker ps -a failed; skipping', {
-        event: 'runner.orphan_sweep_failed',
-        stderr: (listResult.stderr ?? '').toString().trim(),
-      });
-      return { candidates: 0, removed: 0, skippedRecent: 0 };
+      failed('docker ps', listResult.stderr ?? (listResult as { message?: string }).message);
+      return empty;
     }
-    const raw = listResult.stdout.toString().trim();
-    if (!raw) return { candidates: 0, removed: 0, skippedRecent: 0 };
+    const ids = [...new Set(String(listResult.stdout ?? '').split(/\s+/).filter(Boolean))];
+    if (ids.length === 0) return empty;
 
-    const rows = raw.split('\n').map((line) => {
-      const [name, finishedAt, state] = line.split('\t');
-      return { name: name ?? '', finishedAt: finishedAt ?? '', state: state ?? '' };
-    });
+    const inspected: InspectedContainer[] = [];
+    for (let i = 0; i < ids.length; i += INSPECT_BATCH) {
+      const batch = ids.slice(i, i + INSPECT_BATCH);
+      const inspect = await execa(this.bin, ['inspect', '--type', 'container', ...batch], {
+        reject: false,
+      });
+      // A container removed between `ps` and `inspect` makes inspect exit
+      // non-zero while still printing the others; use whatever parses.
+      const parsed = parseInspectOutput(String(inspect.stdout ?? ''));
+      if (!parsed) {
+        failed('docker inspect', inspect.stderr ?? (inspect as { message?: string }).message, {
+          exitCode: inspect.exitCode,
+        });
+        return empty;
+      }
+      inspected.push(...parsed);
+    }
 
-    const eligible: string[] = [];
+    const eligible: InspectedContainer[] = [];
     let skippedRecent = 0;
-    for (const row of rows) {
-      if (!row.name.startsWith('mergecrew-')) continue;
-      // `created` containers never started; treat as orphan unconditionally.
-      // `exited` containers compared against maxAgeMs.
-      if (row.state === 'created') {
-        eligible.push(row.name);
-        continue;
-      }
-      if (row.state !== 'exited') continue;
-      const ts = Date.parse(row.finishedAt);
-      if (!Number.isFinite(ts) || now() - ts > maxAgeMs) {
-        eligible.push(row.name);
-      } else {
-        skippedRecent += 1;
-      }
+    let skippedUnknownAge = 0;
+    const nowMs = now();
+    for (const c of inspected) {
+      const verdict = classifyOrphan(c, nowMs, maxAgeMs);
+      if (verdict.kind === 'remove') eligible.push(c);
+      else if (verdict.kind === 'recent') skippedRecent += 1;
+      else if (verdict.reason === 'unknown_age') skippedUnknownAge += 1;
+    }
+    if (skippedUnknownAge > 0) {
+      this.logger?.warn('orphan sweep: kept sandbox containers whose finish time could not be read', {
+        event: 'runner.orphan_sweep_unknown_age',
+        count: skippedUnknownAge,
+      });
     }
 
     const toRemove = eligible.slice(0, maxRemovals);
     let removed = 0;
-    for (const name of toRemove) {
-      const rm = await execa(this.bin, ['rm', '-f', name], { reject: false });
+    for (const c of toRemove) {
+      const rm = await execa(this.bin, ['rm', c.id], { reject: false });
       if (rm.exitCode === 0) {
         removed += 1;
       } else {
-        this.logger?.warn('orphan sweep: docker rm -f failed', {
+        this.logger?.warn('orphan sweep: docker rm failed', {
           event: 'runner.orphan_rm_failed',
-          name,
-          stderr: (rm.stderr ?? '').toString().trim(),
+          name: c.name,
+          stderr: String(rm.stderr ?? '').trim().slice(0, 500),
         });
       }
     }
@@ -347,6 +387,7 @@ export class DockerDriver implements SandboxDriver {
       candidates: eligible.length,
       removed,
       skippedRecent,
+      skippedUnknownAge: skippedUnknownAge || undefined,
       cappedAt: toRemove.length < eligible.length ? maxRemovals : undefined,
     });
     return { candidates: eligible.length, removed, skippedRecent };
@@ -406,7 +447,7 @@ export class DockerDriver implements SandboxDriver {
     }
     args.push('--cap-drop', 'ALL');
     args.push('--security-opt', 'no-new-privileges');
-    args.push('--label', `mergecrew.runId=${opts.runId}`);
+    args.push('--label', `${SANDBOX_RUN_LABEL}=${opts.runId}`);
     args.push('--label', `mergecrew.projectId=${opts.projectId}`);
     args.push('--label', `mergecrew.organizationId=${opts.organizationId}`);
 
