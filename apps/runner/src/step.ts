@@ -85,7 +85,7 @@ import {
   runBudgetStopReason,
   skipStepForRunWhen,
 } from './run-gates.js';
-import { claimQueuedIntent, contextPathsInstruction } from './intent-claim.js';
+import { claimQueuedIntent, contextPathsInstruction, releaseUnclaimedRunTask } from './intent-claim.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -2754,6 +2754,9 @@ async function synthesizeAgentInput(
       withTenant(organizationId, (tx) => tx.changeset.count({ where: { projectId } })),
     ]);
     if (queuedIntents === 0 && priorChangesets === 0) {
+      // A task saved on the run at start but cancelled since isn't what
+      // this run works on.
+      await releaseUnclaimedRunTask(organizationId, runId);
       return {
         runId,
         agentRef,

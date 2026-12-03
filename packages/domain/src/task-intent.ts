@@ -100,3 +100,41 @@ export function splitTaskBody(body: string): {
   if (nl === -1) return { budgetTag, title: text.trim(), description: '' };
   return { budgetTag, title: text.slice(0, nl).trim(), description: text.slice(nl + 1).trim() };
 }
+
+/** Caps for the task saved on a run (daily_runs.task_title / task_goal). */
+export const RUN_TASK_TITLE_MAX = 200;
+export const RUN_TASK_GOAL_MAX = 2000;
+
+const LEADING_TAGS_RE = /^\s*(\[[A-Za-z0-9][A-Za-z0-9_-]*\]\s*)*/;
+
+/**
+ * The title and goal saved on a run for the task (intent body) it works
+ * on: leading `[budget-profile]` tags and a leading markdown heading
+ * marker dropped, the first line as the title, the rest as the goal,
+ * each capped. Either is null when empty. Keep in step with the
+ * backfill in the `daily_run_task` migration, which applies the same
+ * rules in SQL to runs recorded before the columns existed.
+ */
+export function runTaskFromIntentBody(body: string | null | undefined): {
+  title: string | null;
+  goal: string | null;
+} {
+  const text = (body ?? '').replace(LEADING_TAGS_RE, '');
+  const nl = text.indexOf('\n');
+  const first = (nl === -1 ? text : text.slice(0, nl)).replace(/^#{1,6}\s+/, '').trim();
+  const rest = nl === -1 ? '' : text.slice(nl + 1).trim();
+  return {
+    title: first ? first.slice(0, RUN_TASK_TITLE_MAX) : null,
+    goal: rest ? rest.slice(0, RUN_TASK_GOAL_MAX) : null,
+  };
+}
+
+/** The daily_runs columns for a run working on this intent. */
+export function runTaskColumns(intent: { id: string; body: string }): {
+  taskTitle: string | null;
+  taskGoal: string | null;
+  taskIntentId: string;
+} {
+  const { title, goal } = runTaskFromIntentBody(intent.body);
+  return { taskTitle: title, taskGoal: goal, taskIntentId: intent.id };
+}

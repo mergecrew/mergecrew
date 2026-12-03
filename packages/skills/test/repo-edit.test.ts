@@ -40,7 +40,7 @@ describe('repo.edit_file', () => {
   it('refuses an ambiguous match unless replace_all is set', async () => {
     await expect(
       skill('repo.edit_file').execute({ path: 'a.ts', old_string: '= 2;', new_string: '= 3;' }, ctx()),
-    ).rejects.toThrow(/appears 2 times/);
+    ).rejects.toThrow(/matches 2 places/);
     await skill('repo.edit_file').execute({ path: 'a.ts', old_string: '= 2;', new_string: '= 3;', replace_all: true }, ctx());
     expect(await readFile(path.join(ws, 'a.ts'), 'utf8')).toBe('const a = 1;\nconst b = 3;\nconst c = 3;\n');
   });

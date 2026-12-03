@@ -330,12 +330,29 @@ const webSearch: SkillSummarizer = {
       );
     };
     const queries = [...tally(calls.map(queryOf).filter(Boolean)).keys()];
-    const items: ActivityItem[] = calls.map((c) => ({
-      text: quote(queryOf(c) || 'a search', 80),
-      failed: failed(c),
-    }));
-    if (calls.length === 1)
-      return { text: `Searched the web for ${quote(queries[0] ?? '')}`, items };
+    // Anthropic's server-side search records `resultCount` and the
+    // result `results` ({url, title}); older rows have neither.
+    const countOf = (c: StoryToolCall) => num(resultOf(c).resultCount);
+    const items: ActivityItem[] = calls.map((c) => {
+      const n = countOf(c);
+      return {
+        text: quote(queryOf(c) || 'a search', 80),
+        note: failed(c)
+          ? errorOf(c)?.replace(/_/g, ' ')
+          : n !== null
+            ? plural(n, 'result')
+            : undefined,
+        failed: failed(c),
+      };
+    });
+    if (calls.length === 1) {
+      const n = countOf(calls[0]!);
+      return {
+        text: `Searched the web for ${quote(queries[0] ?? '')}`,
+        note: !failed(calls[0]!) && n !== null ? plural(n, 'result') : undefined,
+        items,
+      };
+    }
     return {
       text: `Searched the web ${calls.length} times (${listSome(
         queries.map((q) => quote(q, 40)),
@@ -347,7 +364,8 @@ const webSearch: SkillSummarizer = {
 };
 
 const fetchUrl: SkillSummarizer = {
-  match: (s) => s === 'web.fetch_url',
+  // `web.fetch` is Anthropic's server-side web fetch, recorded by the agent loop.
+  match: (s) => s === 'web.fetch_url' || s === 'web.fetch' || s === 'web_fetch',
   kind: 'web-fetch',
   group: () => 'web-fetch',
   summarize(calls) {

@@ -69,6 +69,8 @@ describe('describeTool', () => {
     expect(describeTool('repo.write_file', 'wrote src/a.test.ts')).toBe('writing src/a.test.ts');
     expect(describeTool('web.search', '')).toBe('searching the web');
     expect(describeTool('web.fetch_url', '200 https://www.example.com/a/b')).toBe('reading a page on example.com');
+    expect(describeTool('web.search', '3 results')).toBe('searching the web');
+    expect(describeTool('web.fetch', 'fetched')).toBe('reading a web page');
     expect(describeTool('repo.git.commit', 'commit 8c308b7 fix: a thing')).toBe('committing “fix: a thing”');
     expect(describeTool('repo.search', '2 hits')).toBe('searching the code');
     expect(describeTool('custom.thing', 'x')).toBe('using custom.thing');

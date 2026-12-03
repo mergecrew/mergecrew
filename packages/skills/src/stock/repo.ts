@@ -7,11 +7,15 @@ import {
 } from '@mergecrew/adapters-vcs';
 import type { AnySkill, SkillExecutionContext } from '../types.js';
 import {
+  describeMissingPath,
   isGitMetadataPath,
+  isMissingPathError,
+  normalizeWorkspaceRel,
   readWorkspaceFile,
   walkWorkspace,
   writeWorkspaceFile,
 } from '../workspace.js';
+import { compileSearchRegex, describeAmbiguousEdit, describeEditMiss, looksLikeRegex } from './repo-hints.js';
 
 /** Directories never listed / searched. */
 const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.next', 'dist']);
@@ -54,10 +58,27 @@ async function currentBranch(ctx: SkillExecutionContext): Promise<string | null>
 /** Lines `repo.read_file` returns when the caller gives no `limit`. */
 const READ_DEFAULT_LINES = 800;
 
+/**
+ * Read a workspace file; a missing path becomes a ValidationError that
+ * names the nearest existing folder and its entries instead of a bare
+ * ENOENT carrying a host path.
+ */
+async function readExistingFile(ctx: SkillExecutionContext, skill: string, rel: string): Promise<Buffer> {
+  try {
+    return await readWorkspaceFile(ctx.workspacePath!, rel);
+  } catch (err) {
+    if (!isMissingPathError(err)) throw err;
+    const hint = await describeMissingPath(ctx.workspacePath!, rel, { skipDirs: SKIP_DIRS });
+    throw new ValidationError(`${skill}: ${hint} Check the path with repo.list_paths or repo.search.`, {
+      code: 'not_found',
+    });
+  }
+}
+
 const repoReadFile: AnySkill = {
   name: 'repo.read_file',
   description:
-    'Read a file from the repository working tree. Large files come back in pages: pass `offset` (1-based first line) and `limit` (line count) to read the rest; the result says which lines it holds and how many the file has.',
+    'Read a file from the repository working tree (path relative to the repository root). Large files come back in pages: pass `offset` (1-based first line) and `limit` (line count) to read the rest; the result says which lines it holds and how many the file has. If the path does not exist, the error names the nearest existing folder, its entries and same-named files elsewhere.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -73,7 +94,7 @@ const repoReadFile: AnySkill = {
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.read_file: workspacePath required');
     // Symlink-safe: realpath-confined, O_NOFOLLOW, git metadata denied.
-    const buf = await readWorkspaceFile(ctx.workspacePath, input.path);
+    const buf = await readExistingFile(ctx, 'repo.read_file', input.path);
     const lines = buf.toString('utf8').split('\n');
     const start = Math.max(1, Number(input.offset ?? 1));
     const count = Math.max(1, Math.min(Number(input.limit ?? READ_DEFAULT_LINES), 4000));
@@ -95,7 +116,7 @@ const repoReadFile: AnySkill = {
 const repoEditFile: AnySkill = {
   name: 'repo.edit_file',
   description:
-    'Edit a file by replacing an exact string. `old_string` must appear exactly once in the file (include enough surrounding lines to make it unique) unless `replace_all` is true. Prefer this over repo.write_file for changes to existing files.',
+    'Edit a file by replacing an exact string. `old_string` must be copied exactly from the file (including indentation) and must match exactly one place: include 2-3 surrounding lines to make it unique, or set `replace_all: true` to change every occurrence. If it matches several places the error lists their line numbers; if it matches none the error shows the closest lines. Nothing is changed when the call fails. Prefer this over repo.write_file for changes to existing files.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -111,33 +132,45 @@ const repoEditFile: AnySkill = {
   capabilities: ['fs.write'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.edit_file: workspacePath required');
-    const { path, old_string: oldStr, new_string: newStr } = input;
+    const { path } = input;
+    let { old_string: oldStr, new_string: newStr } = input;
     if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
       throw new ValidationError('repo.edit_file: old_string must be non-empty and new_string a string');
     }
     if (oldStr === newStr) throw new ValidationError('repo.edit_file: old_string and new_string are identical');
-    const before = (await readWorkspaceFile(ctx.workspacePath, path)).toString('utf8');
-    const count = before.split(oldStr).length - 1;
+    const before = (await readExistingFile(ctx, 'repo.edit_file', path)).toString('utf8');
+    let count = countOccurrences(before, oldStr);
+    // Files with CRLF line endings: the model writes `\n`. Match (and
+    // write) with the file's own line endings instead of failing.
+    if (count === 0 && before.includes('\r\n') && oldStr.includes('\n') && !oldStr.includes('\r')) {
+      const crlfOld = oldStr.replace(/\n/g, '\r\n');
+      const crlfCount = countOccurrences(before, crlfOld);
+      if (crlfCount > 0) {
+        oldStr = crlfOld;
+        newStr = newStr.replace(/\r?\n/g, '\r\n');
+        count = crlfCount;
+      }
+    }
     if (count === 0) {
-      throw new ValidationError(`repo.edit_file: old_string not found in ${path}; read the file again and copy the text exactly`);
+      throw new ValidationError(describeEditMiss(path, before, oldStr), { code: 'no_match' });
     }
     if (count > 1 && !input.replace_all) {
-      throw new ValidationError(
-        `repo.edit_file: old_string appears ${count} times in ${path}; add surrounding lines to make it unique or set replace_all`,
-      );
+      throw new ValidationError(describeAmbiguousEdit(path, before, oldStr, count), { code: 'ambiguous_match' });
     }
     const after = input.replace_all ? before.split(oldStr).join(newStr) : before.replace(oldStr, () => newStr);
     await writeWorkspaceFile(ctx.workspacePath, path, after);
+    const replacements = input.replace_all ? count : 1;
     return {
-      output: { path, replacements: input.replace_all ? count : 1 },
-      brief: `edited ${path} (${input.replace_all ? count : 1} replacement${count > 1 && input.replace_all ? 's' : ''})`,
+      output: { path, replacements },
+      brief: `edited ${path} (${replacements} replacement${replacements > 1 ? 's' : ''})`,
     };
   },
 };
 
 const repoWriteFile: AnySkill = {
   name: 'repo.write_file',
-  description: 'Write the full contents of a file in the repository working tree.',
+  description:
+    'Write the full contents of a file in the repository working tree, creating parent folders as needed. For small changes to an existing file use repo.edit_file instead.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -162,44 +195,74 @@ const repoWriteFile: AnySkill = {
   },
 };
 
+const LIST_DEFAULT_MAX = 500;
+
 const repoListPaths: AnySkill = {
   name: 'repo.list_paths',
-  description: 'List repository paths matching a glob, scoped to a sub-directory.',
+  description:
+    'List the files under a folder of the repository, recursively (`dir` relative to the repository root, default the root; `max` caps the count, default 500). Skips node_modules, dist, .next and git metadata. Never fails for a missing or empty folder: it returns an empty `paths` list with a `note` saying why (for a missing folder, the nearest existing folder and its entries).',
   inputSchema: {
     type: 'object',
-    properties: { dir: { type: 'string' }, max: { type: 'integer' } },
+    properties: { dir: { type: 'string' }, max: { type: 'integer', minimum: 1 } },
     additionalProperties: false,
   },
   sideEffectClass: 'read',
   capabilities: ['fs.read'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.list_paths: workspacePath required');
-    const max = input.max ?? 500;
+    const max = Math.max(1, Number(input.max ?? LIST_DEFAULT_MAX) || LIST_DEFAULT_MAX);
+    const dir = typeof input.dir === 'string' && input.dir.trim() ? input.dir.trim() : '.';
     const out: string[] = [];
-    // Never follows symlinks (files or directories); skips git metadata.
-    await walkWorkspace(
-      ctx.workspacePath,
-      input.dir ?? '.',
-      async (rel) => {
-        if (out.length >= max) return false;
-        out.push(rel);
-        return out.length < max;
-      },
-      { skipDirs: SKIP_DIRS },
-    );
+    let truncated = false;
+    try {
+      // Never follows symlinks (files or directories); skips git metadata.
+      await walkWorkspace(
+        ctx.workspacePath,
+        dir,
+        async (rel) => {
+          if (out.length >= max) {
+            truncated = true;
+            return false;
+          }
+          out.push(rel);
+          return true;
+        },
+        { skipDirs: SKIP_DIRS },
+      );
+    } catch (err) {
+      if (isMissingPathError(err)) {
+        const note = await describeMissingPath(ctx.workspacePath, dir, { skipDirs: SKIP_DIRS });
+        return { output: { paths: [], exists: false, note }, brief: `${normalizeWorkspaceRel(dir)} not found` };
+      }
+      if ((err as { details?: { code?: unknown } })?.details?.code === 'not_dir') {
+        const note = `${normalizeWorkspaceRel(dir)} is a file, not a folder. Read it with repo.read_file, or list its folder instead.`;
+        return { output: { paths: [], exists: true, note }, brief: `${normalizeWorkspaceRel(dir)} is a file` };
+      }
+      throw err;
+    }
+    if (out.length === 0) {
+      const note = `${normalizeWorkspaceRel(dir) || 'The repository'} exists but has no files (it is empty, or holds only skipped folders such as node_modules, dist, .next or symlinks).`;
+      return { output: { paths: [], exists: true, note }, brief: '0 paths (empty folder)' };
+    }
+    if (truncated) {
+      const note = `Stopped at ${max} paths; there are more. List a sub-folder with \`dir\`, raise \`max\`, or use repo.search.`;
+      return { output: { paths: out, truncated: true, note }, brief: `${out.length} paths (truncated)` };
+    }
     return { output: { paths: out }, brief: `${out.length} paths` };
   },
 };
 
 const repoSearch: AnySkill = {
   name: 'repo.search',
-  description: 'Search file contents for a literal substring or regex.',
+  description:
+    'Search file contents line by line; returns path, line number and a preview per hit. By default `query` is a literal, case-insensitive substring. Set `regex: true` for a JavaScript regular expression (case-sensitive unless `ignore_case: true`); a leading (?i), (?m) or (?s) is accepted as a flag. Escape literal ( ) [ ] { } . * + ? | \\ in regex mode, or search literally instead. An invalid pattern returns an error that says how to fix it.',
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string' },
+      query: { type: 'string', minLength: 1 },
       regex: { type: 'boolean' },
-      max: { type: 'integer' },
+      ignore_case: { type: 'boolean' },
+      max: { type: 'integer', minimum: 1 },
     },
     required: ['query'],
     additionalProperties: false,
@@ -208,11 +271,16 @@ const repoSearch: AnySkill = {
   capabilities: ['fs.read'],
   async execute(input: any, ctx) {
     if (!ctx.workspacePath) throw new ValidationError('repo.search: workspacePath required');
+    if (typeof input.query !== 'string' || input.query.length === 0) {
+      throw new ValidationError('repo.search: query must be a non-empty string');
+    }
     const ws = ctx.workspacePath;
     const max = input.max ?? 200;
+    // Literal search stays case-insensitive by default; regex search is
+    // case-sensitive unless asked (or the pattern starts with `(?i)`).
     const re = input.regex
-      ? new RegExp(input.query, 'm')
-      : new RegExp(escapeRegex(input.query), 'i');
+      ? compileSearchRegex(input.query, { ignoreCase: input.ignore_case === true })
+      : new RegExp(escapeRegex(input.query), input.ignore_case === false ? '' : 'i');
     const matches: { path: string; line: number; preview: string }[] = [];
     await walkWorkspace(
       ws,
@@ -237,6 +305,10 @@ const repoSearch: AnySkill = {
       },
       { skipDirs: SKIP_DIRS },
     );
+    if (matches.length === 0 && !input.regex && looksLikeRegex(input.query)) {
+      const note = 'No hits. The query was searched as literal text; set regex: true if it is a pattern.';
+      return { output: { matches, note }, brief: '0 hits (literal search)' };
+    }
     return { output: { matches }, brief: `${matches.length} hits` };
   },
 };
@@ -435,6 +507,10 @@ function readWorkspaceMeta(ctx: any): {
     | undefined;
   if (!cfg) throw new ValidationError('skill config missing repoMeta');
   return cfg;
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
 }
 
 function escapeRegex(s: string): string {

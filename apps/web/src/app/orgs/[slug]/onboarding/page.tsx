@@ -153,14 +153,18 @@ async function createSeedGoalAndRunAction(formData: FormData) {
   const goal = String(formData.get('goal') ?? '').trim();
   if (!slug || !projectSlug || !goal) return;
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/intent-inbox`, {
+  const created = await api<{ id?: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/intent-inbox`, {
     method: 'POST',
     body: JSON.stringify({ body: goal }),
     session,
-  }).catch(() => undefined);
+  }).catch(() => null);
   const r = await api<{ runId: string }>(
     `/v1/orgs/${slug}/projects/${projectSlug}/runs`,
-    { method: 'POST', body: JSON.stringify({}), session },
+    {
+      method: 'POST',
+      body: JSON.stringify(created?.id ? { intentId: created.id } : {}),
+      session,
+    },
   ).catch(() => null);
   if (r?.runId) {
     redirect(`/orgs/${slug}/projects/${projectSlug}/runs/${r.runId}`);
