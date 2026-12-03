@@ -34,6 +34,12 @@ import {
   webSearchBinding,
   webSearchRequests,
 } from './web-search.js';
+import {
+  serverToolCalls,
+  unfinishedServerToolCalls,
+  type PendingServerToolUse,
+  type ServerToolCallRecord,
+} from './server-tools.js';
 
 export interface RunCtx {
   organizationId: string;
@@ -188,6 +194,49 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   let toolCallSeq = 0;
   // Per-step use counts for skills bound with `config.maxUses`.
   const usesBySkill = new Map<string, number>();
+  // Server tool uses (web search) whose result hasn't arrived yet; a
+  // `pause_turn` reply can end on one and the next turn carries the result.
+  const pendingServerTools = new Map<string, PendingServerToolUse>();
+
+  // Record Anthropic server tool calls (web search / fetch) like client
+  // skill calls: a ToolCall row plus an AGENT_TOOL_CALL event, so the
+  // Story tab and raw log show them. They ran inside the model turn, so
+  // they take the turn's start/end times. Their cost is already in the
+  // turn's usdEstimate (web search requests from usage.server_tool_use).
+  const recordServerToolCalls = async (
+    records: ServerToolCallRecord[],
+    startedAt: Date,
+    finishedAt: Date,
+  ): Promise<void> => {
+    for (const r of records) {
+      await ctx.recordToolCall({
+        sequence: ++toolCallSeq,
+        skillName: r.skillName,
+        input: r.input,
+        output: r.output,
+        isError: r.isError,
+        sideEffectClass: 'read',
+        startedAt,
+        finishedAt,
+      });
+      await ctx.eventlog.emit({
+        organizationId: ctx.organizationId,
+        projectId: ctx.projectId,
+        dailyRunId: ctx.runId,
+        workflowRunId: ctx.workflowRunId,
+        agentStepId: ctx.agentStepId,
+        changesetId: ctx.changesetId ?? null,
+        type: 'AGENT_TOOL_CALL',
+        actor: { kind: 'agent', id: ctx.agentStepId, agentKind: ctx.agent.kind },
+        payload: {
+          name: r.skillName,
+          brief: (r.output.brief as string | undefined) ?? (r.isError ? 'error' : 'ok'),
+          isError: r.isError,
+          server: true,
+        },
+      });
+    }
+  };
 
   const agentNode = async (state: State): Promise<Partial<State>> => {
     if (abortSignal.aborted) {
@@ -258,6 +307,11 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       latencyMs,
       usdEstimate: usd,
     });
+    await recordServerToolCalls(
+      serverToolCalls(aiMessage.content, pendingServerTools),
+      new Date(startedAt),
+      new Date(startedAt + latencyMs),
+    );
 
     return {
       messages: [aiMessage],
@@ -434,6 +488,11 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   })) as State;
 
   const transcript = serializeTranscript(final.messages);
+  const unfinished = unfinishedServerToolCalls(pendingServerTools);
+  if (unfinished.length > 0) {
+    const now = new Date();
+    await recordServerToolCalls(unfinished, now, now);
+  }
 
   if (final.outcome) return { ...final.outcome, transcript };
 

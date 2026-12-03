@@ -115,6 +115,45 @@ describe('skill summarizers', () => {
     ).toEqual(['Searched the web 3 times (“bulk order shipping rates” and 2 more)']);
   });
 
+  it("shows Anthropic's server-side web searches and fetches the agent loop records", () => {
+    // Shapes written by agent-runtime's server-tools.ts.
+    const search = call(
+      'web.search',
+      { query: 'example widget release notes' },
+      {
+        output: {
+          query: 'example widget release notes',
+          resultCount: 2,
+          results: [{ url: 'https://example.com/a', title: 'A' }, { url: 'https://example.org/b', title: 'B' }],
+        },
+        brief: '2 results',
+      },
+    );
+    const [one] = summarizeActivity([search]);
+    expect(one).toMatchObject({ text: 'Searched the web for “example widget release notes”', note: '2 results' });
+
+    const failedSearch = call(
+      'web.search',
+      { query: 'example widget hooks' },
+      { error: 'max_uses_exceeded', brief: 'error: max_uses_exceeded' },
+      { isError: true },
+    );
+    const [two] = summarizeActivity([search, failedSearch]);
+    expect(two!.items.map((i) => [i.note, i.failed])).toEqual([
+      ['2 results', false],
+      ['max uses exceeded', true],
+    ]);
+
+    const [fetched] = summarizeActivity([
+      call(
+        'web.fetch',
+        { url: 'https://example.com/widgets/3.0' },
+        { output: { url: 'https://example.com/widgets/3.0', title: 'Widget 3.0' }, brief: 'fetched' },
+      ),
+    ]);
+    expect(fetched).toMatchObject({ text: 'Opened example.com/widgets/3.0', href: 'https://example.com/widgets/3.0' });
+  });
+
   it('lists folders and fetched sites', () => {
     expect(
       texts([call('repo.list_paths', { dir: 'src' }, ok('2 paths', { paths: ['a', 'b'] }))]),
