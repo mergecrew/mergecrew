@@ -43,6 +43,9 @@ export function describeTool(name: string | undefined, brief?: string, isError?:
     text = msg ? `committing “${clip(msg, 60)}”` : 'committing the changes';
   } else if (n === 'web.search') {
     text = 'searching the web';
+  } else if (n === 'web.fetch') {
+    // Anthropic's server-side web fetch; its brief is just "fetched".
+    text = 'reading a web page';
   } else if (n === 'web.fetch_url') {
     const url = firstMatch(/(https?:\/\/\S+)/, brief);
     const host = url ? hostOf(url) : null;

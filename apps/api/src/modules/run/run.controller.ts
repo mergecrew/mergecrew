@@ -27,8 +27,12 @@ export class RunController {
 
   @Post()
   @RequireRole('operator')
-  async runNow(@Param('projectSlug') projectSlug: string) {
-    return this.runs.runNow(projectSlug);
+  async runNow(
+    @Param('projectSlug') projectSlug: string,
+    @Body() body?: { intentId?: string },
+  ) {
+    const intentId = typeof body?.intentId === 'string' && body.intentId ? body.intentId : undefined;
+    return this.runs.runNow(projectSlug, { intentId });
   }
 
   @Get(':runId')

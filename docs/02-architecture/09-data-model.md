@@ -192,7 +192,14 @@ create table daily_runs (
   started_at timestamptz,
   finished_at timestamptz,
   status daily_run_status not null default 'pending',
-  metadata jsonb not null default '{}'::jsonb
+  metadata jsonb not null default '{}'::jsonb,
+  -- The task the run works on. Set when the run is created or started:
+  -- the task a "Run now" was clicked on, else the oldest queued task when
+  -- the run has a Planner / PM to claim it. Updated when the claim lands
+  -- on a different task. Null for runs with no task.
+  task_title text,
+  task_goal text,                            -- the task text after its title, capped
+  task_intent_id uuid                        -- intent_inbox_items.id (no FK)
 );
 
 create table workflow_runs (

@@ -75,6 +75,9 @@ export interface StoryInput {
     startedAt: string | null;
     finishedAt: string | null;
     metadata?: Record<string, unknown> | null;
+    /** The task saved on the run: its title and goal. */
+    taskTitle?: string | null;
+    taskGoal?: string | null;
   };
   workflows: StoryWorkflow[];
   intent?: StoryIntent | null;
