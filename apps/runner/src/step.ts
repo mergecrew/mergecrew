@@ -34,6 +34,7 @@ import {
 import { parseTestOutput, mergeIntoSummary } from './test-summary.js';
 import { computeRiskChip, type RiskLevel } from './risk-chip.js';
 import { Eventlog } from '@mergecrew/eventlog';
+import { defaultConfig } from '@mergecrew/config-yaml';
 import {
   CapabilityRouter,
   CircuitBreaker,
@@ -248,10 +249,11 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const cfg = (lc?.parsed ?? {}) as MergecrewConfig;
   // Resolution order: lifecycle agents → stock fallback (planner/coder/
   // reviewer for careful-profile projects whose lifecycle YAML doesn't
-  // define them) → empty stub for V1 single-agent agentRefs like
-  // 'discovery'/'pm'/etc. Keeping all three in one place so the runner
-  // never has to know about graphProfile directly.
-  const agentDef = (resolveAgentByRef(cfg.agents, agentRef) ?? {
+  // define them) → the default roster's definition for built-in refs
+  // like 'discovery'/'pm' (saved lifecycles are stored as written, not
+  // merged with the default) → empty stub. Keeping all of it in one
+  // place so the runner never has to know about graphProfile directly.
+  const agentDef = (resolveAgentByRef(cfg.agents, agentRef) ?? defaultConfig().agents[agentRef] ?? {
     kind: agentRef,
     skills: [],
     do_not_touch: [],

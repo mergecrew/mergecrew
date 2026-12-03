@@ -4,7 +4,6 @@ import {
   stringifyMergecrewConfig,
   defaultConfig,
   DEFAULT_MERGECREW_YAML,
-  mergeWithDefault,
 } from '@mergecrew/config-yaml';
 import {
   AgentDefinition,
@@ -60,10 +59,18 @@ export class LifecycleService {
     );
   }
 
+  /**
+   * Replace the project's lifecycle with the YAML the user sent. Stored
+   * exactly as validated: the built-in default workflows and agents are
+   * not merged in (they only seed a project that has no lifecycle yet,
+   * see `current`), so a custom lifecycle saves and reads back as-is.
+   */
   async upsertFromYaml(projectSlug: string, yaml: string) {
+    if (typeof yaml !== 'string' || yaml.trim().length === 0) {
+      throw new ValidationError('yaml must be a non-empty string');
+    }
     const { parsed } = parseMergecrewYaml(yaml);
-    const merged = mergeWithDefault(parsed);
-    return this.writeNewVersion(projectSlug, merged, yaml);
+    return this.writeNewVersion(projectSlug, parsed, yaml);
   }
 
   /** Apply an org-level template as a new version of the project's lifecycle. */
