@@ -390,9 +390,10 @@ const probeServer = startProbeServer({ port: probePort, redis: conn, logger });
 driverPromise
   .then(async (d) => {
     // Orphan sandbox sweep (#831). If the previous supervisor crashed
-    // mid-step, its sandbox containers are still around — `docker ps -a`
-    // them and `docker rm -f` anything `mergecrew-*` older than 1h. No-op
-    // for non-docker drivers.
+    // mid-step, its sandbox containers are still around — remove our
+    // labelled `mergecrew-*` containers that exited (or never started)
+    // more than 1h ago; running ones are never touched. It warn-logs and
+    // carries on when the Docker CLI fails. No-op for non-docker drivers.
     if (d instanceof DockerDriver) {
       await d.purgeOrphans().catch((err) =>
         logger.warn(
