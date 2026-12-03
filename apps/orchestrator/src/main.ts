@@ -9,6 +9,8 @@ import { HeartbeatSweeper } from './heartbeat-sweeper.js';
 import { markTick, startObservabilityServer } from './observability.js';
 import { withSystem } from '@mergecrew/db';
 import { downgradeUntrustedBuiltinProfiles } from './runner-trust.js';
+import { ISSUES_QUEUE, runReconcileJob } from './github-issue-sync.js';
+import { syncRunIssueComments } from './issue-run-comments.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -23,6 +25,7 @@ const conn = new IORedis(url, { maxRetriesPerRequest: null });
 const pubsub = new RedisPubSub(url);
 const fanoutQueue = new Queue('webhook.fanout', { connection: conn });
 const outboundQueue = new Queue('webhook.outbound', { connection: conn });
+const issuesQueue = new Queue(ISSUES_QUEUE, { connection: conn });
 const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 
 const orchestrator = new Orchestrator({ connection: conn, eventlog, logger });
@@ -56,6 +59,21 @@ const webhookWorker = new Worker(
   'webhook.inbound',
   async (job: Job) => orchestrator.handleWebhook(job.name, job.data),
   { connection: conn, concurrency: 8 },
+);
+
+// Issues as the backlog: worker-cron's periodic reconcile pass (one
+// GitHub list call per project, no LLM calls) and the run ↔ issue
+// comments (enqueued by the eventlog fanout). Concurrency 1 keeps the
+// GitHub traffic gentle and serializes a run's comment updates;
+// webhooks are handled on webhook.inbound.
+const issuesWorker = new Worker(
+  ISSUES_QUEUE,
+  async (job: Job) => {
+    if (job.name === 'reconcile') return runReconcileJob(job.data, { logger, redis: conn });
+    if (job.name === 'run-comments') return syncRunIssueComments(job.data, { logger });
+    return null;
+  },
+  { connection: conn, concurrency: 1 },
 );
 
 const stepReplyWorker = new Worker(
@@ -104,7 +122,7 @@ const outboundWebhookWorker = new Worker<OutboundJob>(
 // matching webhooks and enqueues per-webhook delivery jobs onto outbound.
 const fanoutWorker = new Worker<FanoutPayload>(
   'webhook.fanout',
-  async (job) => handleFanout(job.data, outboundQueue, logger),
+  async (job) => handleFanout(job.data, outboundQueue, logger, issuesQueue),
   { connection: conn, concurrency: 4 },
 );
 
@@ -168,6 +186,7 @@ async function shutdown() {
     gateWorker.close(),
     rateWorker.close(),
     webhookWorker.close(),
+    issuesWorker.close(),
     stepReplyWorker.close(),
     orgCapWaitWorker.close(),
     digestWorker.close(),
@@ -177,6 +196,7 @@ async function shutdown() {
     fanoutWorker.close(),
     fanoutQueue.close(),
     outboundQueue.close(),
+    issuesQueue.close(),
     runnerQueue.close(),
     pubsub.close(),
     conn.quit(),

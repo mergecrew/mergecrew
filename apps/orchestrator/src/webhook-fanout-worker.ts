@@ -4,6 +4,7 @@ import type { Queue } from 'bullmq';
 import type { Logger } from 'pino';
 import type { OutboundJob } from './outbound-webhook-worker.js';
 import { dispatchAlertForEvent } from './alert-dispatch.js';
+import { RUN_COMMENT_EVENTS } from './issue-run-comments.js';
 
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 
@@ -22,6 +23,8 @@ export async function handleFanout(
   job: FanoutPayload,
   outboundQueue: Queue<OutboundJob>,
   logger: Logger,
+  /** `github.issues`: run ↔ issue comments for issue-backed tasks. */
+  issuesQueue?: Pick<Queue, 'add'>,
 ): Promise<void> {
   const result = await withTenant(job.organizationId, async (tx) => {
     const event = await tx.timelineEvent.findUnique({
@@ -53,6 +56,21 @@ export async function handleFanout(
       'alert.dispatch_failed',
     ),
   );
+
+  // Issues as the backlog: a run claimed an issue-backed task, or a run
+  // ended badly. The job checks whether the run has any such task (one
+  // query) and comments on the issue once per run.
+  if (issuesQueue && result.event.dailyRunId && RUN_COMMENT_EVENTS.has(job.eventType)) {
+    await issuesQueue
+      .add(
+        'run-comments',
+        { organizationId: job.organizationId, runId: result.event.dailyRunId },
+        { jobId: `run-comments:${job.eventId}`, removeOnComplete: 1000, removeOnFail: 1000 },
+      )
+      .catch((err) =>
+        logger.warn({ err: (err as Error)?.message ?? String(err), eventId: job.eventId }, 'issue comment enqueue failed'),
+      );
+  }
 
   const matches = result.webhooks.filter((w) => {
     const events = (w.events as string[]) ?? [];

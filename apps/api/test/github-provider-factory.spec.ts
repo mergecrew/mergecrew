@@ -56,6 +56,7 @@ describe('GitHub App provider construction', () => {
       'apps/api/src/common/github-providers.ts', // githubProviderForOrg: installationAuthorizer(org)
       'apps/api/src/modules/webhook/github-webhook.controller.ts', // parse-only, deny-all authorizer
       'apps/dogfood-smoke/src/main.ts', // operator CLI, pinned to $INSTALLATION_ID
+      'apps/orchestrator/src/github-issue-client.ts', // installationAuthorizerForOrg(project org)
       'apps/orchestrator/src/lifecycle-sync.ts', // installationAuthorizerForOrg(run org)
       'apps/runner/src/step.ts', // installationAuthorizerForOrg(run org)
       'packages/adapters-vcs/src/github.ts', // definition

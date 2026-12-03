@@ -253,6 +253,7 @@ const ISSUE_URL_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+/g;
 
 function issueLinks(input: StoryInput, steps: StoryAgentStep[]): StoryLink[] {
   const urls: string[] = [];
+  if (input.intent?.issueUrl) urls.push(input.intent.issueUrl);
   if (input.intent?.body) urls.push(...(input.intent.body.match(ISSUE_URL_RE) ?? []));
   for (const s of steps) {
     for (const c of s.toolCalls) {

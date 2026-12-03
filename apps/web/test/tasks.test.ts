@@ -5,6 +5,7 @@ import {
   contextValue,
   crumbs,
   searchTree,
+  taskIssueLink,
   taskStatus,
   type RepoTreeEntry,
 } from '../src/lib/tasks';
@@ -59,5 +60,24 @@ describe('taskStatus', () => {
     expect(taskStatus('picked_up', 'done')).toMatchObject({ label: 'Done', kind: 'low' });
     expect(taskStatus('picked_up', 'failed')).toMatchObject({ label: 'Run failed', kind: 'high' });
     expect(taskStatus('picked_up', null).label).toBe('Picked up');
+  });
+});
+
+describe('issue-backed tasks', () => {
+  it('says why the issue sync cancelled a task', () => {
+    expect(taskStatus('cancelled', null, 'issue_closed').hint).toMatch(/issue was closed/);
+    expect(taskStatus('cancelled', null, 'issue_not_approved').hint).toMatch(/approval label was removed/);
+    expect(taskStatus('cancelled', null, 'user').hint).toBe('Withdrawn before a run picked it up.');
+  });
+
+  it('links only https GitHub issue URLs', () => {
+    expect(taskIssueLink({ issueUrl: 'https://github.com/acme/web/issues/4', issueNumber: 4 })).toEqual({
+      href: 'https://github.com/acme/web/issues/4',
+      number: 4,
+    });
+    expect(taskIssueLink({ issueUrl: 'https://github.com/acme/web/issues/9' })?.number).toBe(9);
+    expect(taskIssueLink({ issueUrl: 'javascript:alert(1)' })).toBeNull();
+    expect(taskIssueLink({ issueUrl: 'https://evil.example/acme/web/issues/4' })).toBeNull();
+    expect(taskIssueLink({ issueUrl: null })).toBeNull();
   });
 });

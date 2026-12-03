@@ -1,3 +1,5 @@
+import { safeVcsUrl } from './pr-links';
+
 /**
  * Pure helpers for the project Tasks page: browsing / searching the repo
  * tree in the context picker, and describing a task's status in plain words.
@@ -64,11 +66,21 @@ export type TaskStatusView = {
 };
 
 /** Plain-words status for a task row, from the task and its run. */
-export function taskStatus(status: string, runStatus?: string | null): TaskStatusView {
+export function taskStatus(status: string, runStatus?: string | null, cancelReason?: string | null): TaskStatusView {
   if (status === 'queued') {
     return { label: 'Queued', kind: 'medium', hint: 'Waiting for the next run to pick it up.' };
   }
   if (status === 'cancelled') {
+    if (cancelReason === 'issue_closed') {
+      return { label: 'Cancelled', kind: 'neutral', hint: 'The GitHub issue was closed before a run picked it up.' };
+    }
+    if (cancelReason === 'issue_not_approved') {
+      return {
+        label: 'Cancelled',
+        kind: 'neutral',
+        hint: 'The approval label was removed from the GitHub issue before a run picked it up.',
+      };
+    }
     return { label: 'Cancelled', kind: 'neutral', hint: 'Withdrawn before a run picked it up.' };
   }
   if (status === 'picked_up') {
@@ -91,4 +103,15 @@ export function taskStatus(status: string, runStatus?: string | null): TaskStatu
     return { label: 'Picked up', kind: 'neutral', hint: 'A run took this task.' };
   }
   return { label: status, kind: 'neutral', hint: '' };
+}
+
+/** The GitHub issue a task came from, when it has a safe https link. */
+export function taskIssueLink(task: {
+  issueUrl?: string | null;
+  issueNumber?: number | null;
+}): { href: string; number: number | null } | null {
+  const href = safeVcsUrl(task.issueUrl);
+  if (!href) return null;
+  const n = task.issueNumber ?? Number(/\/issues\/(\d+)/.exec(href)?.[1]);
+  return { href, number: Number.isInteger(n) && n > 0 ? n : null };
 }

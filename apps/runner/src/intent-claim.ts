@@ -1,5 +1,12 @@
 import { withTenant } from '@mergecrew/db';
-import { INTENT_STATUS_PICKED_UP, INTENT_STATUS_QUEUED, runTaskColumns } from '@mergecrew/domain';
+import type { Logger } from 'pino';
+import type { Eventlog } from '@mergecrew/eventlog';
+import {
+  INTENT_STATUS_PICKED_UP,
+  INTENT_STATUS_QUEUED,
+  parseIssueSourceKey,
+  runTaskColumns,
+} from '@mergecrew/domain';
 
 export interface ClaimedIntent {
   id: string;
@@ -131,4 +138,39 @@ export function contextPathsInstruction(contextPaths: string[]): string {
     " source of truth for the task's requirements. If a path no longer exists, say so in the plan" +
     ' and carry on.'
   );
+}
+
+/**
+ * A run just claimed a task that came from a GitHub issue: emit
+ * `TASK_CLAIMED` so the orchestrator comments on the issue (once per run)
+ * with a link to the run. Other tasks emit nothing. Never fails the step.
+ */
+export async function announceIssueClaim(opts: {
+  intent: Pick<ClaimedIntent, 'id' | 'sourceKey'>;
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  workflowRunId: string;
+  stepId: string;
+  eventlog: Pick<Eventlog, 'emit'>;
+  logger: Pick<Logger, 'warn'>;
+}): Promise<boolean> {
+  const issue = parseIssueSourceKey(opts.intent.sourceKey);
+  if (!issue) return false;
+  try {
+    await opts.eventlog.emit({
+      organizationId: opts.organizationId,
+      projectId: opts.projectId,
+      dailyRunId: opts.runId,
+      workflowRunId: opts.workflowRunId,
+      agentStepId: opts.stepId,
+      type: 'TASK_CLAIMED',
+      actor: { kind: 'system' },
+      payload: { intentId: opts.intent.id, issueNumber: issue.number },
+    });
+    return true;
+  } catch (err) {
+    opts.logger.warn({ err: (err as Error)?.message, intentId: opts.intent.id }, 'task-claimed event failed');
+    return false;
+  }
 }

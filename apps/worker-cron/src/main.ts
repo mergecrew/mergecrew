@@ -13,6 +13,7 @@ import { installPingTick } from './install-ping-tick.js';
 import { metricsRollupTick } from './metrics-rollup-tick.js';
 import { sloEvaluatorTick } from './slo-evaluator-tick.js';
 import { startProbeServer } from './probe-server.js';
+import { ISSUES_QUEUE, isNewSlot, issueReconcileIntervalMs, issueReconcileTick } from './issue-reconcile-tick.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -27,6 +28,7 @@ const conn = new IORedis(url, { maxRetriesPerRequest: null });
 const queue = new Queue('run.due', { connection: conn });
 const digestQueue = new Queue('digest.dispatch', { connection: conn });
 const fanoutQueue = new Queue('webhook.fanout', { connection: conn });
+const issuesQueue = new Queue(ISSUES_QUEUE, { connection: conn });
 const pubsub = new RedisPubSub(url);
 const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 
@@ -182,6 +184,7 @@ async function shutdown() {
   await queue.close();
   await digestQueue.close();
   await fanoutQueue.close();
+  await issuesQueue.close();
   await pubsub.close();
   await conn.quit();
   process.exit(0);
@@ -200,6 +203,19 @@ function maybeRunRetention(): void {
   lastRetentionDay = today;
   auditRetentionTick({ logger }).catch((err) =>
     logger.error({ err: String(err?.message ?? err) }, 'audit-retention-tick failed'),
+  );
+}
+
+// Issues as the backlog: one reconcile pass per project per interval
+// (default 15 min) to catch missed webhooks. GitHub list calls only.
+const ISSUE_RECONCILE_MS = issueReconcileIntervalMs();
+let lastIssueSlot: number | null = null;
+function maybeReconcileIssues(): void {
+  const now = new Date();
+  if (!isNewSlot(lastIssueSlot, now, ISSUE_RECONCILE_MS)) return;
+  lastIssueSlot = Math.floor(now.getTime() / ISSUE_RECONCILE_MS);
+  issueReconcileTick({ queue: issuesQueue, logger, now, intervalMs: ISSUE_RECONCILE_MS }).catch((err) =>
+    logger.error({ err: String(err?.message ?? err) }, 'issue-reconcile-tick failed'),
   );
 }
 
@@ -225,6 +241,7 @@ setInterval(() => {
     logger.error({ err: String(err?.message ?? err) }, 'slo-evaluator-tick failed'),
   );
   maybeRunRetention();
+  maybeReconcileIssues();
 }, TICK_MS);
 // First tick at startup
 tick().catch((err) => logger.error({ err: String(err?.message ?? err) }, 'initial tick failed'));
@@ -247,3 +264,4 @@ sloEvaluatorTick({ eventlog, logger }).catch((err) =>
   logger.error({ err: String(err?.message ?? err) }, 'initial slo-evaluator-tick failed'),
 );
 maybeRunRetention();
+maybeReconcileIssues();

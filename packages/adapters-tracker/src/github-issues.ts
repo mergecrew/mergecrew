@@ -10,6 +10,7 @@ import type {
   Issue,
   IssueDetail,
   ListIssuesQuery,
+  RawGitHubIssue,
   TrackerProvider,
 } from './types.js';
 
@@ -139,6 +140,59 @@ export class GitHubIssuesProvider implements TrackerProvider {
     };
   }
 
+  /**
+   * Issues (not pull requests) updated at or after `since`, any state,
+   * least recently updated first (so a caller can resume after a full
+   * page). One request; NOT trust-filtered: the
+   * caller gates each issue (see `issueQueueVerdict` in
+   * `@mergecrew/domain`) before acting on it.
+   */
+  async listIssuesUpdatedSince(since: Date, perPage = 100): Promise<RawGitHubIssue[]> {
+    const r = await this.kit.issues.listForRepo({
+      owner: this.owner,
+      repo: this.name,
+      state: 'all',
+      sort: 'updated',
+      direction: 'asc',
+      since: since.toISOString(),
+      per_page: Math.max(1, Math.min(perPage, 100)),
+    });
+    return (r.data as RawGitHubIssue[]).filter((i) => !i.pull_request);
+  }
+
+  /**
+   * The issue as it is now, NOT trust-filtered. Null when it is gone
+   * (404 / 410), is a pull request, or now lives in another repo (a
+   * transferred issue redirects there). Other API errors throw.
+   */
+  async getIssueRaw(number: number): Promise<RawGitHubIssue | null> {
+    let data: any;
+    try {
+      data = (await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })).data;
+    } catch (err: any) {
+      if (err?.status === 404 || err?.status === 410) return null;
+      throw err;
+    }
+    if (!data || data.pull_request) return null;
+    const repoUrl = String(data.repository_url ?? '').toLowerCase();
+    if (repoUrl && !repoUrl.endsWith(`/repos/${this.owner}/${this.name}`.toLowerCase())) return null;
+    return data as RawGitHubIssue;
+  }
+
+  async listOpenIssueTitles(max = 100): Promise<Array<{ id: string; title: string }>> {
+    const r = await this.kit.issues.listForRepo({
+      owner: this.owner,
+      repo: this.name,
+      state: 'open',
+      sort: 'created',
+      direction: 'desc',
+      per_page: Math.max(1, Math.min(max, 100)),
+    });
+    return (r.data as any[])
+      .filter((i) => !i.pull_request)
+      .map((i) => ({ id: String(i.number), title: String(i.title ?? '') }));
+  }
+
   async createIssue(input: CreateIssueInput): Promise<Issue> {
     const r = await this.kit.issues.create({
       owner: this.owner,
@@ -157,6 +211,20 @@ export class GitHubIssuesProvider implements TrackerProvider {
       createdAt: r.data.created_at,
       author: r.data.user?.login,
     };
+  }
+
+  /**
+   * Post a comment as the App and return its id. No trust check: for the
+   * issue sync's own run-status comments on issues it already queued.
+   */
+  async postComment(number: number, body: string): Promise<{ id: number }> {
+    const r = await this.kit.issues.createComment({ owner: this.owner, repo: this.name, issue_number: number, body });
+    return { id: r.data.id };
+  }
+
+  /** Replace the body of a comment the App posted. Throws on 404 (deleted). */
+  async editComment(commentId: number, body: string): Promise<void> {
+    await this.kit.issues.updateComment({ owner: this.owner, repo: this.name, comment_id: commentId, body });
   }
 
   async commentIssue(id: string, body: string): Promise<void> {

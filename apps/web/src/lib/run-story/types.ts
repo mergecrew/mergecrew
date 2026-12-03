@@ -52,6 +52,8 @@ export interface StoryWorkflow {
 export interface StoryIntent {
   body: string;
   sourceKey?: string | null;
+  /** Set on tasks queued from a GitHub issue. */
+  issueUrl?: string | null;
 }
 
 export interface StoryChangeset {
