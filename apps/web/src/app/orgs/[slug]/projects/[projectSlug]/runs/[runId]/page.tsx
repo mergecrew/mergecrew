@@ -10,13 +10,13 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
-import type { RunCostMetrics } from '@/lib/run-cost';
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, PageHead } from '@/components/ui';
 import { DensityToggle } from '@/components/density-toggle';
 import { densityClasses, getDensity } from '@/lib/preferences';
+import type { RunCostMetrics } from '@/lib/run-cost';
 import { LiveTimeline, ReplayTimeline } from './live-timeline';
 import { ForceCancelButton } from './cancel-button';
 import { DiscoveryDirectionsPicker, type DiscoveryDirection } from './discovery-directions-picker';
