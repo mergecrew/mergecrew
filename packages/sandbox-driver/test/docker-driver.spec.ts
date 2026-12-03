@@ -24,6 +24,7 @@ vi.mock('execa', () => ({
 }));
 
 import { DockerDriver, CONTAINER_WORKSPACE, SANDBOX_UID } from '../src/docker-driver.js';
+import { inspect2010, inspectCurrent, ZERO_TIME, type FixtureContainer } from './fixtures/docker-inspect.js';
 
 describe('DockerDriver', () => {
   let workspace: string;
@@ -370,57 +371,120 @@ describe('DockerDriver', () => {
   // ---------------------------------------------------------------
   // Orphan sweeper (#831). Verifies the supervisor-startup cleanup
   // pass that removes mergecrew-* containers left behind by a
-  // previous crashed runner.
+  // previous crashed runner, against both old (20.10) and current
+  // Docker CLI output.
   // ---------------------------------------------------------------
   describe('purgeOrphans', () => {
     const NOW = Date.parse('2026-06-01T12:00:00Z');
     const now = () => NOW;
+    const LABELS = { 'mergecrew.runId': 'run-1', 'mergecrew.projectId': 'p', 'mergecrew.organizationId': 'o' };
+    const hex = (n: number) => n.toString(16).padStart(64, 'a');
 
-    it('removes exited orphans older than maxAgeMs, skips recent ones', async () => {
-      // docker ps -a output: name<TAB>finishedAt<TAB>state
-      const output = [
-        // 2h old → eligible
-        'mergecrew-run-1-aaaa1111\t2026-06-01T10:00:00Z\texited',
-        // 30min old → recent, skipped
-        'mergecrew-run-2-bbbb2222\t2026-06-01T11:30:00Z\texited',
-        // 5h old → eligible
-        'mergecrew-run-3-cccc3333\t2026-06-01T07:00:00Z\texited',
-      ].join('\n');
-      execaResponses.push({ exitCode: 0, stdout: output });
-      // Two rm responses for the two eligible orphans.
+    const mixed = (): FixtureContainer[] => [
+      // exited 2h ago → removed
+      { id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'exited', created: '2026-06-01T09:00:00Z', finishedAt: '2026-06-01T10:00:00Z', labels: LABELS },
+      // exited 30 min ago → recent, kept
+      { id: hex(2), name: 'mergecrew-run-2-bbbb2222', status: 'exited', created: '2026-06-01T11:00:00Z', finishedAt: '2026-06-01T11:30:00Z', labels: LABELS },
+      // dead, FinishedAt unset → falls back to Created (5h ago) → removed
+      { id: hex(3), name: 'mergecrew-run-3-cccc3333', status: 'dead', created: '2026-06-01T07:00:00Z', finishedAt: ZERO_TIME, labels: LABELS },
+      // running (raced in after `ps`) → never touched
+      { id: hex(4), name: 'mergecrew-run-4-dddd4444', status: 'running', created: '2026-06-01T07:00:00Z', finishedAt: ZERO_TIME, labels: LABELS },
+      // our label but foreign name → not ours, kept
+      { id: hex(5), name: 'someone-else', status: 'exited', created: '2026-06-01T07:00:00Z', finishedAt: '2026-06-01T07:10:00Z', labels: LABELS },
+      // our name but no label → not ours, kept
+      { id: hex(6), name: 'mergecrew-lookalike', status: 'exited', created: '2026-06-01T07:00:00Z', finishedAt: '2026-06-01T07:10:00Z', labels: null },
+      // never started, created 3h ago → removed
+      { id: hex(7), name: 'mergecrew-run-7-eeee7777', status: 'created', created: '2026-06-01T09:00:00Z', finishedAt: ZERO_TIME, labels: LABELS },
+      // never started, created 5 min ago (a concurrent `docker run`) → kept
+      { id: hex(8), name: 'mergecrew-run-8-ffff8888', status: 'created', created: '2026-06-01T11:55:00Z', finishedAt: ZERO_TIME, labels: LABELS },
+    ];
+
+    function scriptSweep(inspectStdout: string, ids: string[], rmExitCodes: number[] = []) {
+      execaResponses.push({ exitCode: 0, stdout: ids.join('\n') + '\n' });
+      execaResponses.push({ exitCode: 0, stdout: inspectStdout });
+      for (const code of rmExitCodes) {
+        execaResponses.push({ exitCode: code, stdout: '', stderr: code ? 'Error: No such container' : '' });
+      }
+    }
+
+    for (const [label, render, withNanos] of [
+      ['Docker CLI 20.10', inspect2010, false],
+      ['current Docker CLI', inspectCurrent, true],
+    ] as const) {
+      it(`removes only finished sandbox containers past the grace period (${label})`, async () => {
+        const containers = mixed().map((c) =>
+          withNanos
+            ? {
+                ...c,
+                created: c.created.replace('Z', '.123456789Z'),
+                finishedAt: c.finishedAt === ZERO_TIME ? c.finishedAt : c.finishedAt.replace('Z', '.987654321Z'),
+              }
+            : c,
+        );
+        scriptSweep(render(containers), containers.map((c) => c.id), [0, 0, 0]);
+
+        const result = await driver.purgeOrphans({ now });
+
+        expect(result).toEqual({ candidates: 3, removed: 3, skippedRecent: 2 });
+        const rmCalls = execaCalls.filter((c) => c.args[0] === 'rm');
+        // Plain `docker rm <id>` — no -f, so a container restarted in the
+        // meantime makes rm fail instead of being killed.
+        expect(rmCalls.map((c) => c.args)).toEqual([
+          ['rm', hex(1)],
+          ['rm', hex(3)],
+          ['rm', hex(7)],
+        ]);
+      });
+    }
+
+    it('lists with flags every Docker CLI since 20.10 supports (no --format template)', async () => {
       execaResponses.push({ exitCode: 0, stdout: '' });
-      execaResponses.push({ exitCode: 0, stdout: '' });
-
-      const result = await driver.purgeOrphans({ now });
-
-      expect(result).toEqual({ candidates: 2, removed: 2, skippedRecent: 1 });
-      const rmCalls = execaCalls.filter((c) => c.args[0] === 'rm');
-      expect(rmCalls).toHaveLength(2);
-      expect(rmCalls[0]!.args).toEqual(['rm', '-f', 'mergecrew-run-1-aaaa1111']);
-      expect(rmCalls[1]!.args).toEqual(['rm', '-f', 'mergecrew-run-3-cccc3333']);
+      await driver.purgeOrphans({ now });
+      const ps = execaCalls[0]!;
+      expect(ps.args.slice(0, 4)).toEqual(['ps', '-a', '-q', '--no-trunc']);
+      expect(ps.args).not.toContain('--format');
+      expect(ps.args.join(' ')).not.toMatch(/FinishedAt/);
+      expect(ps.args).toEqual(
+        expect.arrayContaining(['label=mergecrew.runId', 'status=exited', 'status=dead', 'status=created']),
+      );
+      expect(ps.args).not.toContain('status=running');
     });
 
-    it('treats `created` state as eligible regardless of timestamp', async () => {
-      // `created` containers never started — partial `docker run` from
-      // a crashed runner. FinishedAt is the zero-time string docker
-      // emits when the container never finished. Should be removed.
-      const output = 'mergecrew-run-x-deadbeef\t0001-01-01T00:00:00Z\tcreated';
-      execaResponses.push({ exitCode: 0, stdout: output });
+    it('inspects candidates by full ID, as containers, in batches', async () => {
+      const ids = Array.from({ length: 120 }, (_, i) => hex(1000 + i));
+      execaResponses.push({ exitCode: 0, stdout: ids.join('\n') });
+      execaResponses.push({ exitCode: 0, stdout: '[]' });
+      execaResponses.push({ exitCode: 0, stdout: '[]' });
+      execaResponses.push({ exitCode: 0, stdout: '[]' });
+
+      await driver.purgeOrphans({ now });
+
+      const inspects = execaCalls.filter((c) => c.args[0] === 'inspect');
+      expect(inspects.map((c) => c.args.length - 3)).toEqual([50, 50, 20]);
+      expect(inspects[0]!.args.slice(0, 3)).toEqual(['inspect', '--type', 'container']);
+    });
+
+    it('uses partial inspect output when a container vanished between ps and inspect', async () => {
+      const gone = hex(99);
+      const c: FixtureContainer = {
+        id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'exited',
+        created: '2026-06-01T09:00:00Z', finishedAt: '2026-06-01T10:00:00Z', labels: LABELS,
+      };
+      execaResponses.push({ exitCode: 0, stdout: `${hex(1)}\n${gone}` });
+      execaResponses.push({ exitCode: 1, stdout: inspect2010([c]), stderr: `Error: No such container: ${gone}` });
       execaResponses.push({ exitCode: 0, stdout: '' });
 
       const result = await driver.purgeOrphans({ now });
 
-      expect(result.candidates).toBe(1);
-      expect(result.removed).toBe(1);
+      expect(result).toEqual({ candidates: 1, removed: 1, skippedRecent: 0 });
     });
 
     it('caps at maxRemovals when there are many orphans', async () => {
-      const rows: string[] = [];
-      for (let i = 0; i < 5; i += 1) {
-        rows.push(`mergecrew-run-${i}-aaaaaaaa\t2026-06-01T07:00:00Z\texited`);
-      }
-      execaResponses.push({ exitCode: 0, stdout: rows.join('\n') });
-      for (let i = 0; i < 3; i += 1) execaResponses.push({ exitCode: 0, stdout: '' });
+      const containers: FixtureContainer[] = Array.from({ length: 5 }, (_, i) => ({
+        id: hex(i + 1), name: `mergecrew-run-${i}-aaaaaaaa`, status: 'exited',
+        created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS,
+      }));
+      scriptSweep(inspectCurrent(containers), containers.map((c) => c.id), [0, 0, 0]);
 
       const result = await driver.purgeOrphans({ now, maxRemovals: 3 });
 
@@ -432,38 +496,78 @@ describe('DockerDriver', () => {
     it('continues on individual rm failure, warn-logs each', async () => {
       const warn = vi.fn();
       const d = new DockerDriver({ logger: { info: () => {}, warn, error: () => {} } });
-      execaResponses.push({
-        exitCode: 0,
-        stdout:
-          'mergecrew-run-a-aaaa1111\t2026-06-01T07:00:00Z\texited\n' +
-          'mergecrew-run-b-bbbb2222\t2026-06-01T07:00:00Z\texited',
-      });
-      execaResponses.push({ exitCode: 1, stdout: '', stderr: 'no such container' });
-      execaResponses.push({ exitCode: 0, stdout: '' });
+      const containers: FixtureContainer[] = [
+        { id: hex(1), name: 'mergecrew-run-a-aaaa1111', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
+        { id: hex(2), name: 'mergecrew-run-b-bbbb2222', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
+      ];
+      scriptSweep(inspect2010(containers), containers.map((c) => c.id), [1, 0]);
 
       const result = await d.purgeOrphans({ now });
 
       expect(result.candidates).toBe(2);
       expect(result.removed).toBe(1);
       expect(warn).toHaveBeenCalledWith(
-        'orphan sweep: docker rm -f failed',
+        'orphan sweep: docker rm failed',
         expect.objectContaining({ name: 'mergecrew-run-a-aaaa1111' }),
       );
     });
 
-    it('no-ops on empty `docker ps -a` output', async () => {
+    it('keeps containers whose age cannot be read and warns', async () => {
+      const warn = vi.fn();
+      const d = new DockerDriver({ logger: { info: () => {}, warn, error: () => {} } });
+      const c: FixtureContainer = {
+        id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'exited',
+        created: 'garbage', finishedAt: ZERO_TIME, labels: LABELS,
+      };
+      scriptSweep(inspect2010([c]), [c.id]);
+
+      const result = await d.purgeOrphans({ now });
+
+      expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
+      expect(execaCalls.filter((x) => x.args[0] === 'rm')).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('could not be read'),
+        expect.objectContaining({ event: 'runner.orphan_sweep_unknown_age', count: 1 }),
+      );
+    });
+
+    it('no-ops on empty `docker ps` output', async () => {
       execaResponses.push({ exitCode: 0, stdout: '' });
       const result = await driver.purgeOrphans({ now });
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
-      // Only the list call, no rm calls.
+      // Only the list call, no inspect / rm calls.
       expect(execaCalls).toHaveLength(1);
       expect(execaCalls[0]!.args[0]).toBe('ps');
     });
 
-    it('returns zero counts when `docker ps -a` itself fails', async () => {
-      execaResponses.push({ exitCode: 1, stdout: '', stderr: 'daemon down' });
-      const result = await driver.purgeOrphans({ now });
+    it('warns clearly and returns zero counts when `docker ps` fails', async () => {
+      const warn = vi.fn();
+      const d = new DockerDriver({ logger: { info: () => {}, warn, error: () => {} } });
+      execaResponses.push({
+        exitCode: 1,
+        stdout: '',
+        stderr: 'template: :1:14: executing "" at <.FinishedAt>: can\'t evaluate field FinishedAt',
+      });
+      const result = await d.purgeOrphans({ now });
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/docker ps failed; finished sandbox containers were NOT cleaned up/),
+        expect.objectContaining({ event: 'runner.orphan_sweep_failed', step: 'docker ps' }),
+      );
+    });
+
+    it('warns clearly when `docker inspect` output is not JSON', async () => {
+      const warn = vi.fn();
+      const d = new DockerDriver({ logger: { info: () => {}, warn, error: () => {} } });
+      execaResponses.push({ exitCode: 0, stdout: hex(1) });
+      execaResponses.push({ exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect' });
+      const result = await d.purgeOrphans({ now });
+      expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
+      expect(execaCalls.filter((x) => x.args[0] === 'rm')).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/docker inspect failed/),
+        expect.objectContaining({ event: 'runner.orphan_sweep_failed', step: 'docker inspect' }),
+      );
     });
   });
 });

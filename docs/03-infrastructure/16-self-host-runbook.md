@@ -239,6 +239,8 @@ docker exec <container-id> ip addr show               # --network none until Pha
 2. Restart the API and the orchestrator. At boot the orchestrator downgrades every `instance_builtin` profile of an org that is **not** listed to `none`, and it re-checks trust on every dispatch (an untrusted org's step fails closed with `runner_instance_builtin_untrusted_not_supported`).
 3. The org's runner-profile settings page now shows `instance-builtin` as a selectable option — re-select it if the boot-time check downgraded it. Server-side validation gates the PATCH endpoint and run-start on the same env, so a UI bypass attempt returns 403/400.
 
+**Trial stack (`docker-compose.full.yml`).** The seed creates the `demo` org with a fixed id (`DEMO_ORG_ID` in `packages/db/src/demo-org-seed.ts`) and the trial compose file defaults `MERGECREW_OWNER_ORG_ID` to it, so the demo can run on the built-in runner straight after `docker compose up`. The seed only writes `instance_builtin` for the demo org when its id is trusted; otherwise it writes `none` and logs how to trust it. A volume created before this change holds a demo org with a random id — `docker compose down -v` (or set `MERGECREW_OWNER_ORG_ID` to that org's id) to get a runnable demo.
+
 **Migrating from `*_SLUG`.** `MERGECREW_TRUSTED_ORG_SLUGS` and `MERGECREW_OWNER_ORG_SLUG` are no longer read (the orchestrator logs a warning when they are still set). Replace each slug with the matching `organizations.id` as above.
 
 **Verification.** `GET /api/v1/orgs/<slug>/runner-profile` returns `isTrustedForInstanceBuiltin: true` for trusted orgs and `false` otherwise.

@@ -1,7 +1,9 @@
-const getPullRequestStates = jest.fn();
+const getPullRequestSnapshots = jest.fn();
 jest.mock('@mergecrew/adapters-vcs', () => ({
   getGitHubAppCredentials: jest.fn(() => null),
-  createBoundGitHubProvider: jest.fn(() => ({ getPullRequestStates })),
+  createBoundGitHubProvider: jest.fn(() => ({ getPullRequestSnapshots })),
+  pullRequestStateOf: (pr: { state: string; isDraft: boolean }) =>
+    pr.state === 'open' && pr.isDraft ? 'draft' : pr.state,
 }));
 
 import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
@@ -78,26 +80,38 @@ const prRun = (id: string, prNumber: number) => ({
 describe('RunService.list', () => {
   beforeEach(() => {
     clearPrStateCache();
-    getPullRequestStates.mockReset();
+    getPullRequestSnapshots.mockReset();
     // Default: no GitHub App, so PR states fall back to the changeset status.
     (getGitHubAppCredentials as jest.Mock).mockReturnValue(null);
   });
 
   it('reads PR state from GitHub once per page and caches it', async () => {
     (getGitHubAppCredentials as jest.Mock).mockReturnValue({ appId: '1', privateKey: 'k' });
-    getPullRequestStates.mockResolvedValue(new Map([[31, 'merged'], [32, 'open']]));
-    const { svc } = makeService([prRun('r1', 31), prRun('r2', 32)]);
+    getPullRequestSnapshots.mockResolvedValue(
+      new Map([
+        [31, { number: 31, state: 'merged', isDraft: false }],
+        [32, { number: 32, state: 'open', isDraft: false }],
+        [33, { number: 33, state: 'open', isDraft: true }],
+      ]),
+    );
+    const { svc } = makeService([prRun('r1', 31), prRun('r2', 32), prRun('r3', 33)]);
     const first = await svc.list('widgets', {});
-    expect(first.items.map((r) => r.outcome.text)).toEqual(['Opened PR #31 · merged', 'Opened PR #32 · open']);
-    expect(getPullRequestStates).toHaveBeenCalledTimes(1);
-    expect(getPullRequestStates.mock.calls[0][1]).toEqual([31, 32]);
+    expect(first.items.map((r) => r.outcome.text)).toEqual([
+      'Opened PR #31 · merged',
+      'Opened PR #32 · open',
+      'Opened PR #33 · draft',
+    ]);
+    expect(getPullRequestSnapshots).toHaveBeenCalledTimes(1);
+    expect(getPullRequestSnapshots.mock.calls[0][1]).toEqual([31, 32, 33]);
+    // State only: no CI lookup for the runs list.
+    expect(getPullRequestSnapshots.mock.calls[0][2]).toEqual({ withChecks: false });
     await svc.list('widgets', {});
-    expect(getPullRequestStates).toHaveBeenCalledTimes(1);
+    expect(getPullRequestSnapshots).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to the recorded state when GitHub fails', async () => {
     (getGitHubAppCredentials as jest.Mock).mockReturnValue({ appId: '1', privateKey: 'k' });
-    getPullRequestStates.mockRejectedValue(new Error('403'));
+    getPullRequestSnapshots.mockRejectedValue(new Error('403'));
     const { svc } = makeService([prRun('r1', 31)]);
     const { items } = await svc.list('widgets', {});
     expect(items[0]!.prs[0]).toMatchObject({ state: null, label: 'deployed to dev' });
@@ -237,6 +251,27 @@ describe('RunService.list', () => {
     expect(findMany.mock.calls[1]![0]).toMatchObject({ take: 100, skip: 0 });
   });
 
+  it('titles a run from the task saved on it, with its goal, before anything else', async () => {
+    const { svc, stepFindMany } = makeService([
+      {
+        ...prRun('r1', 31),
+        taskTitle: 'Add a CSV export',
+        taskGoal: '## Why\n- finance asked for it\n- weekly',
+        intentsPicked: [{ body: 'Some other task', sourceKey: null }],
+      },
+      { ...prRun('r2', 32), changesets: [], taskTitle: 'Fix the footer', taskGoal: null },
+      { ...prRun('r3', 33), changesets: [], taskTitle: null, taskGoal: null },
+    ]);
+    const { items } = await svc.list('widgets', {});
+    expect(items.map((r) => [r.title, r.titleSource, r.goal])).toEqual([
+      ['Add a CSV export', 'task', 'Why finance asked for it weekly'],
+      ['Fix the footer', 'task', null],
+      [null, null, null],
+    ]);
+    // Only the run with no task and no change needs the plan lookup.
+    expect((stepFindMany.mock.calls[0] as any)[0].where.workflowRun.dailyRunId.in).toEqual(['r3']);
+  });
+
   it('filters by a known status and ignores unknown ones', async () => {
     const { svc, findMany } = makeService([]);
     await svc.list('widgets', { status: 'failed' });
@@ -262,6 +297,8 @@ describe('runListWhere', () => {
     expect(w.AND).toEqual([
       {
         OR: [
+          { taskTitle: { contains: 'login', mode: 'insensitive' } },
+          { taskGoal: { contains: 'login', mode: 'insensitive' } },
           { intentsPicked: { some: { body: { contains: 'login', mode: 'insensitive' } } } },
           { changesets: { some: { title: { contains: 'login', mode: 'insensitive' } } } },
         ],

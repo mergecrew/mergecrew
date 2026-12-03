@@ -5,6 +5,7 @@ import {
   prLabel,
   runAgents,
   runOutcome,
+  runGoal,
   runPrs,
   runTitle,
 } from './run-list';
@@ -46,6 +47,30 @@ describe('runTitle', () => {
     });
     expect(runTitle({ intents: [], planGoal: null, changesets: [pr(1)] })).toEqual({ title: 'change 1', source: 'change' });
     expect(runTitle({ intents: [], planGoal: null, changesets: [] })).toEqual({ title: null, source: null });
+  });
+
+  it('puts the task saved on the run first', () => {
+    expect(
+      runTitle({
+        taskTitle: 'Add a CSV export',
+        intents: [{ body: 'Fix the footer', sourceKey: null }],
+        planGoal: 'g',
+        changesets: [pr(1)],
+      }),
+    ).toEqual({ title: 'Add a CSV export', source: 'task' });
+    expect(runTitle({ taskTitle: '  ', intents: [], planGoal: 'g', changesets: [] })).toEqual({
+      title: 'g',
+      source: 'plan',
+    });
+  });
+});
+
+describe('runGoal', () => {
+  it('flattens the goal to one short line', () => {
+    expect(runGoal('## Why\n\n- finance asked\n- weekly')).toBe('Why finance asked weekly');
+    expect(runGoal(`${'word '.repeat(100)}`)!.length).toBeLessThanOrEqual(240);
+    expect(runGoal('  \n ')).toBeNull();
+    expect(runGoal(null)).toBeNull();
   });
 });
 

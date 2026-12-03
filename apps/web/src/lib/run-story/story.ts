@@ -387,10 +387,18 @@ export function buildRunStory(input: StoryInput, now: number = Date.now()): RunS
 
   const status = runStatusLabel(input.run.status);
   const live = LIVE_STATUSES.has(input.run.status) || steps.some((s) => s.live);
-  const task = input.intent?.body?.trim() || null;
+  const savedTitle = input.run.taskTitle?.trim() || null;
+  const savedGoal = input.run.taskGoal?.trim() || null;
+  // The full task text when the run picked one up; else what was saved
+  // on the run when it started (a run that stopped before claiming it).
+  const task =
+    input.intent?.body?.trim() ||
+    (savedTitle ? (savedGoal ? `${savedTitle}\n\n${savedGoal}` : savedTitle) : null);
   const prs = prLinks(input);
   const plan = steps.find((s) => s.result?.type === 'plan');
-  const title = task
+  const title = savedTitle
+    ? truncate(stripMarkdown(savedTitle), 90)
+    : task
     ? taskTitle(task)
     : input.changesets?.[0]?.title
       ? truncate(input.changesets[0].title, 90)
@@ -405,8 +413,9 @@ export function buildRunStory(input: StoryInput, now: number = Date.now()): RunS
       ? explainFailure(runDetail ? `${runReason}: ${runDetail}` : runReason)
       : null;
 
-  // The engine marks a run "done" even when an agent failed or the
-  // review loop gave up; say so instead of "Finished".
+  // A run that ended "done" with a failed agent is one recorded before
+  // the engine derived the final status from its steps; a run where the
+  // review loop gave up still ends "done". Say so instead of "Finished".
   const stoppedEarly =
     !live &&
     status.tone === 'positive' &&
