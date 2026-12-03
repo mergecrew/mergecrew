@@ -171,8 +171,9 @@ interface RecordedBudgetProfile {
 
 /**
  * The run's budget profile. Decided once, at the run's first step, from
- * the intent the run works on (the one it picked up, or the oldest
- * queued intent the planner is about to pick up), and recorded on
+ * the intent the run works on (the one it picked up, else the task saved
+ * on the run at start or the oldest queued intent — the one the planner
+ * is about to pick up), and recorded on
  * `daily_runs.metadata.budgetProfile` so later steps, the run page and
  * reports all see the same answer. Null when the lifecycle defines no
  * budget profiles or none applies: agent budgets stay as configured.
@@ -191,7 +192,7 @@ export async function resolveRunBudgetProfile(opts: {
   if (Object.keys(profiles).length === 0) return null;
 
   const run = await withTenant(organizationId, (tx) =>
-    tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true, taskIntentId: true } }),
   );
   const recorded = ((run?.metadata ?? {}) as { budgetProfile?: RecordedBudgetProfile }).budgetProfile;
   if (recorded) {
@@ -216,6 +217,15 @@ export async function resolveRunBudgetProfile(opts: {
         select: { id: true, body: true },
       }),
     )) ??
+    // The task saved on the run at start, which the planner claims first.
+    (run?.taskIntentId
+      ? await withTenant(organizationId, (tx) =>
+          tx.intentInboxItem.findFirst({
+            where: { id: run.taskIntentId!, projectId, status: 'queued' },
+            select: { id: true, body: true },
+          }),
+        )
+      : null) ??
     (await withTenant(organizationId, (tx) =>
       tx.intentInboxItem.findFirst({
         where: { projectId, status: 'queued' },

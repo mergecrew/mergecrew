@@ -419,41 +419,6 @@ export class GitHubProvider implements VcsProvider {
     }));
   }
 
-  async getPullRequestStates(
-    repo: ConnectedRepoRef,
-    prNumbers: number[],
-  ): Promise<Map<number, PullRequestState>> {
-    const out = new Map<number, PullRequestState>();
-    const wanted = new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0));
-    if (wanted.size === 0) return out;
-    const oldest = Math.min(...wanted);
-    const kit = await this.kit(repo, PERMS.read);
-    const { owner, name } = parseRepo(repo.repoFullName);
-    // Newest first; PR numbers grow with creation time, so once a page
-    // ends at or below the oldest number we want, nothing further can match.
-    for (let page = 1; page <= GET_PR_STATES_MAX_PAGES; page++) {
-      const r = await kit.pulls.list({
-        owner,
-        repo: name,
-        state: 'all',
-        sort: 'created',
-        direction: 'desc',
-        per_page: 100,
-        page,
-      });
-      for (const p of r.data) {
-        if (!wanted.has(p.number)) continue;
-        out.set(
-          p.number,
-          p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
-        );
-      }
-      const last = r.data[r.data.length - 1];
-      if (r.data.length < 100 || out.size === wanted.size || (last && last.number <= oldest)) break;
-    }
-    return out;
-  }
-
   async getDefaultBranch(repo: ConnectedRepoRef): Promise<string> {
     const kit = await this.kit(repo, PERMS.read);
     const { owner, name } = parseRepo(repo.repoFullName);
@@ -549,30 +514,38 @@ export class GitHubProvider implements VcsProvider {
   // ─── PR snapshots for the changeset pages ───────────────────────────────
 
   /**
-   * State, size and CI for several PRs in one GraphQL request. Missing
-   * PRs are left out of the map. CI needs `checks: read`; if the App
-   * doesn't hold it, the token mint fails and we retry without CI, so
-   * `ci` comes back null instead of the whole call failing.
+   * State, size and (optionally) CI for several PRs, one GraphQL request
+   * per 100 PRs. The single batch PR lookup: the changeset pages use the
+   * full snapshot, list views (#958) only `pullRequestStateOf(snapshot)`.
+   * Missing PRs are left out of the map. CI needs `checks: read`; if the
+   * App doesn't hold it, the token mint fails and we retry without CI,
+   * so `ci` comes back null instead of the whole call failing. Pass
+   * `withChecks: false` to skip CI (a lighter query, read-only token).
    */
   async getPullRequestSnapshots(
     repo: ConnectedRepoRef,
     prNumbers: number[],
+    opts: { withChecks?: boolean } = {},
   ): Promise<Map<number, PullRequestSnapshot>> {
-    const numbers = [...new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0))].slice(0, 100);
+    const numbers = [...new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0))];
     const out = new Map<number, PullRequestSnapshot>();
     if (numbers.length === 0) return out;
     const { owner, name } = parseRepo(repo.repoFullName);
-    const run = async (withChecks: boolean) => {
-      const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
-      const fields = prSnapshotFields(withChecks);
-      const aliases = numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join('\n');
-      return graphqlPartial(kit, `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, { owner, name });
-    };
-    const { data, withChecks } = await withChecksFallback(run);
-    const repoNode = (data as any)?.repository ?? {};
-    for (const n of numbers) {
-      const node = repoNode[`pr${n}`];
-      if (node) out.set(n, toSnapshot(node, withChecks));
+    for (let i = 0; i < numbers.length; i += PR_SNAPSHOT_BATCH) {
+      const batch = numbers.slice(i, i + PR_SNAPSHOT_BATCH);
+      const run = async (withChecks: boolean) => {
+        const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+        const fields = prSnapshotFields(withChecks);
+        const aliases = batch.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join('\n');
+        return graphqlPartial(kit, `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, { owner, name });
+      };
+      const { data, withChecks } =
+        opts.withChecks === false ? { data: await run(false), withChecks: false } : await withChecksFallback(run);
+      const repoNode = (data as any)?.repository ?? {};
+      for (const n of batch) {
+        const node = repoNode[`pr${n}`];
+        if (node) out.set(n, toSnapshot(node, withChecks));
+      }
     }
     return out;
   }
@@ -853,6 +826,11 @@ function toSnapshot(node: any, withChecks: boolean): PullRequestSnapshot {
   };
 }
 
+/** A snapshot's state as list views show it: an open draft is `draft`. */
+export function pullRequestStateOf(pr: Pick<PullRequestSnapshot, 'state' | 'isDraft'>): PullRequestState {
+  return pr.state === 'open' && pr.isDraft ? 'draft' : pr.state;
+}
+
 function checkStatus(s: unknown): CiCheck['status'] {
   const v = String(s ?? '').toUpperCase();
   if (v === 'COMPLETED') return 'completed';
@@ -894,8 +872,8 @@ function scopeFor(
   return { repoId: repo.repoId, repoFullName: repo.repoFullName, permissions };
 }
 
-/** Page cap for getPullRequestStates: 3 x 100 newest PRs. */
-const GET_PR_STATES_MAX_PAGES = 3;
+/** PRs per GraphQL request in getPullRequestSnapshots. */
+const PR_SNAPSHOT_BATCH = 100;
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 

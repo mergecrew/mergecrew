@@ -698,6 +698,17 @@ model DailyRun {
   finishedAt     DateTime?      @map("finished_at") @db.Timestamptz(6)
   status         DailyRunStatus @default(pending)
   metadata       Json           @default("{}")
+  /// The task the run works on: its title (first line of the task) and
+  /// goal (the rest of the task text, capped). Set when the run is
+  /// created (a task started with "Run now", or the oldest queued task
+  /// for runs whose agents pick up tasks) and corrected when the
+  /// Planner / PM actually claims a task. Null when the run had no task
+  /// (discovery runs, fast-profile runs without a planning agent).
+  taskTitle      String?        @map("task_title")
+  taskGoal       String?        @map("task_goal")
+  /// The intent_inbox_items row the task came from. No foreign key: the
+  /// title and goal stay readable if the task row is ever removed.
+  taskIntentId   String?        @map("task_intent_id") @db.Uuid
 
   project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   lifecycle     Lifecycle         @relation(fields: [lifecycleId], references: [id])

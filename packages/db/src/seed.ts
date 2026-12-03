@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { seedDemoProject } from './demo-project-seed.js';
+import { ensureDemoOrg } from './demo-org-seed.js';
 
 // Prisma 7 (#794): the seed runs against the migrator-shaped URL so
 // it can bypass RLS for cross-tenant data (demo org + user). Same
@@ -61,15 +62,12 @@ async function main() {
   console.log(`[seed] Upserted ${prices.length} price rows.`);
 
   // Demo org for local dev.
-  const demoOrg = await prisma.organization.upsert({
-    where: { slug: 'demo' },
-    update: {},
-    create: {
-      slug: 'demo',
-      name: 'Demo Org',
-      timezone: 'America/Sao_Paulo',
-    },
-  });
+  // Fixed id (DEMO_ORG_ID) + a runner profile that matches the current
+  // trust env — see demo-org-seed.ts. docker-compose.full.yml defaults
+  // MERGECREW_OWNER_ORG_ID to DEMO_ORG_ID, so the trial stack can run
+  // the demo on the built-in runner without any settings changes.
+  const demo = await ensureDemoOrg(prisma, { log: (msg) => console.log(`[seed] ${msg}`) });
+  const demoOrg = demo.organization;
 
   const demoUser = await prisma.user.upsert({
     where: { email: 'demo@mergecrew.local' },
@@ -91,16 +89,9 @@ async function main() {
     },
   });
 
-  // V2.af: demo org is the deployment owner in single-tenant self-host —
-  // wire it to `instance_builtin` so docker-compose-up demos can run
-  // immediately without going through the runner-profile settings UI.
-  await prisma.runnerProfile.upsert({
-    where: { organizationId: demoOrg.id },
-    update: {},
-    create: { organizationId: demoOrg.id, kind: 'instance_builtin' },
-  });
-
-  console.log(`[seed] Demo org "${demoOrg.slug}" + user "${demoUser.email}" ready.`);
+  console.log(
+    `[seed] Demo org "${demoOrg.slug}" (runner: ${demo.runnerKind}) + user "${demoUser.email}" ready.`,
+  );
 
   // The demo org's project ships **paused** for the read-only sandbox UX
   // (#437). Two env flags flip it into "runnable" against the stub agent

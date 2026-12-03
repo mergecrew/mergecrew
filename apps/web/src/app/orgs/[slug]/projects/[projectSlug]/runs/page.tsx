@@ -265,6 +265,7 @@ function RunRow({ run: r, href, last }: { run: RunListItem; href: string; last: 
               {title}
             </Link>
           </div>
+          {r.goal && <p className="mt-0.5 line-clamp-1 break-words text-[13px] text-ink-2">{r.goal}</p>}
           {/* Outcome line. When the run opened PRs, the PRs themselves are the outcome: linked, with their state. */}
           <div className="relative z-10 mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]">
             {prs.length > 0 ? (

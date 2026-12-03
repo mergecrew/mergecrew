@@ -303,17 +303,18 @@ export interface VcsProvider {
 
   listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]>;
   /**
-   * Current state of a set of PRs by number, for list views (#958) that
-   * show "PR #31 · merged". Reads the repo's PR list newest first and
-   * stops once every requested number is found or a page cap is hit, so
-   * a page of runs costs one or two API calls. PRs it doesn't find are
-   * left out. Adapters without it return nothing and callers fall back
-   * to what they stored.
+   * State, size and (unless `withChecks: false`) CI of a set of PRs by
+   * number, batched into as few host calls as possible. Used by the
+   * changeset pages and by list views (#958) that show "PR #31 · merged"
+   * (via `pullRequestStateOf`). PRs it doesn't find are left out.
+   * Adapters without it return nothing and callers fall back to what
+   * they stored.
    */
-  getPullRequestStates?(
+  getPullRequestSnapshots?(
     repo: ConnectedRepoRef,
     prNumbers: number[],
-  ): Promise<Map<number, PullRequestState>>;
+    opts?: { withChecks?: boolean },
+  ): Promise<Map<number, PullRequestSnapshot>>;
   getDefaultBranch(repo: ConnectedRepoRef): Promise<string>;
   getFileAt(repo: ConnectedRepoRef, ref: string, path: string): Promise<{ contentBase64: string }>;
   getPullRequestFiles(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestFile[]>;
