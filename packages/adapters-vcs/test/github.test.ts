@@ -49,7 +49,7 @@ vi.mock('@octokit/auth-app', () => ({
 }));
 
 vi.mock('@octokit/rest', () => ({
-  Octokit: vi.fn().mockImplementation(() => kitMock),
+  Octokit: vi.fn().mockImplementation(function () { return kitMock; }),
 }));
 
 import { GitHubProvider, createBoundGitHubProvider } from '../src/github.js';

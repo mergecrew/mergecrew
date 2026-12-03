@@ -81,14 +81,18 @@ function truncate(s: string, max: number): string {
 }
 
 /**
- * Title for a run: the task it worked on (first line of the intent),
- * else the goal its plan states, else the title of the change it made.
+ * Title for a run: the task saved on the run, else the task it picked
+ * up (first line of the intent), else the goal its plan states, else the
+ * title of the change it made.
  */
 export function runTitle(opts: {
+  taskTitle?: string | null;
   intents: IntentLike[];
   planGoal: string | null;
   changesets: ChangesetLike[];
 }): { title: string | null; source: 'task' | 'plan' | 'change' | null } {
+  const fromTask = firstLine(opts.taskTitle);
+  if (fromTask) return { title: fromTask, source: 'task' };
   const fromIntent = firstLine(opts.intents[0]?.body);
   if (fromIntent) return { title: fromIntent, source: 'task' };
   const fromPlan = firstLine(opts.planGoal);
@@ -245,6 +249,21 @@ export function linkedIssue(
     if (fromRef) return make(fromRef[1]);
   }
   return null;
+}
+
+const GOAL_MAX = 240;
+
+/** The task's goal as one short line for the runs list, or null. */
+export function runGoal(goal: string | null | undefined): string | null {
+  if (!goal) return null;
+  const text = goal
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/, '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text ? truncate(text, GOAL_MAX) : null;
 }
 
 export function durationMs(

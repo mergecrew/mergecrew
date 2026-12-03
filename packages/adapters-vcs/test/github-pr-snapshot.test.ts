@@ -16,7 +16,7 @@ vi.mock('@octokit/auth-app', () => ({
 }));
 
 const kit = { graphql: vi.fn() };
-vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(() => kit) }));
+vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function () { return kit; }) }));
 
 import { GitHubProvider, pullRequestStateOf, summarizeChecks } from '../src/github.js';
 import type { CiCheck } from '../src/types.js';

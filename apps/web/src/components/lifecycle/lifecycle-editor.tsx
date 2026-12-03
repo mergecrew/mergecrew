@@ -28,6 +28,9 @@ interface AgentDef {
   maxStepsPerRun: number;
   maxToolCallsPerStep: number;
   budget?: { tokens?: number; usd?: number };
+  runBudget?: { tokens?: number; usd?: number };
+  /** Specialist reviewers: run only when the change touches these globs. */
+  runWhen?: { changedPaths: string[] };
 }
 
 interface WorkflowDef {
@@ -60,6 +63,9 @@ export interface ParsedConfig {
   };
   agents: Record<string, AgentDef>;
   skills: Record<string, CustomSkillDef>;
+  budgetProfiles?: Record<string, unknown>;
+  runner?: Record<string, unknown>;
+  build?: Record<string, unknown>;
 }
 
 interface SkillCatalogEntry {
@@ -299,6 +305,12 @@ function AgentsTab({
                   <div>
                     <div className="font-medium">{a.kind}</div>
                     <div className="text-xs text-zinc-500">/{ref} · {(a.skills ?? []).length} skill(s)</div>
+                    {a.runWhen?.changedPaths?.length ? (
+                      <div className="text-xs text-zinc-500">
+                        runs only when changes touch:{' '}
+                        <span className="font-mono">{a.runWhen.changedPaths.join(', ')}</span>
+                      </div>
+                    ) : null}
                   </div>
                   {!readOnly && (
                     <div className="flex gap-2">
@@ -386,13 +398,21 @@ function AgentForm({
       alert('Agent kind is required.');
       return;
     }
+    // Keep skill bindings that carry config (`{ name, config }`) for the
+    // skills still selected; the form only edits which skills are bound.
+    const boundByName = new Map(
+      (initial?.skills ?? []).map((s) => [typeof s === 'string' ? s : s.name, s] as const),
+    );
     const def: AgentDef = {
+      // Fields this form does not edit (runWhen, runBudget, …) round-trip
+      // unchanged instead of being dropped on save.
+      ...initial,
       kind: kind.trim(),
       description: description.trim() || undefined,
       systemPrompt: systemPrompt.trim() || undefined,
       model: model.trim() || undefined,
       fallback: fallback.split('\n').map((l) => l.trim()).filter(Boolean),
-      skills: Array.from(selected),
+      skills: Array.from(selected).map((n) => boundByName.get(n) ?? n),
       do_not_touch: doNotTouch.split('\n').map((l) => l.trim()).filter(Boolean),
       maxStepsPerRun: Number(maxStepsPerRun) || 12,
       maxToolCallsPerStep: Number(maxToolCallsPerStep) || 8,
