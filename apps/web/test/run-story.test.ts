@@ -446,6 +446,16 @@ describe('buildRunStory', () => {
     expect(story.issues).toEqual([]);
   });
 
+  it('links the GitHub issue a task was queued from', () => {
+    const input = failedRun();
+    input.intent = { body: 'Add dark mode', issueUrl: 'https://github.com/acme/shop/issues/31' };
+    expect(buildRunStory(input, now).issues).toEqual([
+      { label: 'Issue #31', href: 'https://github.com/acme/shop/issues/31' },
+    ]);
+    input.intent = { body: 'Add dark mode', issueUrl: 'javascript:alert(1)' };
+    expect(buildRunStory(input, now).issues).toEqual([]);
+  });
+
   it('falls back to a run title when there is no task', () => {
     const input = failedRun();
     input.intent = null;

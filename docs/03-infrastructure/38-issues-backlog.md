@@ -62,6 +62,30 @@ Run now or an enabled schedule**, and the run's Planner / PM claims
 the oldest queued task as before. While runs are paused (org or
 project), issues still queue, but nothing starts.
 
+## Runs and the issue
+
+- **Comment on pickup.** When a run's Planner / PM claims an
+  issue-backed task, mergecrew comments on the issue once with a link to
+  the run page (when `WEB_BASE_URL` is set) and one line saying it is
+  being worked on.
+- **Outcome.** If that run fails or is cancelled, the same comment is
+  edited to say so, with a hint to re-apply the label to queue it again.
+  A run that finishes normally leaves the comment as is. There is at
+  most one comment per run per issue. The comment's id and what it last
+  said are stored on the task, so replayed events change nothing. A
+  deleted comment is replaced by a new one.
+- **Pull request.** The run's PR body ends with `Closes #<n>` for each
+  issue (on the same repo) its tasks came from, so merging the PR closes
+  the issue. This applies to the PRs the runner opens and to
+  `repo.git.open_pr`.
+- **Links.** The issue is linked on the Tasks page, the runs list, the
+  run page and the Live page (active runs, recent runs and "Up next").
+
+Comments are product-level only: no failure details, logs or hosts.
+They are driven by `TASK_CLAIMED`, `RUN_FAILED` and `RUN_CANCELLED`
+timeline events and serialized on the orchestrator's `github.issues`
+queue.
+
 ## How it is delivered
 
 - **Webhook.** The GitHub App's `issues` events (opened, edited, closed,

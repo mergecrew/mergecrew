@@ -7,10 +7,12 @@ import {
   DEFAULT_PROPOSED_LABEL,
   issueIntakeSettings,
   issueQueueVerdict,
+  issuesClosedByRun,
   issueSourceKey,
   issueTaskBody,
   parseIssueSourceKey,
   planIssueTask,
+  withClosingKeywords,
   type ExistingIssueTask,
   type IssueLike,
 } from '../src/github-issue-intake.js';
@@ -279,5 +281,31 @@ describe('settings, source keys and bodies', () => {
     const body = issueTaskBody({ number: 5, title: 'Long', body: 'x'.repeat(TASK_DESCRIPTION_MAX * 2) });
     expect(body.length).toBeLessThanOrEqual(TASK_DESCRIPTION_MAX + 10);
     expect(body.endsWith('From GitHub issue #5')).toBe(true);
+  });
+});
+
+describe('closing issues from a PR', () => {
+  it('keeps only issues on the PR repo, unique and sorted', () => {
+    expect(
+      issuesClosedByRun(
+        [
+          'github:issue:acme/web#9',
+          'github:issue:ACME/web#2',
+          'github:issue:other/web#4',
+          'sentry:issue:1',
+          null,
+          'github:issue:acme/web#9',
+        ],
+        'Acme/Web',
+      ),
+    ).toEqual([2, 9]);
+  });
+
+  it('adds `Closes #n` only for issues the body does not already close', () => {
+    expect(withClosingKeywords('Body', [1, 2])).toBe('Body\n\nCloses #1\nCloses #2');
+    expect(withClosingKeywords('Resolves #1', [1])).toBe('Resolves #1');
+    expect(withClosingKeywords('see #12', [1])).toBe('see #12\n\nCloses #1');
+    expect(withClosingKeywords('', [3])).toBe('Closes #3');
+    expect(withClosingKeywords('Body', [])).toBe('Body');
   });
 });

@@ -32,6 +32,8 @@ export interface LiveRunSummary {
   title: string | null;
   totalUsd: number;
   pr: { url: string; number: number | null; title: string | null } | null;
+  /** The GitHub issue the run's task came from. */
+  issue?: { url: string; number: number | null } | null;
 }
 
 export interface LiveActiveRun extends LiveRunSummary {
@@ -42,7 +44,10 @@ export interface LiveSnapshot {
   generatedAt: string;
   active: LiveActiveRun[];
   recent: LiveRunSummary[];
-  queued: { total: number; items: Array<{ id: string; title: string; createdAt: string }> };
+  queued: {
+    total: number;
+    items: Array<{ id: string; title: string; createdAt: string; issue?: { url: string; number: number | null } | null }>;
+  };
   spend: { todayUsd: number; dailyCapUsd: number | null };
   schedule: { enabled: boolean; cron: string; timezone: string; nextFireAt: string | null } | null;
   paused: boolean;

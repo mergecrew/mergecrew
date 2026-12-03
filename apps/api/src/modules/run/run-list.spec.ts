@@ -175,6 +175,14 @@ describe('linkedIssue', () => {
     expect(linkedIssue(i('Closes #9'), repo)?.number).toBe(9);
   });
 
+  it('reads issues-as-backlog keys for the connected repo only', () => {
+    expect(linkedIssue(i('x', 'github:issue:Acme/Widgets#15'), repo)).toEqual({
+      number: 15,
+      url: 'https://github.com/acme/widgets/issues/15',
+    });
+    expect(linkedIssue(i('x', 'github:issue:other/repo#15'), repo)).toBeNull();
+  });
+
   it('ignores other repos, bare numbers and non-GitHub repos', () => {
     expect(linkedIssue(i('See https://github.com/other/repo/issues/42'), repo)).toBeNull();
     expect(linkedIssue(i('Bump to #3 in the list'), repo)).toBeNull();

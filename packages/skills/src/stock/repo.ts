@@ -1,4 +1,4 @@
-import { ValidationError } from '@mergecrew/domain';
+import { ValidationError, withClosingKeywords } from '@mergecrew/domain';
 import {
   RUN_BRANCH_PREFIX,
   assertValidBranchName,
@@ -426,11 +426,14 @@ const repoOpenPr: AnySkill = {
     await ctx.adapters.vcs.push(ctx.workspacePath, branch, connectedRepo, {
       protectedBranches: [configuredBase, connectedRepo.defaultBranch],
     });
+    // Tasks that came from issues on this repo: the PR closes them.
+    const closesIssues = ctx.config?.closesIssues;
+    const closes = typeof closesIssues === 'function' ? await (closesIssues as () => Promise<number[]>)() : [];
     const pr = await ctx.adapters.vcs.openPullRequest(connectedRepo, {
       head: branch,
       base,
       title: input.title,
-      body: input.body,
+      body: withClosingKeywords(String(input.body ?? ''), closes),
     });
     return { output: pr, brief: `PR #${pr.number}` };
   },

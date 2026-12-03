@@ -177,8 +177,21 @@ const RUN_INCLUDE = {
     select: { title: true, prUrl: true, prNumber: true },
     orderBy: { createdAt: 'asc' as const },
   },
-  intentsPicked: { select: { body: true }, orderBy: { createdAt: 'asc' as const }, take: 1 },
+  intentsPicked: {
+    select: { body: true, issueUrl: true, issueNumber: true },
+    orderBy: { createdAt: 'asc' as const },
+    take: 1,
+  },
 };
+
+/** The GitHub issue a task came from, for the Live page (https github.com links only). */
+export function liveIssue(
+  intent: { issueUrl?: string | null; issueNumber?: number | null } | undefined,
+): { url: string; number: number | null } | null {
+  const url = intent?.issueUrl;
+  if (!url || !/^https:\/\/github\.com\/[^\s]+\/issues\/\d+$/.test(url)) return null;
+  return { url, number: intent?.issueNumber ?? null };
+}
 
 type RunRow = {
   id: string;
@@ -190,7 +203,7 @@ type RunRow = {
   taskTitle?: string | null;
   workflowRuns: Array<{ steps: Array<{ totalUsdEstimate: unknown }> }>;
   changesets: Array<{ title: string | null; prUrl: string | null; prNumber: number | null }>;
-  intentsPicked: Array<{ body: string }>;
+  intentsPicked: Array<{ body: string; issueUrl?: string | null; issueNumber?: number | null }>;
 };
 
 function runSummary(r: RunRow) {
@@ -208,6 +221,7 @@ function runSummary(r: RunRow) {
       0,
     ),
     pr: pr?.prUrl ? { url: pr.prUrl, number: pr.prNumber ?? null, title: pr.title ?? null } : null,
+    issue: liveIssue(r.intentsPicked[0]),
   };
 }
 
@@ -257,7 +271,7 @@ export class LiveService {
             where: { ...scope, status: 'queued' },
             orderBy: { createdAt: 'asc' },
             take: QUEUED_SHOWN,
-            select: { id: true, body: true, createdAt: true },
+            select: { id: true, body: true, createdAt: true, issueUrl: true, issueNumber: true },
           }),
           tx.intentInboxItem.count({ where: { ...scope, status: 'queued' } }),
           tx.schedule.findUnique({ where: { projectId: project.id } }),
@@ -289,6 +303,7 @@ export class LiveService {
           id: q.id,
           title: runTitle([q], []) ?? 'Untitled task',
           createdAt: q.createdAt.toISOString(),
+          issue: liveIssue(q),
         })),
       },
       spend: {

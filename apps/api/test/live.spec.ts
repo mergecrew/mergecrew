@@ -1,7 +1,7 @@
 jest.mock('@mergecrew/db', () => ({ withTenant: jest.fn(), withSystem: jest.fn(), getPrisma: jest.fn() }));
 
 import { NotFoundError } from '@mergecrew/domain';
-import { LiveService, runTitle, toLiveEvent } from '../src/modules/run/live.service';
+import { LiveService, liveIssue, runTitle, toLiveEvent } from '../src/modules/run/live.service';
 import { LiveController } from '../src/modules/run/live.controller';
 import type { EventlogService } from '../src/common/eventlog.service';
 import { ORG_A, ORG_B, fakePrisma, fakeTenant, matches } from './helpers';
@@ -154,6 +154,18 @@ describe('runTitle', () => {
   });
 });
 
+describe('liveIssue', () => {
+  it('links GitHub issues only', () => {
+    expect(liveIssue({ issueUrl: 'https://github.com/acme/web/issues/4', issueNumber: 4 })).toEqual({
+      url: 'https://github.com/acme/web/issues/4',
+      number: 4,
+    });
+    expect(liveIssue({ issueUrl: 'javascript:alert(1)//github.com/x/issues/1' })).toBeNull();
+    expect(liveIssue({ issueUrl: null })).toBeNull();
+    expect(liveIssue(undefined)).toBeNull();
+  });
+});
+
 describe('LiveService.snapshot', () => {
   it('summarises active runs with a trimmed event tail, spend, queue and schedule', async () => {
     const { svc } = setup();
@@ -172,7 +184,7 @@ describe('LiveService.snapshot', () => {
     expect(snap.recent[0]).toMatchObject({ id: 'done-1', status: 'done' });
     expect(snap.queued).toEqual({
       total: 3,
-      items: [{ id: 'i1', title: 'Write the docs', createdAt: '2026-01-01T09:00:00.000Z' }],
+      items: [{ id: 'i1', title: 'Write the docs', createdAt: '2026-01-01T09:00:00.000Z', issue: null }],
     });
     expect(snap.spend).toEqual({ todayUsd: 12.5, dailyCapUsd: 50 });
     expect(snap.schedule).toMatchObject({ enabled: true, cron: '0 8 * * 1-5' });
