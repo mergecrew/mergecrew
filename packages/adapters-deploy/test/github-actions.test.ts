@@ -27,7 +27,11 @@ vi.mock('@octokit/auth-app', () => ({
 }));
 
 vi.mock('@octokit/rest', () => ({
-  Octokit: vi.fn().mockImplementation(() => kitMock),
+  // A regular function, not an arrow: the adapter calls `new Octokit()`,
+  // and vitest 3+ mocks only construct with constructible implementations.
+  Octokit: vi.fn().mockImplementation(function () {
+    return kitMock;
+  }),
 }));
 
 import { GitHubActionsProvider, createBoundGitHubActionsProvider } from '../src/github-actions.js';
