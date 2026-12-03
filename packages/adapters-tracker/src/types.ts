@@ -29,6 +29,20 @@ export interface IssueDetail extends Issue {
   note?: string;
 }
 
+/** The GitHub REST issue fields the issue sync reads. */
+export interface RawGitHubIssue {
+  number: number;
+  title: string;
+  body?: string | null;
+  state: string;
+  html_url: string;
+  user?: { login?: string | null; type?: string | null } | null;
+  author_association?: string | null;
+  labels?: Array<string | { name?: string | null }> | null;
+  pull_request?: unknown;
+  updated_at?: string;
+}
+
 export interface ListIssuesQuery {
   status?: string;
   max?: number;

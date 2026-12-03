@@ -76,6 +76,7 @@ Mergecrew subscribes to:
 - `workflow_run` (so the deploy adapter learns of completion).
 - `installation` and `installation_repositories` (track app install/uninstall).
 - `check_run` (CI status updates).
+- `issues` (issues as the backlog: a trusted issue becomes a queued task; see docs/03-infrastructure/38-issues-backlog.md).
 
 Webhooks are delivered to `/webhooks/github`, signature verified, persisted, then dispatched onto the orchestrator's inbox.
 

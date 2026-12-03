@@ -149,6 +149,7 @@ Observation:
 
 Tracker:
 - `tracker.list_issues`, `tracker.get_issue`, `tracker.create_issue`, `tracker.comment_issue`. GitHub Issues applies trusted-only intake: only issues opened by a maintainer (or mergecrew), or approved with the `mergecrew:ready` label by one, reach agents (see docs/03-infrastructure/20-github-app-setup.md).
+- Issues as the backlog: a maintainer adding the approval label (or opening an issue, when auto-queue is on) queues the issue as a task; closing it or removing the label cancels a still-queued task. Queuing never starts a run (see docs/03-infrastructure/38-issues-backlog.md).
 
 Comms:
 - `slack.post`, `email.send_to_org_owner`.

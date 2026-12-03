@@ -1,0 +1,386 @@
+import type { Logger } from 'pino';
+import { withSystem, withTenant } from '@mergecrew/db';
+import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
+import {
+  INTENT_STATUS_CANCELLED,
+  INTENT_STATUS_QUEUED,
+  issueQueueVerdict,
+  issueSourceKey,
+  issueTaskBody,
+  planIssueTask,
+  type ExistingIssueTask,
+  type GitHubActor,
+  type GitHubTrustGate,
+  type IssueTaskAction,
+  type IssueTrigger,
+} from '@mergecrew/domain';
+import { TERMINAL_STATUSES } from './run-outcome.js';
+import { issuesClientFor, loadIssueSyncTarget, type IssueSyncTarget } from './github-issue-client.js';
+
+/**
+ * GitHub issues → queued tasks (see `@mergecrew/domain` github-issue-intake
+ * for the rules). Two entry points, both idempotent and free of LLM calls:
+ *
+ *   - `handleIssuesWebhook`: an `issues` webhook names an issue that
+ *     changed; the issue is re-read from GitHub (webhooks can arrive out
+ *     of order) and its task rows brought in line.
+ *   - `reconcileProjectIssues`: worker-cron's periodic pass; one list
+ *     call per project for issues updated since the last pass, to catch
+ *     missed webhooks.
+ *
+ * Queuing never starts a run, so a paused org / project still queues.
+ */
+
+export const ISSUES_QUEUE = 'github.issues';
+
+/** Issue actions that can change whether (or how) an issue is queued. */
+const SYNC_ACTIONS = new Set([
+  'opened',
+  'edited',
+  'closed',
+  'reopened',
+  'labeled',
+  'unlabeled',
+  'deleted',
+  'transferred',
+]);
+
+// ─── Task store ─────────────────────────────────────────────────────────
+
+export interface NewIssueTask {
+  organizationId: string;
+  projectId: string;
+  sourceKey: string;
+  body: string;
+  issueUrl: string | null;
+  issueNumber: number;
+}
+
+/** The task-row operations the sync needs; Prisma in production, in-memory in tests. */
+export interface IssueTaskStore {
+  /** Every task row for this issue, with whether a picking run is still going. */
+  listForIssue(projectId: string, sourceKey: string): Promise<ExistingIssueTask[]>;
+  /** Insert a queued task. `false` when one is already queued (unique index). */
+  create(task: NewIssueTask): Promise<boolean>;
+  /** Refresh a task's body, only while it is still queued. */
+  updateBody(id: string, body: string, issueUrl: string | null): Promise<void>;
+  /** Cancel tasks that are still queued. */
+  cancel(ids: string[], reason: string): Promise<void>;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === 'P2002' || /unique constraint/i.test(String((err as Error)?.message));
+}
+
+export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
+  return {
+    async listForIssue(projectId, sourceKey) {
+      const rows = await withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.findMany({
+          where: { projectId, sourceKey },
+          select: {
+            id: true,
+            status: true,
+            body: true,
+            cancelReason: true,
+            createdAt: true,
+            pickedUpRun: { select: { status: true } },
+          },
+        }),
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        status: r.status,
+        body: r.body,
+        cancelReason: r.cancelReason,
+        createdAt: r.createdAt,
+        runActive: r.pickedUpRun ? !TERMINAL_STATUSES.includes(r.pickedUpRun.status) : false,
+      }));
+    },
+    async create(task) {
+      try {
+        await withTenant(organizationId, (tx) =>
+          tx.intentInboxItem.create({
+            data: {
+              organizationId: task.organizationId,
+              projectId: task.projectId,
+              submittedByUserId: null,
+              body: task.body,
+              sourceKey: task.sourceKey,
+              issueUrl: task.issueUrl,
+              issueNumber: task.issueNumber,
+            },
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (isUniqueViolation(err)) return false;
+        throw err;
+      }
+    },
+    async updateBody(id, body, issueUrl) {
+      await withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.updateMany({
+          where: { id, status: INTENT_STATUS_QUEUED },
+          data: { body, ...(issueUrl ? { issueUrl } : {}) },
+        }),
+      );
+    },
+    async cancel(ids, reason) {
+      await withTenant(organizationId, (tx) =>
+        tx.intentInboxItem.updateMany({
+          where: { id: { in: ids }, status: INTENT_STATUS_QUEUED },
+          data: { status: INTENT_STATUS_CANCELLED, cancelReason: reason },
+        }),
+      );
+    },
+  };
+}
+
+// ─── One issue ──────────────────────────────────────────────────────────
+
+/**
+ * Bring one issue's task rows in line with the issue as it is now.
+ * Returns the action taken (`none` when nothing changed).
+ */
+export async function syncIssue(args: {
+  target: Pick<IssueSyncTarget, 'organizationId' | 'projectId' | 'repoFullName' | 'settings'>;
+  issue: RawGitHubIssue;
+  gate: GitHubTrustGate;
+  store: IssueTaskStore;
+  trigger: IssueTrigger;
+  /** Signed webhook sender who just added the approval label. */
+  labeledBy?: GitHubActor | null;
+}): Promise<IssueTaskAction> {
+  const { target, issue, gate, store, trigger } = args;
+  const sourceKey = issueSourceKey(target.repoFullName, issue.number);
+  const existing = await store.listForIssue(target.projectId, sourceKey);
+  const verdict = await issueQueueVerdict(gate, issue, target.settings, { labeledBy: args.labeledBy });
+  const body = issueTaskBody(issue);
+  const action = planIssueTask({ verdict, existing, body, trigger });
+  switch (action.kind) {
+    case 'create': {
+      const created = await store.create({
+        organizationId: target.organizationId,
+        projectId: target.projectId,
+        sourceKey,
+        body,
+        issueUrl: issue.html_url ?? null,
+        issueNumber: issue.number,
+      });
+      return created ? action : { kind: 'none', reason: 'up_to_date' };
+    }
+    case 'update_body':
+      await store.updateBody(action.id, body, issue.html_url ?? null);
+      return action;
+    case 'cancel':
+      await store.cancel(action.ids, action.reason);
+      return action;
+    default:
+      return action;
+  }
+}
+
+// ─── Webhook ────────────────────────────────────────────────────────────
+
+interface IssuesWebhookPayload {
+  action?: string;
+  issue?: RawGitHubIssue;
+  label?: { name?: string | null } | null;
+  sender?: GitHubActor | null;
+  repository?: { id?: number | string; full_name?: string };
+  installation?: { id?: number | string };
+}
+
+/** The issue-sync targets an `issues` webhook routes to: same installation and repo id. */
+export async function routeIssuesWebhook(payload: IssuesWebhookPayload): Promise<IssueSyncTarget[]> {
+  const installationId = payload.installation?.id != null ? String(payload.installation.id) : '';
+  const repoId = payload.repository?.id != null ? String(payload.repository.id) : '';
+  if (!/^\d+$/.test(installationId) || !/^\d+$/.test(repoId)) return [];
+  const repos = await withSystem((tx) =>
+    tx.connectedRepo.findMany({
+      where: { vcsProvider: 'github', installationId, repoId, disabledAt: null },
+      select: { organizationId: true, projectId: true },
+    }),
+  );
+  const out: IssueSyncTarget[] = [];
+  for (const r of repos) {
+    const t = await loadIssueSyncTarget(r.organizationId, r.projectId);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+export interface IssueSyncDeps {
+  logger: Logger;
+  /** Overridable in tests. */
+  loadTargets?: (payload: IssuesWebhookPayload) => Promise<IssueSyncTarget[]>;
+  clientFor?: (target: IssueSyncTarget) => Promise<IssueSyncClient | null>;
+  storeFor?: (organizationId: string) => IssueTaskStore;
+}
+
+/** The GitHub calls the sync makes. `GitHubIssuesProvider` implements it. */
+export interface IssueSyncClient {
+  readonly trust: GitHubTrustGate;
+  getIssueRaw(number: number): Promise<RawGitHubIssue | null>;
+  listIssuesUpdatedSince(since: Date, perPage?: number): Promise<RawGitHubIssue[]>;
+}
+
+function labelNames(issue: RawGitHubIssue | undefined): string[] {
+  return (issue?.labels ?? []).map((l) => (typeof l === 'string' ? l : (l?.name ?? '')).toLowerCase());
+}
+
+/**
+ * Handle one `issues` webhook (signature already verified by the API).
+ * Returns the action taken per project, for logs and tests.
+ */
+export async function handleIssuesWebhook(
+  payload: unknown,
+  deps: IssueSyncDeps,
+): Promise<Array<{ projectId: string; action: IssueTaskAction }>> {
+  const p = (payload ?? {}) as IssuesWebhookPayload;
+  const action = p.action ?? '';
+  const number = Number(p.issue?.number);
+  if (!SYNC_ACTIONS.has(action) || !Number.isSafeInteger(number) || number <= 0 || p.issue?.pull_request) return [];
+
+  const targets = await (deps.loadTargets ?? routeIssuesWebhook)(p);
+  const results: Array<{ projectId: string; action: IssueTaskAction }> = [];
+  for (const target of targets) {
+    const store = (deps.storeFor ?? prismaIssueTaskStore)(target.organizationId);
+    const approval = target.settings.approvalLabel.toLowerCase();
+    const labelEvent = action === 'labeled' || action === 'unlabeled';
+    // Other labels don't change whether an issue is queued.
+    if (labelEvent && (p.label?.name ?? '').toLowerCase() !== approval) continue;
+
+    // Skip the GitHub calls when nothing can change: no task for the
+    // issue yet, no approval label on it, and either auto-queue is off
+    // or the App opened it. Most issue traffic on a busy repo ends here.
+    const hasApproval = labelNames(p.issue).includes(approval);
+    const fromApp = (p.issue?.user?.login ?? '').toLowerCase().endsWith('[bot]');
+    if (!hasApproval && (!target.settings.autoQueueMaintainerIssues || fromApp)) {
+      const sourceKey = issueSourceKey(target.repoFullName, number);
+      const rows = await store.listForIssue(target.projectId, sourceKey);
+      if (!rows.some((r) => r.status === INTENT_STATUS_QUEUED)) {
+        results.push({ projectId: target.projectId, action: { kind: 'none', reason: 'not_queued' } });
+        continue;
+      }
+    }
+
+    const client = await (deps.clientFor ?? issuesClientFor)(target);
+    if (!client) {
+      deps.logger.warn({ projectId: target.projectId }, 'issue sync: GitHub App not configured; skipping');
+      continue;
+    }
+    // Webhooks can arrive out of order: act on the issue as it is now.
+    const current = action === 'deleted' || action === 'transferred' ? null : await client.getIssueRaw(number);
+    const issue: RawGitHubIssue = current ?? {
+      ...(p.issue as RawGitHubIssue),
+      number,
+      state: 'closed',
+    };
+    // Re-applying the approval label is a maintainer's explicit request.
+    let trigger: IssueTrigger = 'passive';
+    let labeledBy: GitHubActor | null = null;
+    if (action === 'labeled' && p.sender && !(p.sender.login ?? '').endsWith('[bot]')) {
+      if (await client.trust.isTrustedActor(p.sender)) {
+        trigger = 'explicit';
+        labeledBy = p.sender;
+      }
+    }
+    const result = await syncIssue({ target, issue, gate: client.trust, store, trigger, labeledBy });
+    deps.logger.info(
+      { projectId: target.projectId, issue: number, event: action, result: result.kind },
+      'issue sync: webhook handled',
+    );
+    results.push({ projectId: target.projectId, action: result });
+  }
+  return results;
+}
+
+// ─── Reconcile ──────────────────────────────────────────────────────────
+
+/** Issues one reconcile pass reads (a single GitHub page). */
+export const RECONCILE_PAGE = 100;
+
+export interface ReconcileResult {
+  checked: number;
+  created: number;
+  updated: number;
+  cancelled: number;
+  /** Where the next pass should start. */
+  nextSince: Date;
+}
+
+/**
+ * Catch up on issue changes since `since` with one list call (oldest
+ * update first). When the page is full, the next pass resumes from the
+ * last issue read; otherwise from when this pass started.
+ */
+export async function reconcileProjectIssues(args: {
+  target: IssueSyncTarget;
+  since: Date;
+  deps: IssueSyncDeps;
+  now?: Date;
+}): Promise<ReconcileResult | null> {
+  const { target, since, deps } = args;
+  const startedAt = args.now ?? new Date();
+  const client = await (deps.clientFor ?? issuesClientFor)(target);
+  if (!client) return null;
+  const store = (deps.storeFor ?? prismaIssueTaskStore)(target.organizationId);
+  const issues = await client.listIssuesUpdatedSince(since, RECONCILE_PAGE);
+  const out: ReconcileResult = { checked: 0, created: 0, updated: 0, cancelled: 0, nextSince: startedAt };
+  for (const issue of issues) {
+    out.checked++;
+    const r = await syncIssue({ target, issue, gate: client.trust, store, trigger: 'passive' });
+    if (r.kind === 'create') out.created++;
+    else if (r.kind === 'update_body') out.updated++;
+    else if (r.kind === 'cancel') out.cancelled++;
+  }
+  if (issues.length >= RECONCILE_PAGE) {
+    const last = issues[issues.length - 1]?.updated_at;
+    const t = last ? new Date(last) : null;
+    if (t && !Number.isNaN(t.getTime()) && t > since) out.nextSince = t;
+  }
+  return out;
+}
+
+/** Redis key holding where a project's next reconcile pass starts. */
+export function reconcileCursorKey(projectId: string): string {
+  return `mergecrew:issue-reconcile:${projectId}`;
+}
+
+/** First pass for a project (or after the cursor expired) looks back this far. */
+export const RECONCILE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+/** Each pass re-reads a little before the cursor to absorb clock skew. */
+const RECONCILE_OVERLAP_MS = 2 * 60 * 1000;
+const CURSOR_TTL_S = 7 * 24 * 60 * 60;
+
+interface CursorStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>;
+}
+
+/** worker-cron's `reconcile` job for one project. */
+export async function runReconcileJob(
+  data: { organizationId?: string; projectId?: string },
+  deps: IssueSyncDeps & { redis: CursorStore; loadTarget?: typeof loadIssueSyncTarget },
+): Promise<ReconcileResult | null> {
+  const { organizationId, projectId } = data;
+  if (!organizationId || !projectId) return null;
+  const target = await (deps.loadTarget ?? loadIssueSyncTarget)(organizationId, projectId);
+  if (!target) return null;
+  const now = new Date();
+  const raw = await deps.redis.get(reconcileCursorKey(projectId));
+  const cursor = raw ? new Date(raw) : null;
+  const since =
+    cursor && !Number.isNaN(cursor.getTime())
+      ? new Date(cursor.getTime() - RECONCILE_OVERLAP_MS)
+      : new Date(now.getTime() - RECONCILE_LOOKBACK_MS);
+  const result = await reconcileProjectIssues({ target, since, deps, now });
+  if (!result) return null;
+  await deps.redis.set(reconcileCursorKey(projectId), result.nextSince.toISOString(), 'EX', CURSOR_TTL_S);
+  if (result.created || result.updated || result.cancelled) {
+    deps.logger.info({ projectId, ...result, nextSince: result.nextSince.toISOString() }, 'issue sync: reconciled');
+  }
+  return result;
+}

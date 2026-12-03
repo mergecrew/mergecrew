@@ -10,6 +10,7 @@ import type {
   Issue,
   IssueDetail,
   ListIssuesQuery,
+  RawGitHubIssue,
   TrackerProvider,
 } from './types.js';
 
@@ -137,6 +138,45 @@ export class GitHubIssuesProvider implements TrackerProvider {
       hiddenComments: f.hidden,
       ...(f.note ? { note: f.note } : {}),
     };
+  }
+
+  /**
+   * Issues (not pull requests) updated at or after `since`, any state,
+   * least recently updated first (so a caller can resume after a full
+   * page). One request; NOT trust-filtered: the
+   * caller gates each issue (see `issueQueueVerdict` in
+   * `@mergecrew/domain`) before acting on it.
+   */
+  async listIssuesUpdatedSince(since: Date, perPage = 100): Promise<RawGitHubIssue[]> {
+    const r = await this.kit.issues.listForRepo({
+      owner: this.owner,
+      repo: this.name,
+      state: 'all',
+      sort: 'updated',
+      direction: 'asc',
+      since: since.toISOString(),
+      per_page: Math.max(1, Math.min(perPage, 100)),
+    });
+    return (r.data as RawGitHubIssue[]).filter((i) => !i.pull_request);
+  }
+
+  /**
+   * The issue as it is now, NOT trust-filtered. Null when it is gone
+   * (404 / 410), is a pull request, or now lives in another repo (a
+   * transferred issue redirects there). Other API errors throw.
+   */
+  async getIssueRaw(number: number): Promise<RawGitHubIssue | null> {
+    let data: any;
+    try {
+      data = (await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })).data;
+    } catch (err: any) {
+      if (err?.status === 404 || err?.status === 410) return null;
+      throw err;
+    }
+    if (!data || data.pull_request) return null;
+    const repoUrl = String(data.repository_url ?? '').toLowerCase();
+    if (repoUrl && !repoUrl.endsWith(`/repos/${this.owner}/${this.name}`.toLowerCase())) return null;
+    return data as RawGitHubIssue;
   }
 
   async createIssue(input: CreateIssueInput): Promise<Issue> {

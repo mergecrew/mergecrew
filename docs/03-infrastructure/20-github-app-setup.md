@@ -93,9 +93,11 @@ connected repos in sync:
 - an account rename updates the binding.
 
 `repository.transferred` disables the connected repo of a repo that
-moved to another account. Add `check_run`, `check_suite` and `issues`
-if you want mergecrew to react to CI failures and external issue
-activity.
+moved to another account. Subscribe to `issues` so that labelling an
+issue queues it as a task right away (see
+[GitHub issues as the backlog](38-issues-backlog.md)); without it a
+reconcile pass picks issues up every 15 minutes. Add `check_run` and
+`check_suite` if you want mergecrew to react to CI failures.
 
 ## 3. Generate the private key
 
@@ -243,8 +245,14 @@ Where it is enforced:
 - The web skills (`web.fetch_url`, `web.screenshot_url`, …) refuse
   GitHub issue, PR and discussion URLs, as well as the issues / pulls /
   GraphQL APIs. Agents can't use them to route around the tracker.
-- GitHub webhooks (`pull_request`, `issues`, `issue_comment`) are not
-  used as agent input. Any future consumer must apply the same gate
+- `issues` webhooks and the periodic reconcile pass turn issues into
+  queued tasks only through the same gate, stricter still: an issue
+  needs the approval label applied by a human maintainer, or a
+  maintainer author with auto-queue on. Issues the App opened, or
+  labelled, are never queued on their own (see
+  [GitHub issues as the backlog](38-issues-backlog.md)).
+- Other GitHub webhooks (`pull_request`, `issue_comment`) are not used
+  as agent input. Any future consumer must apply the same gate
   (`GitHubTrustGate` in `@mergecrew/domain`).
 
 It fails closed: if the permission or events API errors, the item (or

@@ -43,6 +43,7 @@ import { dispatchSlackDigest } from './digest-slack.js';
 import { dispatchEmailDigest } from './digest-email.js';
 import { handleSlackInteractivity } from './slack-interactivity.js';
 import { handleSentryWebhook } from './sentry-webhook.js';
+import { handleIssuesWebhook } from './github-issue-sync.js';
 import { telemetry } from './telemetry.js';
 import { effectiveRunnerKind } from './runner-trust.js';
 import { TERMINAL_STATUSES, runOutcome, workflowOutcome } from './run-outcome.js';
@@ -1663,7 +1664,14 @@ export class Orchestrator {
       await handleSentryWebhook({ payload: data?.event, logger: this.deps.logger });
       return;
     }
-    // GitHub (pull_request, issues, issue_comment, …) and Linear events
+    if (name === 'github' && data?.event?.kind === 'issues') {
+      // Issues as the backlog: a trusted issue becomes a queued task (no
+      // run starts). Gated with GitHubTrustGate inside; the issue is
+      // re-read from GitHub before acting on it.
+      await handleIssuesWebhook(data.event.raw, { logger: this.deps.logger });
+      return;
+    }
+    // Other GitHub events (pull_request, issue_comment, …) and Linear events
     // are intentionally a no-op here: agents read GitHub only through the
     // tracker / VCS adapters at step time, which enforce trusted-only
     // intake. Anything that starts consuming GitHub webhook payloads as

@@ -692,6 +692,14 @@ export class GitHubProvider implements VcsProvider {
           repoFullName: json.repository?.full_name,
           raw: json,
         };
+      case 'issues':
+        return {
+          kind: 'issues',
+          action: json.action,
+          issueNumber: json.issue?.number,
+          repoFullName: json.repository?.full_name,
+          raw: json,
+        };
       case 'installation':
       case 'installation_repositories':
         return {

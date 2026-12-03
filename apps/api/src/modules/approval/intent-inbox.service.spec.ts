@@ -69,7 +69,7 @@ function makeService(orgId: string, fx: Fixture = {}) {
       updateMany: async ({ where, data }: any) => {
         const row = intents.find((i) => i.id === where.id && i.status === where.status);
         if (!row) return { count: 0 };
-        row.status = data.status;
+        Object.assign(row, data);
         return { count: 1 };
       },
       findFirst: async ({ where }: any) => intents.find((i) => i.id === where.id) ?? null,
@@ -158,7 +158,7 @@ describe('IntentInboxService.cancel', () => {
   it('cancels a queued task', async () => {
     const { svc, intents } = makeService(ORG_A, { intents: [{ id: INTENT, status: 'queued' }] });
     await expect(svc.cancel('shop', INTENT)).resolves.toEqual({ id: INTENT, status: 'cancelled' });
-    expect(intents[0]!.status).toBe('cancelled');
+    expect(intents[0]).toMatchObject({ status: 'cancelled', cancelReason: 'user' });
   });
 
   it('refuses once a run picked the task up (409)', async () => {

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import {
+  CANCEL_REASON_USER,
   composeTaskBody,
   INTENT_STATUS_CANCELLED,
   INTENT_STATUS_QUEUED,
@@ -190,7 +191,7 @@ export class IntentInboxService {
     const flipped = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.intentInboxItem.updateMany({
         where: { id: intentId, projectId: project.id, status: INTENT_STATUS_QUEUED },
-        data: { status: INTENT_STATUS_CANCELLED },
+        data: { status: INTENT_STATUS_CANCELLED, cancelReason: CANCEL_REASON_USER },
       }),
     );
     if (flipped.count === 1) return { id: intentId, status: INTENT_STATUS_CANCELLED };
