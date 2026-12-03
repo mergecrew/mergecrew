@@ -413,8 +413,9 @@ export function buildRunStory(input: StoryInput, now: number = Date.now()): RunS
       ? explainFailure(runDetail ? `${runReason}: ${runDetail}` : runReason)
       : null;
 
-  // The engine marks a run "done" even when an agent failed or the
-  // review loop gave up; say so instead of "Finished".
+  // A run that ended "done" with a failed agent is one recorded before
+  // the engine derived the final status from its steps; a run where the
+  // review loop gave up still ends "done". Say so instead of "Finished".
   const stoppedEarly =
     !live &&
     status.tone === 'positive' &&
