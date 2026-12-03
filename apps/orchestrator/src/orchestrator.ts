@@ -42,6 +42,7 @@ import { handleSlackInteractivity } from './slack-interactivity.js';
 import { handleSentryWebhook } from './sentry-webhook.js';
 import { telemetry } from './telemetry.js';
 import { effectiveRunnerKind } from './runner-trust.js';
+import { TERMINAL_STATUSES, runOutcome, workflowOutcome } from './run-outcome.js';
 
 interface OrchestratorDeps {
   connection: Redis;
@@ -1100,27 +1101,36 @@ export class Orchestrator {
     // state (done/failed/cancelled). Steps paused on a gate or rate-limit
     // are still in flight — counting them as "remaining" keeps the
     // workflow from advancing past a step a human still needs to approve.
-    const remaining = await withTenant(organizationId, (tx) =>
-      tx.agentStep.count({
-        where: {
-          workflowRunId,
-          status: { notIn: ['done', 'failed', 'cancelled'] },
-        },
+    const steps = await withTenant(organizationId, (tx) =>
+      tx.agentStep.findMany({
+        where: { workflowRunId },
+        select: { id: true, status: true, failureReason: true, graphNodeKey: true },
       }),
     );
-    if (remaining > 0) return;
+    if (steps.some((s) => !TERMINAL_STATUSES.includes(s.status))) return;
 
     const wfr = await withTenant(organizationId, (tx) =>
       tx.workflowRun.findUnique({ where: { id: workflowRunId } }),
     );
     if (!wfr) return;
 
-    await withTenant(organizationId, (tx) =>
-      tx.workflowRun.update({
-        where: { id: workflowRunId },
-        data: { status: 'done', finishedAt: new Date() },
+    const lc = await withTenant(organizationId, (tx) =>
+      tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
+    );
+    const cfg = (lc?.parsed ?? {}) as MergecrewConfig;
+    const lenient = await this.lenientNodeKeys(organizationId, projectId, cfg, runId, workflowRunId);
+    const outcome = workflowOutcome(steps, lenient);
+
+    // Conditional flip: two sibling steps replying at the same time can
+    // both see "nothing remaining"; only the one that moves the workflow
+    // out of `running` goes on to start the next workflow / end the run.
+    const flipped = await withTenant(organizationId, (tx) =>
+      tx.workflowRun.updateMany({
+        where: { id: workflowRunId, status: { notIn: [...TERMINAL_STATUSES] } },
+        data: { status: outcome.status, finishedAt: new Date() },
       }),
     );
+    if (flipped.count === 0) return;
     await this.deps.eventlog.emit({
       organizationId,
       projectId,
@@ -1128,22 +1138,60 @@ export class Orchestrator {
       workflowRunId,
       type: 'WORKFLOW_COMPLETED',
       actor: { kind: 'system' },
-      payload: { workflowId: wfr.workflowId },
+      payload: {
+        workflowId: wfr.workflowId,
+        status: outcome.status,
+        ...(outcome.failedStep
+          ? {
+              failedStepId: outcome.failedStep.id ?? null,
+              reason: outcome.failedStep.failureReason ?? outcome.status,
+            }
+          : {}),
+      },
     });
 
-    const lc = await withTenant(organizationId, (tx) =>
-      tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
+    // A cancelled run doesn't start downstream workflows: the dispatcher
+    // would skip every step and leave the new workflow run open forever.
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
     );
-    const cfg = (lc?.parsed ?? {}) as MergecrewConfig;
-    const wf = cfg.lifecycle.workflows.find((w) => w.id === wfr.workflowId);
-    const next = wf?.out ?? [];
+    const wf = cfg.lifecycle?.workflows?.find((w) => w.id === wfr.workflowId);
+    const stop = run?.status === 'cancelled' || outcome.status === 'cancelled';
+    const next = stop ? [] : (wf?.out ?? []);
     if (next.length === 0) {
-      await this.completeRun(organizationId, projectId, runId);
+      await this.finalizeRun(organizationId, projectId, runId);
       return;
     }
     for (const n of next) {
       await this.startWorkflow(organizationId, projectId, runId, n);
     }
+  }
+
+  /**
+   * Graph nodes whose fan-in policy is `lenient`: a failed agent there
+   * doesn't fail the run as long as another agent on the node finished.
+   * Empty for fast/legacy projects, where every step is required.
+   */
+  private async lenientNodeKeys(
+    organizationId: string,
+    projectId: string,
+    cfg: MergecrewConfig,
+    runId: string,
+    workflowRunId: string,
+  ): Promise<Set<string>> {
+    const project = await withTenant(organizationId, (tx) =>
+      tx.project.findUnique({
+        where: { id: projectId },
+        select: { graphProfile: true, graphYaml: true },
+      }),
+    );
+    const graph = this.resolveProjectGraph(project, cfg, { runId, workflowRunId });
+    const out = new Set<string>();
+    if (!graph) return out;
+    for (const [key, node] of Object.entries(graph.graph.nodes)) {
+      if (node.policy === 'lenient') out.add(key);
+    }
+    return out;
   }
 
   private async completeWorkflow(
@@ -1166,28 +1214,99 @@ export class Orchestrator {
       workflowRunId,
       type: 'WORKFLOW_COMPLETED',
       actor: { kind: 'system' },
-      payload: { reason },
+      payload: { reason, status: 'failed' },
     });
+    // The workflow couldn't start any agent, so no step reply will come
+    // to advance the run: end it here (unless a sibling workflow is
+    // still going, in which case that one ends it).
+    await this.finalizeRun(organizationId, projectId, runId, reason);
   }
 
-  private async completeRun(organizationId: string, projectId: string, runId: string) {
-    await withTenant(organizationId, (tx) =>
-      tx.dailyRun.update({
+  /**
+   * End a run once every workflow run in it is terminal, with a status
+   * worked out from those workflows (run-outcome.ts): `failed` if a
+   * required step failed, `cancelled` if one was cancelled, `done` only
+   * when everything succeeded. A run another path already ended
+   * (cancel, whole-run budget, stuck-run watchdog) keeps its status —
+   * the last step stopping afterwards must not turn it into `done`.
+   * Emits RUN_COMPLETED / RUN_FAILED / RUN_CANCELLED to match, so the
+   * Live page, alerts and outbound webhooks see the real outcome.
+   */
+  private async finalizeRun(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    fallbackReason?: string,
+  ) {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({
         where: { id: runId },
-        data: { status: 'done', finishedAt: new Date() },
+        select: {
+          status: true,
+          metadata: true,
+          workflowRuns: { select: { status: true } },
+        },
       }),
     );
-    await this.deps.eventlog.emit({
-      organizationId,
-      projectId,
-      dailyRunId: runId,
-      type: 'RUN_COMPLETED',
-      actor: { kind: 'system' },
-      payload: {},
-    });
+    if (!run) return;
+    // A sibling workflow (another `out` branch) is still going; the last
+    // one to finish ends the run.
+    if (run.workflowRuns.some((w) => !TERMINAL_STATUSES.includes(w.status))) return;
+
+    const alreadyEnded = TERMINAL_STATUSES.includes(run.status);
+    if (!alreadyEnded) {
+      const status = runOutcome(run.status, run.workflowRuns.map((w) => w.status));
+      let failure: { stepId: string | null; reason: string } | null = null;
+      if (status === 'failed') {
+        const step = await withTenant(organizationId, (tx) =>
+          tx.agentStep.findFirst({
+            where: { status: 'failed', workflowRun: { dailyRunId: runId, status: 'failed' } },
+            orderBy: { finishedAt: 'asc' },
+            select: { id: true, failureReason: true },
+          }),
+        );
+        failure = {
+          stepId: step?.id ?? null,
+          reason: step?.failureReason ?? fallbackReason ?? 'step_failed',
+        };
+      }
+      const metadata = (run.metadata ?? {}) as Record<string, unknown>;
+      // Conditional on the run still being open, so two leaf workflows
+      // finishing together end the run (and emit its event) once.
+      const flipped = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.updateMany({
+          where: { id: runId, status: { notIn: ['done', 'failed', 'cancelled'] } },
+          data: {
+            status,
+            finishedAt: new Date(),
+            ...(failure
+              ? {
+                  metadata: {
+                    ...metadata,
+                    failureReason: failure.reason,
+                    ...(failure.stepId ? { failedStepId: failure.stepId } : {}),
+                  } as any,
+                }
+              : {}),
+          },
+        }),
+      );
+      if (flipped.count === 0) return;
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: runId,
+        ...(failure?.stepId ? { agentStepId: failure.stepId } : {}),
+        type: status === 'done' ? 'RUN_COMPLETED' : status === 'failed' ? 'RUN_FAILED' : 'RUN_CANCELLED',
+        actor: { kind: 'system' },
+        payload: failure ? { reason: failure.reason } : {},
+      });
+      void telemetry.emit(organizationId, 'run.completed', { status });
+    }
     // Run-terminal workspace cleanup. The runner's `runner.workspace-cleanup`
-    // worker rms /<workspaceRoot>/<runId>/ best-effort. Cancel/fail paths
-    // enqueue from their own call sites (api.run.cancel, etc).
+    // worker rms /<workspaceRoot>/<runId>/ best-effort. For a run the
+    // cancel path already ended this is a second, later enqueue: its
+    // last step has only just stopped using the workspace.
     await this.workspaceCleanupQueue
       .add('cleanup', { runId }, { removeOnComplete: 1000, removeOnFail: 1000 })
       .catch((err) =>
@@ -1196,7 +1315,6 @@ export class Orchestrator {
           'workspace-cleanup: enqueue failed; workspace will leak until next sweep',
         ),
       );
-    void telemetry.emit(organizationId, 'run.completed', { status: 'done' });
   }
 
   /**
