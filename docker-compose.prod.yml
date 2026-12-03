@@ -255,11 +255,21 @@ services:
           cpus: '${ORCHESTRATOR_CPU_LIMIT:-0.5}'
           memory: ${ORCHESTRATOR_MEM_LIMIT:-512m}
 
+  # RUNNER_IMAGE_VARIANT (unset by default) selects the runner image:
+  #   unset  full image (target `runtime`, tag `<tag>`), works with every
+  #          RUNNER_SANDBOX mode, including the default `process`.
+  #   slim   target `runtime-slim`, tag `<tag>-slim`: no build toolchain,
+  #          about half the size. Requires RUNNER_SANDBOX=docker (or another
+  #          container driver); the runner refuses to start otherwise.
+  #          Pulling it needs the deploy workflow to publish `-slim` tags
+  #          (repo variable RUNNER_IMAGE_VARIANT=slim, see
+  #          docs/03-infrastructure/22-runner-images.md).
   runner:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.runner
-    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:-latest}
+      target: runtime${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
+    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:-latest}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
     container_name: mergecrew-runner
     restart: unless-stopped
     logging: *logging

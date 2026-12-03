@@ -4,12 +4,26 @@
 # closure of @mergecrew/runner (pnpm --prod --filter), its dist/ and the
 # workspace packages. See Dockerfile.api for the stage layout.
 #
-# The runtime deliberately stays on the full node:22-bookworm image (not
-# -slim): with RUNNER_SANDBOX=process (the default, and what
-# docker-compose.full.yml uses) build/test steps run inside this
-# container, and they rely on the toolchain that image ships (python3,
-# make, gcc/g++, curl, wget, openssh-client, git, ...).
+# Two runtime targets:
+#
+#   runtime       (default, last stage) — full node:22-bookworm image.
+#                 With RUNNER_SANDBOX=process (the default, and what
+#                 docker-compose.full.yml uses) build/test steps run
+#                 inside this container, and they rely on the toolchain
+#                 that image ships (python3, make, gcc/g++, curl, wget,
+#                 openssh-client, git, ...).
+#   runtime-slim  node:22-bookworm-slim + git, ca-certificates, gosu and
+#                 the docker CLI. Only for container sandbox drivers
+#                 (RUNNER_SANDBOX=docker, kubernetes, fargate), where
+#                 builds run in separate sandbox containers and the
+#                 runner process itself only needs node, git and the
+#                 docker CLI. Sets MERGECREW_RUNNER_IMAGE_VARIANT=slim;
+#                 the runner refuses to start in process mode with it.
+#                 Build with `--target runtime-slim`, or set
+#                 RUNNER_IMAGE_VARIANT=slim for docker-compose.prod.yml.
+#                 See docs/03-infrastructure/22-runner-images.md.
 ARG NODE_VERSION=22-bookworm
+ARG NODE_SLIM_VERSION=22-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
 WORKDIR /repo
@@ -79,6 +93,36 @@ RUN apt-get update \
   && /usr/local/bin/docker --version \
   && rm -rf /tmp/docker.io* /var/lib/apt/lists/*
 
+# Slim runtime for container sandbox drivers (see header). Must stay
+# above `runtime` so the full image remains the default target.
+FROM node:${NODE_SLIM_VERSION} AS runtime-slim
+WORKDIR /app
+# Everything the supervisor process itself executes when builds run in
+# sandbox containers: `git` (workspace clone / fetch / commit / push
+# over HTTPS; brings git-remote-https), `ca-certificates` (TLS for git
+# and the LLM / VCS APIs), `gosu` (entrypoint privilege drop) and the
+# `docker` CLI (DockerDriver, devcontainer build). The entrypoint's
+# stat / getent / addgroup / adduser are already in the base image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git ca-certificates gosu \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=docker-cli /usr/local/bin/docker /usr/bin/docker
+# Checked at runner startup: process mode needs the full image.
+ENV MERGECREW_RUNNER_IMAGE_VARIANT=slim
+COPY --from=prod-deps --chown=node:node /repo/node_modules /app/node_modules
+COPY --from=prod-deps --chown=node:node /repo/apps/runner/node_modules /app/apps/runner/node_modules
+COPY --from=prod-deps --chown=node:node /repo/packages /app/packages
+COPY --from=build --chown=node:node /out /app
+RUN chown node:node /app \
+  && mkdir -p /var/mergecrew/work /var/mergecrew/transcripts \
+  && chown -R node:node /var/mergecrew
+COPY infra/docker/runner-entrypoint.sh /usr/local/bin/runner-entrypoint.sh
+RUN chmod +x /usr/local/bin/runner-entrypoint.sh
+WORKDIR /app/apps/runner
+ENTRYPOINT ["/usr/local/bin/runner-entrypoint.sh"]
+CMD ["node", "dist/main.js"]
+
+# Default target (last stage): the full image, which process mode needs.
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
 # `docker` (below) is the CLI used by the DockerDriver when

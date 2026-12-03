@@ -199,6 +199,7 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
 
 4. **Restart the supervisor.** Startup log now shows `sandbox driver: docker (per-run container isolation enabled)` and the unsandboxed banner is gone. The orphan-sandbox sweeper (#831) also runs once on this restart, removing any `mergecrew-*` containers left behind by the previous process.
 5. **Run a smoke step.** The first per-tenant build run pulls the stock image (or the `runner.image` from `mergecrew.yaml`). First-time cold pull adds ~10s; subsequent runs reuse the cached image.
+6. **Optional: switch to the slim runner image.** Once builds run in sandbox containers, the runner container no longer needs its compilers and Python. `RUNNER_IMAGE_VARIANT=slim` in `.env` makes `docker-compose.prod.yml` use the `runtime-slim` target (about 1.1 GB smaller). See [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim). Rolling back to `process` mode requires unsetting it first; the slim runner refuses to start in process mode.
 
 > **Hardening.** Mounting `/var/run/docker.sock` into the supervisor gives that container root-equivalent access to the host. This is acceptable because the supervisor runs first-party code (no untrusted user code executes in-process), but read [Docker socket security](37-runner-docker-sock-security.md) for the threat model and opt-in mitigations (socket proxy, rootless docker, gVisor).
 

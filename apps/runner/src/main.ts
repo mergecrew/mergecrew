@@ -23,6 +23,7 @@ import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
+import { imageVariantError } from './image-variant.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -31,6 +32,18 @@ const logger = pino({
     ? { transport: { target: 'pino-pretty', options: { colorize: true } } }
     : {}),
 });
+
+// Fail fast when the slim runner image (no build toolchain) is started
+// with the process sandbox driver, which runs builds in this container.
+// Before any connection is opened, so the container exits cleanly.
+const imageError = imageVariantError(process.env);
+if (imageError) {
+  logger.fatal({ event: 'runner.image_variant_mismatch' }, imageError);
+  // The dev pretty-print transport is async and may not flush before
+  // exit; production logging writes synchronously.
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${imageError}\n`);
+  process.exit(1);
+}
 
 const url = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const conn = new IORedis(url, { maxRetriesPerRequest: null });

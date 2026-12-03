@@ -2,8 +2,8 @@
 
 The runner has two distinct sets of Docker images:
 
-1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built and pushed by `.github/workflows/deploy-services.yml`. Not relevant to this doc.
-2. **Workspace images** (`infra/images/runner-*/`) — the *per-run* containers the docker `SandboxDriver` (#557) launches for each agent step. This doc is about those.
+1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built and pushed by `.github/workflows/deploy-vm.yml` / `deploy-services.yml`. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
+2. **Workspace images** (`infra/images/runner-*/`) — the *per-run* containers the docker `SandboxDriver` (#557) launches for each agent step. The rest of this doc is about those.
 
 When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its agent's shell commands (`build.*`, `repo.git.*`) inside one of these images. The supervisor process never executes user-derived shell.
 
@@ -177,6 +177,33 @@ Use a custom `runner.image` only when you need a tool `mise` doesn't manage, or 
 ## Extending an image (Phase 2 follow-up)
 
 Custom images that don't ship `mise` are tolerated — the supervisor logs `mise not available in sandbox image; skipping .tool-versions install` and continues. Operators using `runner.image` to a non-mergecrew base must install their own toolchain.
+
+## Runner supervisor image: full vs slim
+<a id="runner-supervisor-image-full-vs-slim"></a>
+
+`infra/docker/Dockerfile.runner` builds the runner supervisor in two variants:
+
+| Target | Base | Use with | Image tag |
+| --- | --- | --- | --- |
+| `runtime` (default) | `node:22-bookworm` (full: python3, make, gcc/g++, curl, openssh-client, ...) | every `RUNNER_SANDBOX` mode, including the default `process` | `ghcr.io/mergecrew/runner:<tag>` |
+| `runtime-slim` | `node:22-bookworm-slim` + `git`, `ca-certificates`, `gosu`, `docker` CLI | `RUNNER_SANDBOX=docker` (or `kubernetes` / `fargate`) only | `ghcr.io/mergecrew/runner:<tag>-slim` |
+
+With `RUNNER_SANDBOX=process` build and test commands run inside the runner container, so they need the full image's toolchain. With a container sandbox driver they run in the workspace images above, and the supervisor process itself only executes:
+
+- `node` (the runner);
+- `git` over HTTPS (workspace clone / fetch / commit / push; SSH transports are disabled by the hardened git wrapper);
+- `docker` CLI against the bind-mounted socket (`DockerDriver`, and the devcontainer build when enabled);
+- the entrypoint's `gosu`, `stat`, `getent`, `addgroup`, `adduser`.
+
+The slim image is roughly half the size (about 1.1 GB smaller unpacked). It sets `MERGECREW_RUNNER_IMAGE_VARIANT=slim`, and the runner exits at startup with a clear error if it is started with `RUNNER_SANDBOX` unset or `process`, rather than failing mid-run on a missing compiler.
+
+Build it locally:
+
+```sh
+docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
+```
+
+With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. For pull-based deploys ([VM deploy](19-vm-deploy.md)), the image must also be published: set the repository variable `RUNNER_IMAGE_VARIANT=slim` so `deploy-vm.yml` builds and pushes the `-slim` tags too. Set the repository variable first; if the VM asks for a `-slim` tag that was never pushed, `docker compose pull` fails and the deploy stops before restarting anything. Unset both to go back to the full image.
 
 ## Refs
 
