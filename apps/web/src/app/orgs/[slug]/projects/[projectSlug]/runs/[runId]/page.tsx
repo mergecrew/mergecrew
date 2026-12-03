@@ -83,6 +83,9 @@ interface RunDetail {
     startedAt: string | null;
     finishedAt: string | null;
     metadata: Record<string, unknown>;
+    /** The task saved on the run (absent on older API versions). */
+    taskTitle?: string | null;
+    taskGoal?: string | null;
   };
   /** The task the run picked up (absent on older API versions). */
   intent?: StoryIntent | null;
@@ -187,14 +190,14 @@ export default async function RunPage({
     if (!title) return;
     const body = rationale ? `${title}\n\n${rationale}` : title;
     const s = await requireSession();
-    await api(`/v1/orgs/${slug}/projects/${projectSlug}/intent-inbox`, {
+    const created = await api<{ id?: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/intent-inbox`, {
       method: 'POST',
       body: JSON.stringify({ body }),
       session: s,
-    }).catch(() => undefined);
+    }).catch(() => null);
     const r = await api<{ runId: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/runs`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(created?.id ? { intentId: created.id } : {}),
       session: s,
     }).catch(() => null);
     if (r?.runId) {

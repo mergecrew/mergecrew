@@ -387,10 +387,18 @@ export function buildRunStory(input: StoryInput, now: number = Date.now()): RunS
 
   const status = runStatusLabel(input.run.status);
   const live = LIVE_STATUSES.has(input.run.status) || steps.some((s) => s.live);
-  const task = input.intent?.body?.trim() || null;
+  const savedTitle = input.run.taskTitle?.trim() || null;
+  const savedGoal = input.run.taskGoal?.trim() || null;
+  // The full task text when the run picked one up; else what was saved
+  // on the run when it started (a run that stopped before claiming it).
+  const task =
+    input.intent?.body?.trim() ||
+    (savedTitle ? (savedGoal ? `${savedTitle}\n\n${savedGoal}` : savedTitle) : null);
   const prs = prLinks(input);
   const plan = steps.find((s) => s.result?.type === 'plan');
-  const title = task
+  const title = savedTitle
+    ? truncate(stripMarkdown(savedTitle), 90)
+    : task
     ? taskTitle(task)
     : input.changesets?.[0]?.title
       ? truncate(input.changesets[0].title, 90)

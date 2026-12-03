@@ -16,6 +16,8 @@ export type RunListItem = {
   finishedAt?: string | null;
   title?: string | null;
   titleSource?: 'task' | 'plan' | 'change' | null;
+  /** The task's goal as one short line (the task text after its title). */
+  goal?: string | null;
   outcome?: { tone: OutcomeTone; text: string } | null;
   prs?: Array<{ number: number; url: string; state: PrState | null; label: string | null }>;
   issue?: { number: number; url: string } | null;

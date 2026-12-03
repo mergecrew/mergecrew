@@ -75,9 +75,10 @@ export async function createTaskAction(
   let runError: string | null = null;
   if (input.runNow) {
     try {
+      // Start the run on this task, so it's saved on the run from the start.
       const r = await api<{ runId?: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/runs`, {
         method: 'POST',
-        body: '{}',
+        body: JSON.stringify({ intentId: id }),
         session,
       });
       runId = r?.runId ?? null;

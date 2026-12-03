@@ -5,10 +5,12 @@
  *   - its repo context paths come along for the Planner / PM input
  *   - cancelled (or already picked up) tasks are never taken
  *   - nothing queued → null
+ *   - the task saved on the run at start is claimed first, and the run's
+ *     saved task follows what was actually claimed
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildClientForUrl } from '@mergecrew/db';
-import { claimQueuedIntent, contextPathsInstruction } from '../src/intent-claim.js';
+import { claimQueuedIntent, contextPathsInstruction, releaseUnclaimedRunTask } from '../src/intent-claim.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 const prisma = hasDb ? buildClientForUrl(process.env.DATABASE_URL!) : (null as never);
@@ -82,6 +84,66 @@ describe.skipIf(!hasDb)('claimQueuedIntent', () => {
     const next = await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
     expect(next?.body).toBe('later task');
     expect(next?.contextPaths).toEqual([]);
+  });
+
+  it("records the claimed task on the run, and keeps the run's first task on a second claim", async () => {
+    const s = await seed('records');
+    const first = await intent(s, '[small] Add a CSV export\n\nFinance asked for it.', { at: 1_000 });
+    await intent(s, 'later task', { at: 2_000 });
+    await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    let run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run).toMatchObject({ taskTitle: 'Add a CSV export', taskGoal: 'Finance asked for it.', taskIntentId: first.id });
+    await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run.taskIntentId).toBe(first.id);
+  });
+
+  it('claims the task saved on the run at start before older queued ones', async () => {
+    const s = await seed('saved');
+    await intent(s, 'older task', { at: 1_000 });
+    const chosen = await intent(s, 'Run this one', { at: 2_000 });
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { taskTitle: 'Run this one', taskIntentId: chosen.id },
+    });
+    const claimed = await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    expect(claimed?.id).toBe(chosen.id);
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run.taskIntentId).toBe(chosen.id);
+  });
+
+  it('moves the run to the task it really claimed when the saved one was cancelled', async () => {
+    const s = await seed('moved');
+    const saved = await intent(s, 'Withdrawn task', { status: 'cancelled', at: 1_000 });
+    const other = await intent(s, 'Fix the footer', { at: 2_000 });
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { taskTitle: 'Withdrawn task', taskIntentId: saved.id },
+    });
+    expect((await claimQueuedIntent(s.organizationId, s.projectId, s.runId))?.id).toBe(other.id);
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run).toMatchObject({ taskTitle: 'Fix the footer', taskGoal: null, taskIntentId: other.id });
+  });
+
+  it('clears a saved task the run never claimed when nothing is left to claim', async () => {
+    const s = await seed('cleared');
+    const saved = await intent(s, 'Withdrawn task', { status: 'cancelled', at: 1_000 });
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { taskTitle: 'Withdrawn task', taskIntentId: saved.id },
+    });
+    expect(await claimQueuedIntent(s.organizationId, s.projectId, s.runId)).toBeNull();
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run).toMatchObject({ taskTitle: null, taskGoal: null, taskIntentId: null });
+  });
+
+  it('keeps the saved task when the run already picked it up', async () => {
+    const s = await seed('kept');
+    const mine = await intent(s, 'My task', { at: 1_000 });
+    await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
+    await releaseUnclaimedRunTask(s.organizationId, s.runId);
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run).toMatchObject({ taskTitle: 'My task', taskIntentId: mine.id });
   });
 
   it('returns null when nothing is queued', async () => {

@@ -1,0 +1,77 @@
+jest.mock('@mergecrew/adapters-vcs', () => ({
+  getGitHubAppCredentials: jest.fn(() => null),
+  createBoundGitHubProvider: jest.fn(),
+}));
+
+import { ValidationError } from '@mergecrew/domain';
+import { RunService } from './run.service';
+
+const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
+const INTENT_ID = '00000000-0000-0000-0000-0000000000c1';
+
+function makeService(intent: { id: string; body: string; status: string } | null) {
+  const create = jest.fn(async (args: any) => ({ id: 'run-1', ...args.data }));
+  const intentFindFirst = jest.fn(async (_args: any) => intent);
+  const add = jest.fn(async () => undefined);
+  const tx = {
+    project: {
+      findFirst: async () => ({
+        id: 'p1',
+        runsPausedAt: null,
+        runsPauseReason: null,
+        organization: { runsPausedAt: null, runsPauseReason: null },
+        connectedRepo: { id: 'r1' },
+        deployTargets: [{ kind: 'dev' }],
+      }),
+    },
+    runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+    lifecycle: { findFirst: async () => ({ id: 'lc1' }) },
+    intentInboxItem: { findFirst: intentFindFirst },
+    dailyRun: { create },
+  };
+  const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
+  const tenant = { require: () => ({ organizationId: ORG_ID, userId: 'u1' }) } as any;
+  const queue = { get: () => ({ add }) } as any;
+  return { svc: new RunService(prisma, tenant, queue, {} as any, {} as any), create, intentFindFirst, add };
+}
+
+describe('RunService.runNow', () => {
+  it('saves the task on the run when started on a queued task', async () => {
+    const { svc, create, intentFindFirst, add } = makeService({
+      id: INTENT_ID,
+      body: '[small] Add a CSV export\n\nFinance asked for it.',
+      status: 'queued',
+    });
+    const out = await svc.runNow('widgets', { intentId: INTENT_ID });
+    expect(out).toEqual({ queued: true, projectId: 'p1', runId: 'run-1' });
+    expect(intentFindFirst.mock.calls[0]![0].where).toEqual({ id: INTENT_ID, projectId: 'p1', organizationId: ORG_ID });
+    expect(create.mock.calls[0]![0].data).toMatchObject({
+      status: 'pending',
+      metadata: { manual: true },
+      taskTitle: 'Add a CSV export',
+      taskGoal: 'Finance asked for it.',
+      taskIntentId: INTENT_ID,
+    });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a run without a task when none is given (the orchestrator records it)', async () => {
+    const { svc, create, intentFindFirst } = makeService(null);
+    await svc.runNow('widgets');
+    expect(intentFindFirst).not.toHaveBeenCalled();
+    expect(create.mock.calls[0]![0].data).not.toHaveProperty('taskTitle');
+  });
+
+  it('refuses a task that is not queued, not in the project, or not an id', async () => {
+    const picked = makeService({ id: INTENT_ID, body: 'x', status: 'picked_up' });
+    await expect(picked.svc.runNow('widgets', { intentId: INTENT_ID })).rejects.toThrow('A run already picked this task up.');
+    expect(picked.create).not.toHaveBeenCalled();
+
+    const missing = makeService(null);
+    await expect(missing.svc.runNow('widgets', { intentId: INTENT_ID })).rejects.toBeInstanceOf(ValidationError);
+
+    const bad = makeService(null);
+    await expect(bad.svc.runNow('widgets', { intentId: 'not-a-uuid' })).rejects.toBeInstanceOf(ValidationError);
+    expect(bad.intentFindFirst).not.toHaveBeenCalled();
+  });
+});

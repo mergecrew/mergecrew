@@ -412,4 +412,22 @@ describe('buildRunStory', () => {
     input.intent = null;
     expect(buildRunStory(input, now).title).toBe('Run 0f0e0d0c');
   });
+
+  it('uses the task saved on the run when no task was picked up', () => {
+    const input = failedRun();
+    input.intent = null;
+    input.run = { ...input.run, taskTitle: 'Add a CSV export', taskGoal: 'Finance asked for it.' };
+    const story = buildRunStory(input, now);
+    expect(story.title).toBe('Add a CSV export');
+    expect(story.task).toBe('Add a CSV export\n\nFinance asked for it.');
+  });
+
+  it('prefers the saved title but shows the full task text the run picked up', () => {
+    const input = failedRun();
+    input.intent = { body: '[small] Add a CSV export, weekly. More words here.\n\nFinance asked for it.' };
+    input.run = { ...input.run, taskTitle: 'Add a CSV export, weekly. More words here.' };
+    const story = buildRunStory(input, now);
+    expect(story.title).toBe('Add a CSV export, weekly. More words here.');
+    expect(story.task).toBe(input.intent.body);
+  });
 });
