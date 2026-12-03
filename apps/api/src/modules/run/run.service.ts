@@ -7,7 +7,7 @@ import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
-import { getGitHubAppCredentials, type PullRequestState } from '@mergecrew/adapters-vcs';
+import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { spendByRunUsd, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
@@ -281,7 +281,7 @@ export class RunService {
   }
 
   /**
-   * PR states from GitHub for a page of runs: one list call, cached for
+   * PR states from GitHub for a page of runs: one batch lookup, cached for
    * a minute per repo and bounded by a short timeout. On any failure the
    * rows fall back to the state mergecrew recorded on the changeset.
    */
@@ -307,8 +307,8 @@ export class RunService {
     if (!creds) return cached?.states ?? new Map();
     try {
       const provider = githubProviderForOrg(this.prisma, orgId, creds);
-      const states = await withTimeout(
-        provider.getPullRequestStates(
+      const snapshots = await withTimeout(
+        provider.getPullRequestSnapshots(
           {
             installationId: repo.installationId,
             repoId: repo.repoId,
@@ -316,9 +316,11 @@ export class RunService {
             defaultBranch: effectiveBaseBranch(repo),
           },
           wanted,
+          { withChecks: false },
         ),
         PR_STATE_TIMEOUT_MS,
       );
+      const states = new Map([...snapshots].map(([n, pr]) => [n, pullRequestStateOf(pr)] as const));
       const merged = new Map([...(fresh ? cached.states : []), ...states]);
       PR_STATE_CACHE.set(key, { at: Date.now(), states: merged });
       return merged;
