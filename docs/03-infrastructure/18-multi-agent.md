@@ -135,12 +135,32 @@ budgetProfiles:
 
 **Whole-run cap (`run: { usd, tokens }`).** Before each step the runner sums every model turn of the run. A step's budget is clamped to what is left of the run (the same `clampBudgetForRun` math as per-agent run budgets). When the cap is reached, before a step or in the middle of one:
 
-- the step ends `budget_exhausted` with reason `run_budget_exhausted: run spent $4.01 of $4.00 (budget profile "research")`;
+- the step ends `budget_exhausted` with reason `run_budget_exhausted: budget cap reached, run spent $4.01 of $4.00 (budget profile "research")`;
 - any PR the run opened gets a comment and is closed, and the run's changesets are marked `blocked` (`blockedReason.kind: run_budget_exhausted`) so nothing reopens them; the branch stays on the remote;
 - the orchestrator marks the step, workflow run and run `failed` (`metadata.failureReason: run_budget_exhausted`), emits `RUN_FAILED`, and dispatches nothing else;
 - the step's transcript is still written to the transcript store.
 
 A step that runs out of its *own* budget (not the run cap) behaves as before: the step fails and the workflow advances.
+
+The cap is checked against recorded model turns, so a run can go over by at most the model call(s) in flight when it gets there (two engineers working in parallel each get the run's remaining budget).
+
+## Run now with options
+
+The project page ("Run with options…") and the Tasks page ("Run now…") open a dialog for a controlled start. The same options are on `POST /v1/orgs/:slug/projects/:projectSlug/runs`; `GET …/runs/options` lists what the dialog offers (queued tasks, budget profiles with their run caps, whether plan-only is possible, limits, and why runs can't start, if they can't).
+
+| Option | Body field | What it does |
+|---|---|---|
+| Tasks | `next: N` or `intentIds: [...]` | The N oldest queued tasks, or the picked ones. **One run per task, run one after another**, at most 5 per start. |
+| Instruction | `instruction` | With tasks: extra text for these runs only. Every agent gets it as `runInstruction` next to its input; the task is not changed, so a later run on it doesn't inherit it. With no task to attach to (nothing picked and nothing queued), the instruction is queued as a new task and the run works on it. |
+| Budget profile | `budgetProfile` | A lifecycle `budgetProfiles` entry for these runs, instead of the one the task's `[tag]` (or `default`) picks. Recorded with `source: run-option`. |
+| Hard cap | `usdCap` | USD cap per run (up to $500). Combined with the profile's `run` cap, the lower one wins. Reaching it stops the run as above: `failed`, "budget cap reached". |
+| Plan only | `planOnly: true` | The run stops once its Planner or PM finishes: no graph successor is dispatched and no later workflow starts. The run ends `done` and its task goes back to the queue, so the plan can be reviewed before paying for the build. Refused when the project's runs have no Planner or PM. |
+
+An empty body (or `{ intentId }`) starts one run exactly as before.
+
+**How N tasks map to runs.** A run claims one task (the Planner or PM claims it), so N tasks are N runs. The API pre-creates them all as `pending`, each with its task saved on it and `metadata.batch = { id, index, total }`, and queues only the first. When a run ends, whatever its outcome, the orchestrator queues the next pending run of the batch; never two at once. A run whose task was cancelled or taken while it waited is skipped (`cancelled`, `cancelReason: task_unavailable`, nothing spent). Cancelling a run of a batch cancels the runs still waiting; so does pausing runs, or the stuck-run watchdog failing one.
+
+The options are stored on the run as `metadata.runOptions` (`{ instruction?, budgetProfile?, usdCap?, planOnly? }`) and shown in the run page header.
 
 ## Custom graphs
 

@@ -11,6 +11,7 @@ import type { PromoteRunSnapshot } from './settings/settings-actions';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { RunNowDialog } from '@/components/run-now-dialog';
 import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
 import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
@@ -223,6 +224,7 @@ export default async function ProjectOverview({
                 resumeAction={resumeRunsActionBound}
               />
             )}
+            {!isDemo && !isPaused && <RunNowDialog slug={slug} projectSlug={projectSlug} size="sm" />}
             {!isDemo && (
               <RunNowForm
                 orgSlug={slug}

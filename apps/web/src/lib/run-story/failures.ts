@@ -41,8 +41,8 @@ const RULES: Rule[] = [
   },
   {
     test: /^run_budget_exhausted/,
-    title: 'The run reached its spending cap.',
-    fix: 'Raise the run cap in the budget profile, or split the task.',
+    title: 'Budget cap reached: the run stopped at its spending cap.',
+    fix: 'Raise the cap you set when starting the run (or the budget profile’s run cap), or split the task.',
   },
   {
     test: /^(org daily budget exhausted|org_daily_budget_exhausted)/i,

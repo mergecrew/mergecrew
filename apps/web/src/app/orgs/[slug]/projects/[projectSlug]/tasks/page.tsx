@@ -10,6 +10,7 @@ import { Card, CardHead, Chip, PageHead } from '@/components/ui';
 import { LocalTime } from '@/components/local-time';
 import { NewTaskForm } from './new-task-form';
 import { CancelTaskButton } from './cancel-task-button';
+import { RunNowDialog } from '@/components/run-now-dialog';
 
 type Project = {
   name: string;
@@ -121,9 +122,14 @@ export default async function TasksPage({
             <h2 id="queue-heading" className="m-0 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted">
               Up next · {queued.length} queued
             </h2>
-            {queued.length > 1 && (
-              <span className="text-[12px] text-muted">Picked up in this order, one per run.</span>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {queued.length > 1 && (
+                <span className="text-[12px] text-muted">Picked up in this order, one per run.</span>
+              )}
+              {canWrite && !project.demo && runNowBlockedReason === null && (
+                <RunNowDialog slug={slug} projectSlug={projectSlug} label="Run now…" size="sm" />
+              )}
+            </div>
           </div>
           <Card className="p-0">
             {tasksRes === null ? (

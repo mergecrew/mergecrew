@@ -84,10 +84,56 @@ async function failStuck(
       { runId: run.id, projectId: run.projectId, detail, startedAt: run.startedAt?.toISOString() },
       'stuck-run-watchdog: failed run',
     );
+    await cancelWaitingBatchRuns(run, ctx);
   } catch (err) {
     ctx.logger.error(
       { runId: run.id, err: (err as Error)?.message ?? String(err) },
       'stuck-run-watchdog: fail update threw',
     );
+  }
+}
+
+/**
+ * Runs started together with "Run now" run one after another, each
+ * started when the one before it ends through the orchestrator. A run
+ * failed here never goes back through it, so the runs still waiting
+ * behind it are cancelled: left pending they would never start and
+ * would hold off scheduled runs for the project.
+ */
+async function cancelWaitingBatchRuns(
+  run: { id: string; organizationId: string; projectId: string },
+  ctx: { eventlog: Eventlog; now: Date },
+): Promise<void> {
+  const row = await withTenant(run.organizationId, (tx) =>
+    tx.dailyRun.findUnique({ where: { id: run.id }, select: { metadata: true } }),
+  );
+  // `metadata.batch.id`, see runBatchOf in @mergecrew/domain.
+  const batchId = (row?.metadata as { batch?: { id?: unknown } } | null)?.batch?.id;
+  if (typeof batchId !== 'string') return;
+  const waiting = await withTenant(run.organizationId, (tx) =>
+    tx.dailyRun.findMany({
+      where: { projectId: run.projectId, status: 'pending', metadata: { path: ['batch', 'id'], equals: batchId } },
+      select: { id: true, metadata: true },
+    }),
+  );
+  for (const w of waiting) {
+    await withTenant(run.organizationId, (tx) =>
+      tx.dailyRun.updateMany({
+        where: { id: w.id, status: 'pending' },
+        data: {
+          status: 'cancelled',
+          finishedAt: ctx.now,
+          metadata: { ...((w.metadata ?? {}) as Record<string, unknown>), cancelReason: 'batch_stopped' } as any,
+        },
+      }),
+    );
+    await ctx.eventlog.emit({
+      organizationId: run.organizationId,
+      projectId: run.projectId,
+      dailyRunId: w.id,
+      type: 'RUN_CANCELLED',
+      actor: { kind: 'system' },
+      payload: { reason: 'batch_stopped' },
+    });
   }
 }

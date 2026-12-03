@@ -3,12 +3,14 @@ import { effectiveBaseBranch, withTenant } from '@mergecrew/db';
 import {
   RUN_BUDGET_EXHAUSTED,
   reviewersStillPending,
+  runOptionsOf,
   selectBudgetProfile,
   workflowReviewerRefs,
   type AgentDefinition,
   type BudgetProfile,
   type BudgetSpec,
   type MergecrewConfig,
+  type RunOptions,
   type RunWhenDecision,
   type StepOutcome,
 } from '@mergecrew/domain';
@@ -155,7 +157,8 @@ export async function allApplicableReviewersApproved(opts: {
 
 export interface RunBudgetProfile {
   name: string;
-  source: 'intent-tag' | 'default';
+  /** `run-option`: picked in the "Run now" dialog for this run. */
+  source: 'intent-tag' | 'default' | 'run-option';
   unknownTag?: string;
   intentId: string | null;
   profile: BudgetProfile;
@@ -163,7 +166,7 @@ export interface RunBudgetProfile {
 
 interface RecordedBudgetProfile {
   name: string | null;
-  source?: 'intent-tag' | 'default';
+  source?: 'intent-tag' | 'default' | 'run-option';
   unknownTag?: string;
   intentId?: string | null;
   run?: BudgetSpec;
@@ -209,6 +212,17 @@ export async function resolveRunBudgetProfile(opts: {
     };
   }
 
+  // Picked when the run was started. A name the lifecycle no longer
+  // defines (edited since) falls through to the task's tag / default.
+  const optionProfile = runOptionsOf(run?.metadata).budgetProfile;
+  if (optionProfile && profiles[optionProfile]) {
+    return recordBudgetProfile({
+      ...opts,
+      selected: { name: optionProfile, source: 'run-option' },
+      intentId: run?.taskIntentId ?? null,
+    });
+  }
+
   const intent =
     (await withTenant(organizationId, (tx) =>
       tx.intentInboxItem.findFirst({
@@ -233,8 +247,24 @@ export async function resolveRunBudgetProfile(opts: {
         select: { id: true, body: true },
       }),
     ));
-  const selected = selectBudgetProfile(cfg, intent?.body);
-  const profile = selected ? profiles[selected.name] : undefined;
+  return recordBudgetProfile({ ...opts, selected: selectBudgetProfile(cfg, intent?.body), intentId: intent?.id ?? null });
+}
+
+/** Save the run's budget profile decision on the run and announce it. */
+async function recordBudgetProfile(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  workflowRunId: string;
+  stepId: string;
+  cfg: MergecrewConfig;
+  eventlog: Eventlog;
+  selected: { name: string; source: RunBudgetProfile['source']; unknownTag?: string } | null;
+  intentId: string | null;
+}): Promise<RunBudgetProfile | null> {
+  const { organizationId, projectId, runId, workflowRunId, stepId, cfg, eventlog, selected } = opts;
+  const intent = opts.intentId ? { id: opts.intentId } : null;
+  const profile = selected ? cfg.budgetProfiles?.[selected.name] : undefined;
   const record: RecordedBudgetProfile = {
     name: selected?.name ?? null,
     ...(selected ? { source: selected.source } : {}),
@@ -271,6 +301,33 @@ export async function resolveRunBudgetProfile(opts: {
   return { ...selected, intentId: intent?.id ?? null, profile };
 }
 
+/** The options the run was started with ("Run now" dialog). Empty for scheduled runs. */
+export async function loadRunOptions(organizationId: string, runId: string): Promise<RunOptions> {
+  const run = await withTenant(organizationId, (tx) =>
+    tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+  );
+  return runOptionsOf(run?.metadata);
+}
+
+/**
+ * Add the run's one-off instruction to an agent's input: a
+ * `runInstruction` field and a sentence in `instruction` pointing at it.
+ * The task the run works on is not changed. Inputs that aren't objects,
+ * and runs without an instruction, are returned as they are.
+ */
+export function withRunInstruction<T>(input: T, runInstruction: string | undefined): T {
+  if (!runInstruction || typeof input !== 'object' || input === null) return input;
+  const obj = input as Record<string, unknown>;
+  const note =
+    ' The person who started this run added an instruction for this run only (`runInstruction`).' +
+    ' Follow it together with the task; where they conflict, the instruction wins.';
+  return {
+    ...obj,
+    instruction: typeof obj.instruction === 'string' ? obj.instruction + note : note.trim(),
+    runInstruction,
+  } as T;
+}
+
 /** Everything the run's model turns cost so far, across all steps. */
 export async function loadRunSpend(
   organizationId: string,
@@ -304,16 +361,19 @@ export async function loadRunSpend(
   };
 }
 
-/** `run_budget_exhausted: …` reason the orchestrator recognizes. */
+/**
+ * `run_budget_exhausted: budget cap reached, …` reason the orchestrator
+ * recognizes. `source` says what set the cap (`runCapSource`).
+ */
 export function runBudgetStopReason(
-  profileName: string,
+  source: string,
   cap: BudgetSpec,
   spent: { tokens: number; usd: number },
 ): string {
   const parts: string[] = [];
   if (cap.usd !== undefined) parts.push(`$${spent.usd.toFixed(2)} of $${cap.usd.toFixed(2)}`);
   if (cap.tokens !== undefined) parts.push(`${spent.tokens} of ${cap.tokens} tokens`);
-  return `${RUN_BUDGET_EXHAUSTED}: run spent ${parts.join(', ')} (budget profile "${profileName}")`;
+  return `${RUN_BUDGET_EXHAUSTED}: budget cap reached, run spent ${parts.join(', ')}${source ? ` (${source})` : ''}`;
 }
 
 /**

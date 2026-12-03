@@ -1,10 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import {
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
+  MAX_RUNS_PER_START,
   NotFoundError,
+  RUN_INSTRUCTION_MAX,
+  RUN_USD_CAP_MAX,
   ValidationError,
+  runBatchOf,
   runTaskColumns,
+  splitTaskBody,
+  type MergecrewConfig,
+  type RunOptions,
 } from '@mergecrew/domain';
 import { RUN_CANCEL_CHANNEL, type RunCancelMessage } from '@mergecrew/eventlog';
 import { PrismaService } from '../../common/prisma.service.js';
@@ -17,8 +25,10 @@ import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } fr
 import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { spendByRunUsd, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
+import { parseRunNowRequest, planningAgentKind, profileRunCaps } from './run-now-options.js';
 import {
   durationMs,
+  firstLine,
   linkedIssue,
   runAgents,
   runGoal,
@@ -28,6 +38,9 @@ import {
 } from './run-list.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Queued tasks the Run-now dialog lists. */
+const RUN_NOW_QUEUE_LIST = 50;
 
 const RUN_STATUSES = ['pending', 'running', 'paused_rate_limit', 'paused_gate', 'done', 'failed', 'cancelled'] as const;
 
@@ -365,20 +378,73 @@ export class RunService {
   }
 
   /**
-   * Enqueue a "Run now" event for the orchestrator.
-   *
-   * Preconditions checked here (rather than letting orchestrator silently
-   * skip): the project must have a connected repo and a dev deploy target.
-   * #229 lets the onboarding wizard finish without these — but the run
-   * surfaces (this and the cron scheduler) stay disabled until the
-   * operator wires them up, so we return a clear ValidationError instead
-   * of a vague 500 / dropped job.
+   * Why runs can't start for this project right now, or null when they
+   * can: runs paused (org or project), no usable runner profile, no
+   * connected repo, no dev deploy target, no lifecycle. "Run now" and
+   * the Run-now dialog's options share it, so the dialog says the same
+   * thing the button would.
    */
-  async runNow(projectSlug: string, opts: { intentId?: string } = {}) {
-    const t = this.tenant.require();
-    const project = await this.prisma.withTenant(t.organizationId, (tx) =>
+  private async startBlocker(
+    organizationId: string,
+    project: {
+      id: string;
+      runsPausedAt: Date | null;
+      runsPauseReason: string | null;
+      organization: { runsPausedAt: Date | null; runsPauseReason: string | null };
+      connectedRepo: unknown;
+      deployTargets: Array<{ kind: string }>;
+    },
+  ): Promise<string | null> {
+    // Operator kill switch (#625). Org-scope pause beats project-scope —
+    // it would still be blocked at the orchestrator's defensive check
+    // either way, but raising here keeps the error close to the click
+    // and shows the reason in the UI tooltip.
+    if (project.organization.runsPausedAt) {
+      return `runs paused org-wide${
+        project.organization.runsPauseReason ? `: ${project.organization.runsPauseReason}` : ''
+      }`;
+    }
+    if (project.runsPausedAt) {
+      return `runs paused for this project${project.runsPauseReason ? `: ${project.runsPauseReason}` : ''}`;
+    }
+    // Per-org runner profile gate (V2.af / ADR-0008, V2.ag / #786).
+    // The orchestrator also fails closed for unsupported kinds, but
+    // rejecting at the API keeps the error close to the click and
+    // avoids a one-step run landing in `failed` with no obvious
+    // explanation. `instance_builtin`, `agent`, and `fargate_byo`
+    // have working consumers; `github_actions` (#772) is planned.
+    const profile = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.runnerProfile.findUnique({
+        where: { organizationId },
+        select: { kind: true },
+      }),
+    );
+    const profileKind = profile?.kind ?? 'none';
+    // The orchestrator re-checks this at dispatch; rejecting here keeps
+    // the error close to the click (ADR-0006, trust keyed on org UUID).
+    if (profileKind === 'instance_builtin' && !isTrustedOrgId(organizationId)) {
+      return 'this org is not trusted for the built-in runner — configure a runner profile from Settings → Runner';
+    }
+    const supportedKinds = new Set(['instance_builtin', 'agent', 'fargate_byo', 'github_actions']);
+    if (!supportedKinds.has(profileKind)) {
+      return profileKind === 'none'
+        ? 'configure a runner profile from Settings → Runner before starting runs'
+        : `runner profile '${profileKind}' is not yet supported`;
+    }
+    if (!project.connectedRepo) {
+      return 'project is paused — connect a GitHub repo from Settings → Integrations to enable runs';
+    }
+    const hasDevTarget = project.deployTargets.some((dt) => dt.kind === 'dev');
+    if (!hasDevTarget) {
+      return 'project is paused — add a dev deploy target from Settings → Deploy targets to enable runs';
+    }
+    return null;
+  }
+
+  private async runProject(organizationId: string, projectSlug: string) {
+    const project = await this.prisma.withTenant(organizationId, (tx) =>
       tx.project.findFirst({
-        where: { slug: projectSlug, organizationId: t.organizationId },
+        where: { slug: projectSlug, organizationId },
         include: {
           connectedRepo: true,
           deployTargets: true,
@@ -389,122 +455,197 @@ export class RunService {
       }),
     );
     if (!project) throw new NotFoundError();
-    // Operator kill switch (#625). Org-scope pause beats project-scope —
-    // it would still be blocked at the orchestrator's defensive check
-    // either way, but raising here keeps the error close to the click
-    // and shows the reason in the UI tooltip.
-    if (project.organization.runsPausedAt) {
-      throw new ValidationError(
-        `runs paused org-wide${
-          project.organization.runsPauseReason ? `: ${project.organization.runsPauseReason}` : ''
-        }`,
-      );
-    }
-    if (project.runsPausedAt) {
-      throw new ValidationError(
-        `runs paused for this project${project.runsPauseReason ? `: ${project.runsPauseReason}` : ''}`,
-      );
-    }
-    // Per-org runner profile gate (V2.af / ADR-0008, V2.ag / #786).
-    // The orchestrator also fails closed for unsupported kinds, but
-    // rejecting at the API keeps the error close to the click and
-    // avoids a one-step run landing in `failed` with no obvious
-    // explanation. `instance_builtin`, `agent`, and `fargate_byo`
-    // have working consumers; `github_actions` (#772) is planned.
-    const profile = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.runnerProfile.findUnique({
-        where: { organizationId: t.organizationId },
-        select: { kind: true },
-      }),
-    );
-    const profileKind = profile?.kind ?? 'none';
-    // The orchestrator re-checks this at dispatch; rejecting here keeps
-    // the error close to the click (ADR-0006, trust keyed on org UUID).
-    if (profileKind === 'instance_builtin' && !isTrustedOrgId(t.organizationId)) {
-      throw new ValidationError(
-        'this org is not trusted for the built-in runner — configure a runner profile from Settings → Runner',
-      );
-    }
-    const supportedKinds = new Set([
-      'instance_builtin',
-      'agent',
-      'fargate_byo',
-      'github_actions',
+    return project;
+  }
+
+  /**
+   * What the "Run now" dialog offers for this project: the queued tasks
+   * (oldest first, the order runs take them), the lifecycle's budget
+   * profiles with their whole-run caps (for the estimate), whether a
+   * plan-only run is possible, the limits, and why runs can't start
+   * right now (pause, setup), if they can't.
+   */
+  async runNowOptions(projectSlug: string) {
+    const t = this.tenant.require();
+    const project = await this.runProject(t.organizationId, projectSlug);
+    const [blockedReason, lifecycle, queued] = await Promise.all([
+      this.startBlocker(t.organizationId, project),
+      this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.lifecycle.findFirst({
+          where: { projectId: project.id },
+          orderBy: { version: 'desc' },
+          select: { parsed: true },
+        }),
+      ),
+      this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.intentInboxItem.findMany({
+          where: { projectId: project.id, organizationId: t.organizationId, status: INTENT_STATUS_QUEUED },
+          orderBy: { createdAt: 'asc' },
+          take: RUN_NOW_QUEUE_LIST,
+          select: { id: true, body: true, createdAt: true },
+        }),
+      ),
     ]);
-    if (!supportedKinds.has(profileKind)) {
-      throw new ValidationError(
-        profileKind === 'none'
-          ? 'configure a runner profile from Settings → Runner before starting runs'
-          : `runner profile '${profileKind}' is not yet supported`,
-      );
-    }
-    if (!project.connectedRepo) {
-      throw new ValidationError(
-        'project is paused — connect a GitHub repo from Settings → Integrations to enable runs',
-      );
-    }
-    const hasDevTarget = project.deployTargets.some((dt) => dt.kind === 'dev');
-    if (!hasDevTarget) {
-      throw new ValidationError(
-        'project is paused — add a dev deploy target from Settings → Deploy targets to enable runs',
-      );
-    }
+    const cfg = (lifecycle?.parsed ?? null) as Partial<MergecrewConfig> | null;
+    const planner = planningAgentKind(project, cfg);
+    return {
+      blockedReason: blockedReason ?? (lifecycle ? null : 'project has no lifecycle — save a mergecrew.yaml from the Lifecycle page to enable runs'),
+      queued: queued.map((q) => {
+        const { budgetTag, title } = splitTaskBody(q.body);
+        return { id: q.id, title: firstLine(title) ?? '', budgetTag, createdAt: q.createdAt };
+      }),
+      budgetProfiles: profileRunCaps(cfg),
+      planOnly: { supported: planner !== null, agentKind: planner },
+      limits: { maxRuns: MAX_RUNS_PER_START, maxUsdCap: RUN_USD_CAP_MAX, instructionMax: RUN_INSTRUCTION_MAX },
+    };
+  }
+
+  /**
+   * Start runs now ("Run now").
+   *
+   * Without options (an empty body, or `{ intentId }` from the Tasks
+   * page and onboarding) this starts one run, as before: on the given
+   * task, or on whatever the Planner / PM claims.
+   *
+   * With options (the Run-now dialog):
+   * - `intentIds` / `next`: the tasks to work on. One run per task, run
+   *   one after another (a batch), never side by side: each run claims
+   *   one task, and a batch keeps the spend of a start predictable. At
+   *   most MAX_RUNS_PER_START. `next: N` takes the N oldest queued tasks
+   *   (fewer when fewer are queued).
+   * - `instruction`: with tasks, extra context for each run only (the
+   *   tasks are not changed). Without tasks (or none queued for `next`),
+   *   the instruction is queued as a new task and the run works on it.
+   * - `budgetProfile`: a lifecycle budget profile for these runs.
+   * - `usdCap`: hard USD cap per run; reaching it fails the run with
+   *   "budget cap reached".
+   * - `planOnly`: stop each run after its Planner / PM; the task goes
+   *   back to the queue.
+   *
+   * Preconditions are checked here rather than letting the orchestrator
+   * silently skip: runs not paused, a usable runner profile, a connected
+   * repo, a dev deploy target and a lifecycle (#229, #252, #625).
+   * Every run is pre-created as `pending` so the API can return ids
+   * (#407); only the first is queued, the orchestrator starts the next
+   * one when it ends.
+   */
+  async runNow(projectSlug: string, body: unknown = {}) {
+    const t = this.tenant.require();
+    const req = parseRunNowRequest(body);
+    const project = await this.runProject(t.organizationId, projectSlug);
+    const blocked = await this.startBlocker(t.organizationId, project);
+    if (blocked) throw new ValidationError(blocked);
     // Lifecycle precondition (#252). The orchestrator's run.due handler
     // also bails when no lifecycle exists; rejecting at the API instead
     // gives a clear error to the operator rather than a silent skip.
-    const hasLifecycle = await this.prisma.withTenant(t.organizationId, async (tx) => {
-      const lc = await tx.lifecycle.findFirst({
-        where: { projectId: project.id },
-        select: { id: true },
-      });
-      return lc !== null;
-    });
-    if (!hasLifecycle) {
-      throw new ValidationError(
-        'project has no lifecycle — save a mergecrew.yaml from the Lifecycle page to enable runs',
-      );
-    }
-    // Pre-create the DailyRun row synchronously so the API can return
-    // its id (#407, V2.aj). The orchestrator's run.due handler picks
-    // up a row passed in via data.runId and flips it pending → running;
-    // when no runId is provided (cron path) it falls back to creating
-    // its own row, same as before. Lifecycle version is captured at
-    // enqueue time so a mid-run YAML edit doesn't shift this run's
-    // graph.
+    // The version is captured at enqueue time so a mid-run YAML edit
+    // doesn't shift this run's graph.
     const lifecycle = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId: project.id }, orderBy: { version: 'desc' } }),
     );
     if (!lifecycle) {
-      // Re-checked under withTenant to satisfy the type narrowing; the
-      // earlier hasLifecycle check uses the same scope, so this branch
-      // is a defensive no-op.
-      throw new ValidationError('project has no lifecycle');
+      throw new ValidationError(
+        'project has no lifecycle — save a mergecrew.yaml from the Lifecycle page to enable runs',
+      );
     }
-    // "Run now" on a task (Tasks page, onboarding, a discovery
-    // direction): the run is for that task, so it's saved on the run
-    // from the start and the Planner / PM claims that task rather than
-    // the oldest queued one. Without an intent id the orchestrator
-    // records the task the run will pick up when it starts the run.
-    const task = opts.intentId ? await this.queuedTask(t.organizationId, project.id, opts.intentId) : null;
-    const run = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.dailyRun.create({
-        data: {
-          organizationId: t.organizationId,
-          projectId: project.id,
-          lifecycleId: lifecycle.id,
-          scheduledAt: new Date(),
-          status: 'pending',
-          metadata: { manual: true },
-          ...(task ? runTaskColumns(task) : {}),
-        },
-      }),
-    );
+    const cfg = ((lifecycle as { parsed?: unknown }).parsed ?? null) as Partial<MergecrewConfig> | null;
+    if (req.budgetProfile && !cfg?.budgetProfiles?.[req.budgetProfile]) {
+      throw new ValidationError(`The lifecycle has no budget profile named "${req.budgetProfile}".`);
+    }
+    if (req.planOnly && !planningAgentKind(project, cfg)) {
+      throw new ValidationError(
+        'A plan-only run needs a Planner or PM agent, and this project’s runs have neither.',
+      );
+    }
+
+    // The tasks the runs work on, in run order.
+    let tasks: Array<{ id: string; body: string }> = [];
+    if (req.intentIds) {
+      for (const id of req.intentIds) tasks.push(await this.queuedTask(t.organizationId, project.id, id));
+    } else if (req.next) {
+      tasks = await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.intentInboxItem.findMany({
+          where: { projectId: project.id, organizationId: t.organizationId, status: INTENT_STATUS_QUEUED },
+          orderBy: { createdAt: 'asc' },
+          take: req.next,
+          select: { id: true, body: true },
+        }),
+      );
+      if (tasks.length === 0 && !req.instruction) {
+        throw new ValidationError('No tasks are queued. Add a task, or write an instruction for this run.');
+      }
+    }
+    // An instruction with no task to attach to becomes the run's task.
+    let instructionIsTask = false;
+    if (tasks.length === 0 && req.instruction) {
+      const created = await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.intentInboxItem.create({
+          data: {
+            organizationId: t.organizationId,
+            projectId: project.id,
+            submittedByUserId: t.userId ?? null,
+            body: req.instruction!,
+          },
+          select: { id: true, body: true },
+        }),
+      );
+      tasks = [created];
+      instructionIsTask = true;
+    }
+
+    const runOptions: RunOptions = {
+      ...(req.instruction && !instructionIsTask ? { instruction: req.instruction } : {}),
+      ...(req.budgetProfile ? { budgetProfile: req.budgetProfile } : {}),
+      ...(req.usdCap !== undefined ? { usdCap: req.usdCap } : {}),
+      ...(req.planOnly ? { planOnly: true } : {}),
+    };
+    const batch = tasks.length > 1 ? { id: randomUUID(), total: tasks.length } : null;
+    const slots: Array<{ id: string; body: string } | null> = tasks.length > 0 ? tasks : [null];
+    const base = Date.now();
+    const runs = await this.prisma.withTenant(t.organizationId, async (tx) => {
+      const out: Array<{ id: string }> = [];
+      for (const [i, task] of slots.entries()) {
+        out.push(
+          await tx.dailyRun.create({
+            data: {
+              organizationId: t.organizationId,
+              projectId: project.id,
+              lifecycleId: lifecycle.id,
+              // A millisecond apart, so the batch keeps its order.
+              scheduledAt: new Date(base + i),
+              status: 'pending',
+              metadata: {
+                manual: true,
+                ...(req.withOptions ? { runOptions } : {}),
+                ...(batch ? { batch: { ...batch, index: i + 1 } } : {}),
+              } as unknown as Prisma.InputJsonValue,
+              // "Run now" on a task: the run is for that task, so it's
+              // saved on the run from the start and the Planner / PM
+              // claims it rather than the oldest queued one. Without a
+              // task the orchestrator records the one the run picks up.
+              ...(task ? runTaskColumns(task) : {}),
+            },
+          }),
+        );
+      }
+      return out;
+    });
     await this.queue.get('run.due').add(
       'run.due',
-      { organizationId: t.organizationId, projectId: project.id, runId: run.id, manual: true },
+      { organizationId: t.organizationId, projectId: project.id, runId: runs[0]!.id, manual: true },
       { removeOnComplete: 1000, removeOnFail: 1000 },
     );
-    return { queued: true, projectId: project.id, runId: run.id };
+    return {
+      queued: true,
+      projectId: project.id,
+      runId: runs[0]!.id,
+      ...(req.withOptions
+        ? {
+            runIds: runs.map((r) => r.id),
+            ...(instructionIsTask ? { createdTaskId: tasks[0]!.id } : {}),
+          }
+        : {}),
+    };
   }
 
   /** A queued task in this project, for a run started on it. 400 otherwise. */
@@ -572,8 +713,56 @@ export class RunService {
         /* the cleanup is a disk-only optimization; missing it leaks until next sweep */
       });
 
+    // Runs started together with it ("Run now" with several tasks) that
+    // haven't started yet: cancelling one run stops the batch.
+    const waiting = await this.cancelWaitingBatchRuns(t.organizationId, run);
+
     void this.telemetry.emit(t.organizationId, 'run.completed', { status: 'cancelled' });
-    return { cancelled: true };
+    return { cancelled: true, ...(waiting.length > 0 ? { cancelledWaitingRunIds: waiting } : {}) };
+  }
+
+  private async cancelWaitingBatchRuns(
+    organizationId: string,
+    run: { id: string; projectId: string; metadata: unknown },
+  ): Promise<string[]> {
+    const batch = runBatchOf(run.metadata);
+    if (!batch) return [];
+    const waiting = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.dailyRun.findMany({
+        where: {
+          organizationId,
+          projectId: run.projectId,
+          status: 'pending',
+          id: { not: run.id },
+          metadata: { path: ['batch', 'id'], equals: batch.id },
+        },
+        select: { id: true, metadata: true },
+      }),
+    );
+    const out: string[] = [];
+    for (const w of waiting) {
+      const flipped = await this.prisma.withTenant(organizationId, (tx) =>
+        tx.dailyRun.updateMany({
+          where: { id: w.id, organizationId, status: 'pending' },
+          data: {
+            status: 'cancelled',
+            finishedAt: new Date(),
+            metadata: { ...((w.metadata ?? {}) as Record<string, unknown>), cancelReason: 'batch_cancelled' },
+          },
+        }),
+      );
+      if (flipped.count === 0) continue;
+      out.push(w.id);
+      await this.eventlogSvc.eventlog.emit({
+        organizationId,
+        projectId: run.projectId,
+        dailyRunId: w.id,
+        type: 'RUN_CANCELLED',
+        actor: { kind: 'system' },
+        payload: { reason: 'batch_cancelled' },
+      });
+    }
+    return out;
   }
 
   async timeline(runId: string, afterEventId?: string, projectSlug?: string) {
