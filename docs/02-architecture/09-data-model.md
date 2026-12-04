@@ -150,6 +150,12 @@ create table model_price_table (
   output_per_million_usd numeric(10,6) not null,
   cache_read_per_million_usd numeric(10,6),
   cache_write_per_million_usd numeric(10,6),
+  -- prompt-length tier: prompts over the threshold use these rates
+  long_context_threshold_tokens int,
+  long_context_input_per_million_usd numeric(10,6),
+  long_context_output_per_million_usd numeric(10,6),
+  long_context_cache_read_per_million_usd numeric(10,6),
+  long_context_cache_write_per_million_usd numeric(10,6),
   primary key (provider_kind, model_id, effective_at)
 );
 ```
