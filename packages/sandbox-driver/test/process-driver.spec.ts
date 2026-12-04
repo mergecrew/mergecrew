@@ -5,7 +5,9 @@ import os from 'node:os';
 import { ProcessDriver } from '../src/process-driver.js';
 import { DEFAULT_SANDBOX_MODE, buildSandboxDriver, resolveSandboxMode } from '../src/factory.js';
 
-describe('ProcessDriver', () => {
+// These tests spawn real processes; shared CI runners can take longer than
+// the 5 s default, so the block gets an explicit timeout.
+describe('ProcessDriver', { timeout: 30_000 }, () => {
   let workspace: string;
   let driver: ProcessDriver;
 

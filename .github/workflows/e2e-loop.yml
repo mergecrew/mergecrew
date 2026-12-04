@@ -18,13 +18,13 @@ name: E2E loop
 # The deployed runner must have `MERGECREW_AGENT_STUB=1` set so the
 # agent loop returns a deterministic completed step without an LLM call.
 
+# Manual only for now: no deployed e2e environment is configured, so a
+# daily schedule would only report the missing secrets. Add back
+#   schedule:
+#     - cron: '0 13 * * *'   # daily, 13:00 UTC
+# once the secrets are set.
 on:
   workflow_dispatch:
-  schedule:
-    # Daily at 13:00 UTC — after the standard CI window, before US morning.
-    # The default cron deliberately doesn't run on push/PR so PR latency
-    # isn't gated on a 5-minute end-to-end roundtrip.
-    - cron: '0 13 * * *'
 
 permissions:
   contents: read
