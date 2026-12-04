@@ -5,9 +5,18 @@
 # and the workspace packages. The build stage (TypeScript, Nest CLI, jest,
 # every devDependency) never reaches the final image.
 #
-# This image also runs the `migrate` (prisma migrate deploy) and, in
-# docker-compose.full.yml, `seed` one-shots, so the Prisma CLI, the
-# schema/migrations and packages/db/dist/seed.js are part of the runtime.
+# Two targets:
+#
+#   runtime  (default, last stage) — the API. Also runs the `seed`
+#            one-shot in docker-compose.full.yml (packages/db/dist/seed.js
+#            needs only the generated Prisma client).
+#   migrate  — the `migrate` one-shot (`prisma migrate deploy`): the
+#            Prisma CLI with its schema engine, packages/db's
+#            prisma.config.ts, schema and migrations, and nothing else.
+#            Published as ghcr.io/mergecrew/api:<tag>-migrate. The CLI
+#            (with Prisma Studio and the `prisma dev` server it loads at
+#            startup) is ~200 MB the API never uses, so it lives only
+#            here (#929).
 ARG NODE_VERSION=26-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
@@ -51,6 +60,15 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
     pnpm install --frozen-lockfile --prod --filter "@mergecrew/api..."
+# Packages this image never loads (#929), with everything reachable only
+# through them; see infra/docker/prune-prod-deps.mjs:
+#  - the Prisma CLI (the `migrate` target below carries it) and
+#    TypeScript, an optional peer of @prisma/client and valibot;
+#  - tsx (only the dev-time openapi:export script uses it);
+#  - React, an optional peer of @langchain/langgraph-sdk's React hooks.
+RUN --mount=type=bind,source=infra/docker/prune-prod-deps.mjs,target=/tmp/prune-prod-deps.mjs \
+    node /tmp/prune-prod-deps.mjs /repo --entry apps/api \
+      --drop prisma --drop typescript --drop tsx --drop react --drop react-dom
 # Drop files nothing reads at runtime (~330 MB of this tree):
 #  - source maps and TypeScript declarations (the typescript package
 #    keeps its lib/*.d.ts, which its compiler API needs if loaded);
@@ -72,9 +90,48 @@ RUN --mount=type=bind,from=build,source=/repo/node_modules/.pnpm,target=/build-p
     done; \
     [ "$n" -gt 0 ] || { echo "no generated Prisma client copied" >&2; exit 1; }
 
+# Dependency tree for the `migrate` target: @mergecrew/db's production
+# dependencies, which are the Prisma CLI, @prisma/client and the pg
+# adapter. No generated client: `migrate deploy` doesn't use one.
+FROM base AS migrate-deps
+COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
+COPY --from=manifests /manifests/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
+    pnpm install --frozen-lockfile --prod --filter "@mergecrew/db"
+# The CLI requires Studio and `prisma dev` at startup, so those stay;
+# TypeScript and React (optional peers) don't. Then the same file
+# pruning as above, plus the CLI's own query compilers for the other
+# database providers.
+RUN --mount=type=bind,source=infra/docker/prune-prod-deps.mjs,target=/tmp/prune-prod-deps.mjs \
+    node /tmp/prune-prod-deps.mjs /repo --entry packages/db --drop typescript --drop react --drop react-dom \
+  && find node_modules/.pnpm -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete \
+  && find node_modules/.pnpm -type f \( -path '*/@prisma/client/runtime/query_compiler_*' -o -path '*/node_modules/prisma/build/query_compiler_*' \) \
+      \( -name '*.mysql.*' -o -name '*.sqlite.*' -o -name '*.sqlserver.*' -o -name '*.cockroachdb.*' \) -delete
+
+# `migrate` target (see header). Run as:
+#   /app/packages/db/node_modules/.bin/prisma migrate deploy \
+#     --config /app/packages/db/prisma.config.ts \
+#     --schema /app/packages/db/prisma/schema.prisma
+# Must stay above `runtime` so the API remains the default target.
+FROM node:${NODE_VERSION} AS migrate
+WORKDIR /app
+# The schema engine links against libssl; node:bookworm-slim doesn't
+# ship it.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=migrate-deps --chown=node:node /repo/node_modules /app/node_modules
+COPY --from=migrate-deps --chown=node:node /repo/packages/db/node_modules /app/packages/db/node_modules
+COPY --chown=node:node packages/db/package.json packages/db/prisma.config.ts /app/packages/db/
+COPY --chown=node:node packages/db/prisma /app/packages/db/prisma
+RUN chown node:node /app
+USER node
+CMD ["/app/packages/db/node_modules/.bin/prisma", "migrate", "deploy", \
+     "--config", "/app/packages/db/prisma.config.ts", \
+     "--schema", "/app/packages/db/prisma/schema.prisma"]
+
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
-# Prisma's migration + query engines link against libssl at runtime;
+# Prisma's query engine links against libssl at runtime;
 # node:bookworm-slim doesn't ship it.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -82,8 +139,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 # apps/api/node_modules and packages/*/node_modules (symlinks into it),
 # so Node's resolution from /app/apps/api/dist/main.js is unchanged.
 # Owned by `node` (COPY --chown rather than a `chown -R` layer, which
-# would duplicate the whole tree): Prisma occasionally writes engine
-# binaries into node_modules at startup.
+# would duplicate the whole tree).
 COPY --from=prod-deps --chown=node:node /repo/node_modules /app/node_modules
 COPY --from=prod-deps --chown=node:node /repo/apps/api/node_modules /app/apps/api/node_modules
 COPY --from=prod-deps --chown=node:node /repo/packages /app/packages

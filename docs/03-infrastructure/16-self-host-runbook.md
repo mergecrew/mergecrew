@@ -331,7 +331,7 @@ A standalone `docs/03-infrastructure/34-runner-agent.md` lands with [#766](https
 
 Reference deployment for a single-operator self-host: one Ubuntu LTS host (24.04, x86_64 or arm64; a cloud VM or bare metal) runs the full mergecrew stack via `docker compose`, with Postgres 18 installed natively on the host. The operator's own org is the only one allowed to use the host's docker daemon for sandbox isolation. Other people who sign up land on `runner_profile.kind = 'none'` and have to BYO via `runner-agent` or `fargate-byo`.
 
-**1. Provision the host.** 2 vCPU / 4 GB RAM minimum, 4 vCPU / 8 GB if runs use the docker sandbox driver. Firewall: SSH from your IP, 80/443 for the reverse proxy, nothing else. At least 30 GB of disk: the service images, the per-stack sandbox images and per-run workspaces add up, and a deploy needs room for the new images next to the old ones (`scripts/deploy-pull.sh` stops early when free space is low).
+**1. Provision the host.** 2 vCPU / 4 GB RAM minimum, 4 vCPU / 8 GB if runs use the docker sandbox driver. Firewall: SSH from your IP, 80/443 for the reverse proxy, nothing else. At least 30 GB of disk: the service images, the per-stack sandbox images and per-run workspaces add up, and a deploy needs room for the new images next to the old ones (`scripts/deploy.sh` stops early when free space is low).
 
 **2. Install Docker + the compose plugin** from Docker's apt repository (Ubuntu's own `docker.io` package works too, but its compose plugin lags):
 
@@ -521,7 +521,7 @@ sudo pg_dropcluster 18 main --stop
 #    and starts; 16/main is left stopped on another port.
 sudo pg_upgradecluster -v 18 16 main
 # 3. Bring the stack back (the deploy runs any pending migrations).
-./scripts/deploy-pull.sh <tag>      # or ./scripts/deploy.sh
+./scripts/deploy.sh
 # 4. Once everything checks out, remove the old cluster.
 sudo pg_dropcluster 16 main
 ```

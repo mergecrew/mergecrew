@@ -109,15 +109,18 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.api
+      # The `migrate` target carries the Prisma CLI, which the api
+      # image itself leaves out (#929).
+      target: migrate
       # GHA build cache (CI-only). Compose passes these through to
       # buildx; outside CI they're no-ops because `type=gha` requires
       # the GitHub-supplied auth env. Each image gets its own scope
       # so unrelated PRs don't invalidate each other.
       cache_from:
-        - type=gha,scope=api
+        - type=gha,scope=api-migrate
       cache_to:
-        - type=gha,scope=api,mode=max
-    image: mergecrew/api:latest
+        - type=gha,scope=api-migrate,mode=max
+    image: mergecrew/api-migrate:latest
     container_name: mergecrew-migrate
     environment:
       <<: &default_env
@@ -208,10 +211,8 @@ services:
     networks: [internal]
     depends_on:
       postgres: { condition: service_healthy }
-    # pnpm's isolated layout puts the prisma binary in packages/db's
-    # own node_modules/.bin rather than at the root .bin. The
-    # Dockerfile sets WORKDIR to /app/apps/api, so go up to /app to
-    # find packages/db.
+    # The Prisma CLI is a dependency of packages/db, so its bin shim
+    # lives in packages/db/node_modules/.bin.
     working_dir: /app
     # Prisma 7 reads connection config from prisma.config.ts (#794).
     # The file lives at packages/db/prisma.config.ts; without --config
@@ -254,6 +255,10 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.api
+      cache_from:
+        - type=gha,scope=api
+      cache_to:
+        - type=gha,scope=api,mode=max
     image: mergecrew/api:latest
     container_name: mergecrew-api
     restart: unless-stopped

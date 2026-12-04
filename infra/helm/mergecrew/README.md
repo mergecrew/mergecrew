@@ -45,7 +45,7 @@ You'll need to wire an Ingress (not included in this chart yet) to expose the `m
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | no | Bedrock / S3 transcript store |
 | `TRANSCRIPT_S3_BUCKET`, `S3_ENDPOINT_URL` | no | S3 transcript store |
 
-`DATABASE_MIGRATE_URL` (the `mergecrew_migrator` role, which owns the tables) is intentionally not injected into any pod. Run `prisma migrate deploy` out of band with it (a CI job, or a one-off pod from the api image with only that variable set).
+`DATABASE_MIGRATE_URL` (the `mergecrew_migrator` role, which owns the tables) is intentionally not injected into any pod. Run `prisma migrate deploy` out of band with it (a CI job, or a one-off pod from the `ghcr.io/mergecrew/api:<tag>-migrate` image, the api Dockerfile's `migrate` target, with only that variable set; the api image itself doesn't ship the Prisma CLI).
 
 Missing optional secrets cause the chart to render `optional: true` on those `secretKeyRef`s — they're silently absent in the container env, which is what the runtime code already expects (BYOK is opt-in).
 

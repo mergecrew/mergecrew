@@ -22,12 +22,13 @@ operator (SSH on the VM)
   git fetch && git checkout <commit>
   ./scripts/deploy.sh
     1. scripts/check-prod-env.sh        role split + compose config; aborts before any change
-    2. docker compose build             images built from infra/docker/Dockerfile.*
+    1b. disk guard                      trims the build cache; aborts below DEPLOY_MIN_FREE_GB
+    2. docker compose build             images built from infra/docker/Dockerfile.* (incl. migrate)
     3. migrate (compose profile)        prisma migrate deploy as the migrator role
     4. docker compose up -d --wait      fails if a service doesn't turn healthy
 ```
 
-`migrate` is a one-shot service under the `migrate` compose profile — same image as `api`, runs `prisma migrate deploy`, exits. Profiles mean it doesn't run when the regular `up -d` brings the stack up; it only runs when explicitly invoked with `--profile migrate`. Running it before `up -d` guarantees the schema is current before the app processes touch it. It is the only service that receives `DATABASE_MIGRATE_URL`: `prisma.config.ts` prefers that URL, and the compose file also sets the container's `DATABASE_URL` to it, so migrations always run as `mergecrew_migrator` and never as the runtime app role (#895).
+`migrate` is a one-shot service under the `migrate` compose profile. Its image is the api Dockerfile's `migrate` target (`ghcr.io/mergecrew/api:<tag>-migrate`): the Prisma CLI, the schema and the migrations, which the api image itself leaves out. It runs `prisma migrate deploy` and exits; `scripts/deploy.sh` builds it with `docker compose --profile migrate build`. Profiles mean it doesn't run when the regular `up -d` brings the stack up; it only runs when explicitly invoked with `--profile migrate`. Running it before `up -d` guarantees the schema is current before the app processes touch it. It is the only service that receives `DATABASE_MIGRATE_URL`: `prisma.config.ts` prefers that URL, and the compose file also sets the container's `DATABASE_URL` to it, so migrations always run as `mergecrew_migrator` and never as the runtime app role (#895).
 
 ## First-time setup
 
@@ -162,7 +163,9 @@ Postgres migrations are forward-only, so a rollback only works if the previous v
 
 ### Disk space
 
-Builds on the VM leave old images and BuildKit cache behind. Reclaim them now and then (not during a deploy):
+`scripts/deploy.sh` caps the BuildKit cache at `DEPLOY_BUILD_CACHE_MAX` (default `5gb`) before and after building, drops dangling images, and stops before building, with the running stack untouched, when Docker's data directory has less than `DEPLOY_MIN_FREE_GB` free (default 10 GB; `0` disables the check). Both variables are read from the shell, not from `.env`.
+
+Builds on the VM can still leave old images behind. Reclaim them now and then (not during a deploy):
 
 ```sh
 docker image prune -f
