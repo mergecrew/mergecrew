@@ -4,12 +4,14 @@ import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
 import {
   HELD_LABEL_STATES,
   INTENT_STATUS_CANCELLED,
+  INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
   issueDependencies,
   issueQueueRank,
   issueQueueVerdict,
   issueSourceKey,
   issueTaskBody,
+  parseIssueSourceKey,
   planIssueTask,
   type ExistingIssueTask,
   type GitHubActor,
@@ -277,6 +279,8 @@ export interface IssueSyncDeps {
   loadTargets?: (payload: IssuesWebhookPayload) => Promise<IssueSyncTarget[]>;
   clientFor?: (target: IssueSyncTarget) => Promise<IssueSyncClient | null>;
   storeFor?: (organizationId: string) => IssueTaskStore;
+  /** Issue tasks finished with a pull request (`prismaMergeCandidates`). */
+  mergeCandidatesFor?: (target: IssueSyncTarget) => Promise<MergeCandidate[]>;
 }
 
 /** The GitHub calls the sync makes. `GitHubIssuesProvider` implements it. */
@@ -286,6 +290,118 @@ export interface IssueSyncClient {
   listIssuesUpdatedSince(since: Date, perPage?: number): Promise<RawGitHubIssue[]>;
   /** Every open issue; without it, waiting issues are only re-checked when they change. */
   listOpenIssuesRaw?(maxPages?: number): Promise<{ issues: RawGitHubIssue[]; complete: boolean }>;
+  /** When pull request `n` was merged, or null (open, closed unmerged, gone). */
+  pullRequestMergedAt?(n: number): Promise<string | null>;
+  /** Close an open issue as completed, with a comment. */
+  closeIssueAsCompleted?(n: number, comment: string): Promise<void>;
+}
+
+// ─── Issues of merged pull requests ─────────────────────────────────────
+
+/** A task a run of this project picked up from an issue, and the pull request that run opened. */
+export interface MergeCandidate {
+  issueNumber: number;
+  prNumber: number;
+}
+
+/** How far back picked-up issue tasks are checked for a merged pull request. */
+export const MERGE_CHECK_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** Pull requests one pass checks at most (one GitHub call each). */
+export const MERGE_CHECK_MAX = 10;
+
+const PR_URL_RE = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
+
+/**
+ * Picked-up issue tasks of the last 30 days whose run opened a pull
+ * request on the project's repo: the issue number and the PR number.
+ */
+export async function prismaMergeCandidates(
+  target: IssueSyncTarget,
+  now = new Date(),
+): Promise<MergeCandidate[]> {
+  const rows = await withTenant(target.organizationId, (tx) =>
+    tx.intentInboxItem.findMany({
+      where: {
+        projectId: target.projectId,
+        status: INTENT_STATUS_PICKED_UP,
+        issueNumber: { not: null },
+        sourceKey: { startsWith: 'github:issue:' },
+        createdAt: { gte: new Date(now.getTime() - MERGE_CHECK_WINDOW_MS) },
+        pickedUpRunId: { not: null },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      select: {
+        sourceKey: true,
+        issueNumber: true,
+        pickedUpRun: {
+          select: { changesets: { where: { prUrl: { not: null } }, select: { prUrl: true } } },
+        },
+      },
+    }),
+  );
+  const repo = target.repoFullName.trim().toLowerCase();
+  const out: MergeCandidate[] = [];
+  for (const r of rows) {
+    const key = parseIssueSourceKey(r.sourceKey);
+    if (!key || key.repoFullName.toLowerCase() !== repo || !r.issueNumber) continue;
+    for (const c of r.pickedUpRun?.changesets ?? []) {
+      const m = PR_URL_RE.exec(c.prUrl ?? '');
+      if (m && m[1]!.toLowerCase() === repo)
+        out.push({ issueNumber: r.issueNumber, prNumber: Number(m[2]) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Close the open issues whose task a run of this project finished with a
+ * pull request that has since merged. GitHub's own "Closes #n" doesn't
+ * fire for every merge (not for one made by a GitHub Actions workflow's
+ * token, for example), and an issue left open would hold back every
+ * issue that depends on it. Only issues still open are checked, at most
+ * `MERGE_CHECK_MAX` pull requests per pass.
+ */
+export async function closeIssuesOfMergedPrs(args: {
+  target: IssueSyncTarget;
+  client: IssueSyncClient;
+  openNumbers: Set<number>;
+  candidates: MergeCandidate[];
+  logger?: Logger;
+}): Promise<number[]> {
+  const { client, openNumbers } = args;
+  if (!client.pullRequestMergedAt || !client.closeIssueAsCompleted) return [];
+  const byPr = new Map<number, number[]>();
+  for (const c of args.candidates) {
+    if (!openNumbers.has(c.issueNumber)) continue;
+    const list = byPr.get(c.prNumber) ?? [];
+    if (!list.includes(c.issueNumber)) list.push(c.issueNumber);
+    byPr.set(c.prNumber, list);
+  }
+  const closed: number[] = [];
+  let checked = 0;
+  for (const [pr, issues] of byPr) {
+    if (checked >= MERGE_CHECK_MAX) break;
+    checked++;
+    const mergedAt = await client.pullRequestMergedAt(pr);
+    if (!mergedAt) continue;
+    for (const n of issues) {
+      if (closed.includes(n)) continue;
+      await client.closeIssueAsCompleted(
+        n,
+        `Closed by #${pr}, which merged. mergecrew closes the issue a run worked on once its pull request merges.`,
+      );
+      closed.push(n);
+      openNumbers.delete(n);
+    }
+  }
+  if (closed.length > 0) {
+    args.logger?.info(
+      { projectId: args.target.projectId, closed },
+      'issue sync: closed issues of merged pull requests',
+    );
+  }
+  return closed;
 }
 
 function labelNames(issue: RawGitHubIssue | undefined): string[] {
@@ -332,18 +448,45 @@ export async function sweepOpenIssues(args: {
   client: IssueSyncClient;
   store: IssueTaskStore;
   skip?: Set<number>;
-}): Promise<{ created: number; cancelled: number; reranked: number } | null> {
+  /**
+   * Issue tasks this project's runs finished with a pull request: their
+   * issues are closed first when the PR merged, so the issues waiting on
+   * them are released in the same pass. Omitted: not checked.
+   */
+  mergeCandidates?: () => Promise<MergeCandidate[]>;
+  logger?: Logger;
+}): Promise<{ created: number; cancelled: number; reranked: number; closed: number } | null> {
   const { target, client, store } = args;
   if (!client.listOpenIssuesRaw) return null;
   const { issues, complete } = await client.listOpenIssuesRaw();
   const numbers = new Set(issues.map((i) => i.number));
+  // Best-effort: a failure here (GitHub or the database) must not stop the sweep.
+  let closed: number[] = [];
+  if (args.mergeCandidates) {
+    try {
+      closed = await closeIssuesOfMergedPrs({
+        target,
+        client,
+        openNumbers: numbers,
+        candidates: await args.mergeCandidates(),
+        logger: args.logger,
+      });
+    } catch (err) {
+      args.logger?.warn(
+        { projectId: target.projectId, err: (err as Error)?.message ?? String(err) },
+        'issue sync: could not check merged pull requests',
+      );
+    }
+  }
   const isOpen = openLookup(client, { numbers, complete });
   const approval = target.settings.approvalLabel.toLowerCase();
-  const out = { created: 0, cancelled: 0, reranked: 0 };
+  const out = { created: 0, cancelled: 0, reranked: 0, closed: closed.length };
   let checked = 0;
   // Oldest first, so a planned sequence is queued in order.
   const approved = issues
-    .filter((i) => !args.skip?.has(i.number) && labelNames(i).includes(approval))
+    .filter(
+      (i) => numbers.has(i.number) && !args.skip?.has(i.number) && labelNames(i).includes(approval),
+    )
     .sort((a, b) => a.number - b.number);
   for (const issue of approved) {
     if (checked >= SWEEP_MAX) break;
@@ -525,6 +668,8 @@ export interface ReconcileResult {
   created: number;
   updated: number;
   cancelled: number;
+  /** Issues closed because the pull request a run opened for them merged. */
+  closed?: number;
   /** Where the next pass should start. */
   nextSince: Date;
 }
@@ -573,8 +718,11 @@ export async function reconcileProjectIssues(args: {
     client,
     store,
     skip: new Set(issues.filter((i) => i.state === 'open').map((i) => i.number)),
+    mergeCandidates: () => (deps.mergeCandidatesFor ?? prismaMergeCandidates)(target),
+    logger: deps.logger,
   });
   if (swept) {
+    out.closed = swept.closed;
     out.created += swept.created;
     out.cancelled += swept.cancelled;
     out.updated += swept.reranked;
@@ -627,7 +775,7 @@ export async function runReconcileJob(
     'EX',
     CURSOR_TTL_S,
   );
-  if (result.created || result.updated || result.cancelled) {
+  if (result.created || result.updated || result.cancelled || result.closed) {
     deps.logger.info(
       { projectId, ...result, nextSince: result.nextSince.toISOString() },
       'issue sync: reconciled',

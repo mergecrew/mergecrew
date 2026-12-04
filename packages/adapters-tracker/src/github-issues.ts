@@ -319,6 +319,46 @@ export class GitHubIssuesProvider implements TrackerProvider {
     });
   }
 
+  /**
+   * When pull request `number` of this repo was merged (ISO time), or
+   * null when it is open, closed unmerged or gone. Read through the
+   * issues endpoint, so the issues-scoped token is enough.
+   */
+  async pullRequestMergedAt(number: number): Promise<string | null> {
+    let data: any;
+    try {
+      data = (
+        await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })
+      ).data;
+    } catch (err: any) {
+      if (err?.status === 404 || err?.status === 410) return null;
+      throw err;
+    }
+    const mergedAt = data?.pull_request?.merged_at;
+    return typeof mergedAt === 'string' && mergedAt ? mergedAt : null;
+  }
+
+  /** Close an issue as completed, with a comment saying why. Already closed: no-op. */
+  async closeIssueAsCompleted(number: number, comment: string): Promise<void> {
+    const current = (
+      await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })
+    ).data;
+    if (current?.state !== 'open' || current?.pull_request) return;
+    await this.kit.issues.createComment({
+      owner: this.owner,
+      repo: this.name,
+      issue_number: number,
+      body: comment,
+    });
+    await this.kit.issues.update({
+      owner: this.owner,
+      repo: this.name,
+      issue_number: number,
+      state: 'closed',
+      state_reason: 'completed',
+    });
+  }
+
   async commentIssue(id: string, body: string): Promise<void> {
     await this.eligibleIssue(id);
     await this.kit.issues.createComment({
