@@ -232,6 +232,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
         inProgressLabel: ' ai:working ',
         autoQueueMaintainerIssues: true,
         maxIssuesPerRun: 3,
+        priorityOrder: [' Mobile web ', '', 'mobile web', 'bug'],
       },
     });
     expect(ok.writes[0]!.data.config).toEqual({
@@ -240,13 +241,20 @@ describe('github-issues tracker is limited to the connected repo', () => {
       inProgressLabel: 'ai:working',
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 3,
+      priorityOrder: ['Mobile web', 'bug'],
     });
 
     // Defaults aren't stored.
     const defaults = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
     await defaults.svc.upsertTracker('p', {
       adapterId: 'github-issues',
-      config: { repoFullName: 'acme/shop', proposedLabel: '', inProgressLabel: ' ', autoQueueMaintainerIssues: false },
+      config: {
+        repoFullName: 'acme/shop',
+        proposedLabel: '',
+        inProgressLabel: ' ',
+        autoQueueMaintainerIssues: false,
+        priorityOrder: [' '],
+      },
     });
     expect(defaults.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop' });
 
@@ -263,6 +271,10 @@ describe('github-issues tracker is limited to the connected repo', () => {
       { maxIssuesPerRun: -1 },
       { maxIssuesPerRun: 1.5 },
       { maxIssuesPerRun: 1000 },
+      { priorityOrder: [7] },
+      { priorityOrder: { a: 1 } },
+      { priorityOrder: ['x'.repeat(101)] },
+      { priorityOrder: Array.from({ length: 51 }, (_, i) => `m${i}`) },
     ]) {
       const bad = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
       await expect(

@@ -48,6 +48,11 @@ export function TrackerForm({
   const [maxIssues, setMaxIssues] = useState(
     initial?.config?.maxIssuesPerRun == null ? '' : String(initial.config.maxIssuesPerRun),
   );
+  const [priorityOrder, setPriorityOrder] = useState(
+    Array.isArray(initial?.config?.priorityOrder)
+      ? (initial.config.priorityOrder as string[]).join('\n')
+      : '',
+  );
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
     null | { ok: true; sample?: unknown } | { ok: false; error: string }
@@ -68,6 +73,10 @@ export function TrackerForm({
             inProgressLabel: inProgressLabel.trim(),
             autoQueueMaintainerIssues: autoQueue,
             maxIssuesPerRun: maxIssues.trim() === '' ? null : Number(maxIssues),
+            priorityOrder: priorityOrder
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean),
           }
         : { ...(teamId ? { teamId } : {}) };
       await upsertTrackerAction(slug, projectSlug, {
@@ -255,6 +264,22 @@ export function TrackerForm({
               Agents file follow-ups as issues instead of editing backlog files. A run stops filing
               after this many, and an issue whose title matches an open issue isn&apos;t filed. 0 turns
               filing off.
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">Priority order</span>
+            <textarea
+              rows={5}
+              className={`${INPUT_CLASS} font-mono`}
+              placeholder={'Mobile web\nPhone performance\nbug'}
+              value={priorityOrder}
+              onChange={(e) => setPriorityOrder(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Milestone titles or label names, one per line, most important first. Runs take queued
+              issues matching an earlier line first, lowest issue number first. Everything else
+              (other issues and tasks typed here) comes after, oldest first. Leave blank to take the
+              oldest task first.
             </span>
           </label>
         </fieldset>

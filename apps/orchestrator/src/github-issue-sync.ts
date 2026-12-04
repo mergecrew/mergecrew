@@ -6,6 +6,7 @@ import {
   INTENT_STATUS_CANCELLED,
   INTENT_STATUS_QUEUED,
   issueDependencies,
+  issueQueueRank,
   issueQueueVerdict,
   issueSourceKey,
   issueTaskBody,
@@ -52,6 +53,9 @@ const SYNC_ACTIONS = new Set([
   // Assigning an issue claims it; unassigning releases it.
   'assigned',
   'unassigned',
+  // The milestone can set the task's place in the run order.
+  'milestoned',
+  'demilestoned',
 ]);
 
 // ─── Task store ─────────────────────────────────────────────────────────
@@ -63,6 +67,8 @@ export interface NewIssueTask {
   body: string;
   issueUrl: string | null;
   issueNumber: number;
+  /** Run-order rank (`issueQueueRank`); null runs after ranked tasks. */
+  queueRank?: number | null;
 }
 
 /** The task-row operations the sync needs; Prisma in production, in-memory in tests. */
@@ -71,8 +77,13 @@ export interface IssueTaskStore {
   listForIssue(projectId: string, sourceKey: string): Promise<ExistingIssueTask[]>;
   /** Insert a queued task. `false` when one is already queued (unique index). */
   create(task: NewIssueTask): Promise<boolean>;
-  /** Refresh a task's body, only while it is still queued. */
-  updateBody(id: string, body: string, issueUrl: string | null): Promise<void>;
+  /** Refresh a task's body and run-order rank, only while it is still queued. */
+  updateBody(
+    id: string,
+    body: string,
+    issueUrl: string | null,
+    queueRank?: number | null,
+  ): Promise<void>;
   /** Cancel tasks that are still queued. */
   cancel(ids: string[], reason: string): Promise<void>;
 }
@@ -97,6 +108,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
             cancelReason: true,
             createdAt: true,
             issueLabelState: true,
+            queueRank: true,
             pickedUpRun: { select: { status: true } },
           },
         }),
@@ -109,6 +121,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         createdAt: r.createdAt,
         runActive: r.pickedUpRun ? !TERMINAL_STATUSES.includes(r.pickedUpRun.status) : false,
         issueLabelState: r.issueLabelState,
+        queueRank: r.queueRank,
       }));
     },
     async create(task) {
@@ -123,6 +136,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
               sourceKey: task.sourceKey,
               issueUrl: task.issueUrl,
               issueNumber: task.issueNumber,
+              queueRank: task.queueRank ?? null,
             },
           }),
         );
@@ -132,11 +146,15 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         throw err;
       }
     },
-    async updateBody(id, body, issueUrl) {
+    async updateBody(id, body, issueUrl, queueRank) {
       await withTenant(organizationId, (tx) =>
         tx.intentInboxItem.updateMany({
           where: { id, status: INTENT_STATUS_QUEUED },
-          data: { body, ...(issueUrl ? { issueUrl } : {}) },
+          data: {
+            body,
+            ...(issueUrl ? { issueUrl } : {}),
+            ...(queueRank !== undefined ? { queueRank } : {}),
+          },
         }),
       );
     },
@@ -195,7 +213,8 @@ export async function syncIssue(args: {
     openDependencies,
   });
   const body = issueTaskBody(issue, { budgetProfiles: target.budgetProfiles ?? [] });
-  const action = planIssueTask({ verdict, existing, body, trigger });
+  const queueRank = issueQueueRank(issue, target.settings.priorityOrder ?? []);
+  const action = planIssueTask({ verdict, existing, body, trigger, queueRank });
   switch (action.kind) {
     case 'create': {
       const created = await store.create({
@@ -205,11 +224,12 @@ export async function syncIssue(args: {
         body,
         issueUrl: issue.html_url ?? null,
         issueNumber: issue.number,
+        queueRank,
       });
       return created ? action : { kind: 'none', reason: 'up_to_date' };
     }
     case 'update_body':
-      await store.updateBody(action.id, body, issue.html_url ?? null);
+      await store.updateBody(action.id, body, issue.html_url ?? null, queueRank);
       return action;
     case 'cancel':
       await store.cancel(action.ids, action.reason);
@@ -312,14 +332,14 @@ export async function sweepOpenIssues(args: {
   client: IssueSyncClient;
   store: IssueTaskStore;
   skip?: Set<number>;
-}): Promise<{ created: number; cancelled: number } | null> {
+}): Promise<{ created: number; cancelled: number; reranked: number } | null> {
   const { target, client, store } = args;
   if (!client.listOpenIssuesRaw) return null;
   const { issues, complete } = await client.listOpenIssuesRaw();
   const numbers = new Set(issues.map((i) => i.number));
   const isOpen = openLookup(client, { numbers, complete });
   const approval = target.settings.approvalLabel.toLowerCase();
-  const out = { created: 0, cancelled: 0 };
+  const out = { created: 0, cancelled: 0, reranked: 0 };
   let checked = 0;
   // Oldest first, so a planned sequence is queued in order.
   const approved = issues
@@ -339,6 +359,17 @@ export async function sweepOpenIssues(args: {
       issueSourceKey(target.repoFullName, issue.number),
     );
     const queued = rows.some((r) => r.status === INTENT_STATUS_QUEUED);
+    // A queued task out of place in the run order (the priority order or
+    // the issue's milestone changed): fix its rank. No GitHub calls.
+    if (queued && !waiting) {
+      const rank = issueQueueRank(issue, target.settings.priorityOrder ?? []);
+      for (const r of rows) {
+        if (r.status === INTENT_STATUS_QUEUED && (r.queueRank ?? null) !== rank) {
+          await store.updateBody(r.id, r.body, issue.html_url ?? null, rank);
+          out.reranked++;
+        }
+      }
+    }
     // Worth a sync: queued but waiting again, or ready and the sync would
     // create a task (never had one, or the sync itself cancelled it).
     const due = waiting
@@ -396,7 +427,16 @@ export async function handleIssuesWebhook(
     // queued; a budget profile's label changes its task's tag.
     const eventLabel = (p.label?.name ?? '').toLowerCase();
     const profileLabel = (target.budgetProfiles ?? []).some((b) => b.toLowerCase() === eventLabel);
-    if (labelEvent && eventLabel !== approval && eventLabel !== inProgress && !profileLabel)
+    const priorityLabel = (target.settings.priorityOrder ?? []).some(
+      (e) => e.toLowerCase() === eventLabel,
+    );
+    if (
+      labelEvent &&
+      eventLabel !== approval &&
+      eventLabel !== inProgress &&
+      !profileLabel &&
+      !priorityLabel
+    )
       continue;
     // Closing or reopening an issue can release or hold the issues that depend on it.
     const sweep = action === 'closed' || action === 'reopened' || action === 'deleted';
@@ -537,6 +577,7 @@ export async function reconcileProjectIssues(args: {
   if (swept) {
     out.created += swept.created;
     out.cancelled += swept.cancelled;
+    out.updated += swept.reranked;
   }
   if (issues.length >= RECONCILE_PAGE) {
     const last = issues[issues.length - 1]?.updated_at;

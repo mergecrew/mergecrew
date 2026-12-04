@@ -68,12 +68,16 @@ function memoryStore() {
         sourceKey: t.sourceKey,
         issueUrl: t.issueUrl,
         issueNumber: t.issueNumber,
+        queueRank: t.queueRank ?? null,
       });
       return true;
     },
-    async updateBody(id, body) {
+    async updateBody(id, body, _url, queueRank) {
       const r = rows.find((x) => x.id === id && x.status === 'queued');
-      if (r) r.body = body;
+      if (r) {
+        r.body = body;
+        if (queueRank !== undefined) r.queueRank = queueRank;
+      }
     },
     async cancel(ids, reason) {
       for (const r of rows) {
@@ -307,7 +311,7 @@ describe('issues webhook', () => {
   it('ignores pull requests and unrelated actions', async () => {
     const gh = fakeGitHub(new Map());
     expect(
-      await handleIssuesWebhook(hook('milestoned', issue(1)), deps(target(), gh, memoryStore())),
+      await handleIssuesWebhook(hook('locked', issue(1)), deps(target(), gh, memoryStore())),
     ).toEqual([]);
     expect(
       await handleIssuesWebhook(
@@ -688,5 +692,43 @@ describe('dependencies and budget-profile labels', () => {
     );
     expect(r[0]?.action.kind).toBe('update_body');
     expect(mem.rows[0]?.body.split('\n')[0]).toBe('[research] Issue 6');
+  });
+});
+
+describe('run order from the priority order', () => {
+  it('ranks new tasks by milestone, and the sweep re-ranks queued ones when the order changes', async () => {
+    const old = '2025-01-01T00:00:00Z';
+    const issues = new Map<number, RawGitHubIssue>([
+      [127, { ...approved(127), milestone: { title: 'Mobile web' }, updated_at: old }],
+      [141, { ...approved(141), milestone: { title: 'Purchase tracker' }, updated_at: old }],
+      [151, { ...approved(151), updated_at: old }],
+    ]);
+    const base = fakeGitHub(issues, {
+      127: labeledByMaintainer,
+      141: labeledByMaintainer,
+      151: labeledByMaintainer,
+    });
+    const gh = {
+      ...base,
+      client: {
+        ...base.client,
+        async listOpenIssuesRaw() {
+          return { issues: [...issues.values()].map((i) => ({ ...i })), complete: true };
+        },
+      } as IssueSyncClient,
+    };
+    const mem = memoryStore();
+    const since = new Date('2026-01-01T00:00:00Z');
+    const t = target({ priorityOrder: ['Mobile web', 'Purchase tracker'] });
+    await reconcileProjectIssues({ target: t, since, deps: deps(t, gh, mem) });
+    const rank = (n: number) => mem.rows.find((r) => r.issueNumber === n)?.queueRank;
+    expect([rank(127), rank(141), rank(151)]).toEqual([127, 1_000_141, null]);
+
+    // The owner moves Purchase tracker first: queued tasks follow on the next pass.
+    const t2 = target({ priorityOrder: ['Purchase tracker', 'Mobile web'] });
+    const r = await reconcileProjectIssues({ target: t2, since, deps: deps(t2, gh, mem) });
+    expect(r?.updated).toBe(2);
+    expect([rank(127), rank(141), rank(151)]).toEqual([1_000_127, 141, null]);
+    expect(mem.rows).toHaveLength(3);
   });
 });

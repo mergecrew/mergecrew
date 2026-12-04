@@ -17,12 +17,14 @@ import {
   issueClaimedElsewhere,
   issueDependencies,
   issueIntakeSettings,
+  issueQueueRank,
   issueQueueVerdict,
   issuesClosedByRun,
   issueSourceKey,
   issueTaskBody,
   parseIssueSourceKey,
   planIssueTask,
+  priorityOrderOrDefault,
   withClosingKeywords,
   type ExistingIssueTask,
   type IssueLike,
@@ -398,6 +400,7 @@ describe('settings, source keys and bodies', () => {
       inProgressLabel: DEFAULT_IN_PROGRESS_LABEL,
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
+      priorityOrder: [],
     });
     expect(DEFAULT_IN_PROGRESS_LABEL).toBe('mergecrew:in-progress');
     expect(
@@ -414,6 +417,7 @@ describe('settings, source keys and bodies', () => {
       inProgressLabel: 'busy',
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 2,
+      priorityOrder: [],
     });
     expect(
       issueIntakeSettings({ autoQueueMaintainerIssues: 'yes', maxIssuesPerRun: -1 }),
@@ -639,5 +643,74 @@ describe('issue labels pick a budget profile', () => {
     expect(issueTaskBody({ number: 4, title: 'Only a title', labels: ['research'] })).toBe(
       'Only a title\n\nFrom GitHub issue #4',
     );
+  });
+});
+
+describe('priority order and run-order rank', () => {
+  const ORDER = ['Mobile web', 'Phone performance', 'bug'];
+
+  it('normalizes the priority order: lines or arrays, trimmed, no blanks or repeats', () => {
+    expect(priorityOrderOrDefault(' Mobile web \n\nmobile WEB\nbug')).toEqual([
+      'Mobile web',
+      'bug',
+    ]);
+    expect(priorityOrderOrDefault(['a', 7, '', 'b'])).toEqual(['a', 'b']);
+    expect(priorityOrderOrDefault(undefined)).toEqual([]);
+    expect(issueIntakeSettings({}).priorityOrder).toEqual([]);
+    expect(issueIntakeSettings({ priorityOrder: ['Mobile web'] }).priorityOrder).toEqual([
+      'Mobile web',
+    ]);
+  });
+
+  it('ranks by the first entry naming the milestone or a label, then by issue number', () => {
+    const mw = issueQueueRank({ number: 127, milestone: { title: 'mobile web' } }, ORDER);
+    const mw2 = issueQueueRank({ number: 135, milestone: { title: 'Mobile web' } }, ORDER);
+    const pf = issueQueueRank({ number: 2, milestone: { title: 'Phone performance' } }, ORDER);
+    const bug = issueQueueRank({ number: 1, labels: [{ name: 'Bug' }] }, ORDER);
+    expect(mw).toBe(127);
+    expect([mw, mw2, pf, bug].every((r) => r !== null)).toBe(true);
+    expect(mw! < mw2! && mw2! < pf! && pf! < bug!).toBe(true);
+    // An issue in an early milestone that also has a later label keeps the early band.
+    expect(
+      issueQueueRank({ number: 9, milestone: { title: 'Mobile web' }, labels: ['bug'] }, ORDER),
+    ).toBe(9);
+  });
+
+  it('leaves unmatched issues and empty orders unranked', () => {
+    expect(issueQueueRank({ number: 5, milestone: { title: 'Finishes' } }, ORDER)).toBeNull();
+    expect(issueQueueRank({ number: 5, milestone: { title: 'Mobile web' } }, [])).toBeNull();
+  });
+
+  it('updates a queued task whose rank changed, and only compares when a rank is given', () => {
+    const queued: ExistingIssueTask = {
+      id: 't1',
+      status: 'queued',
+      body: 'b',
+      createdAt: new Date(),
+      queueRank: null,
+    };
+    const verdict = { queue: true, via: 'approval_label' } as const;
+    expect(
+      planIssueTask({ verdict, existing: [queued], body: 'b', trigger: 'passive', queueRank: 127 }),
+    ).toEqual({
+      kind: 'update_body',
+      id: 't1',
+    });
+    expect(
+      planIssueTask({
+        verdict,
+        existing: [queued],
+        body: 'b',
+        trigger: 'passive',
+        queueRank: null,
+      }),
+    ).toEqual({
+      kind: 'none',
+      reason: 'up_to_date',
+    });
+    expect(planIssueTask({ verdict, existing: [queued], body: 'b', trigger: 'passive' })).toEqual({
+      kind: 'none',
+      reason: 'up_to_date',
+    });
   });
 });

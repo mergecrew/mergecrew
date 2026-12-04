@@ -43,6 +43,7 @@ export interface RawGitHubIssue {
   assignees?: Array<{ login?: string | null; type?: string | null }> | null;
   pull_request?: unknown;
   updated_at?: string;
+  milestone?: { title?: string | null } | null;
 }
 
 export interface ListIssuesQuery {

@@ -93,8 +93,33 @@ else does nothing: re-apply it once they let the issue go.
 
 Queuing only adds work to the list. **Runs still start only from
 Run now or an enabled schedule**, and the run's Planner / PM claims
-the oldest queued task as before. While runs are paused (org or
-project), issues still queue, but nothing starts.
+the next queued task. While runs are paused (org or project), issues
+still queue, but nothing starts.
+
+### Run order
+
+Without a priority order, the next task is the oldest queued one.
+
+The **priority order** setting is a list of milestone titles or label
+names, most important first. A run then takes:
+
+1. tasks from issues whose milestone or a label matches an entry, in the
+   list's order, and within one entry the lowest issue number first;
+2. then everything else (issues matching no entry, and tasks typed on
+   the Tasks page), oldest first.
+
+For example, with `Mobile web`, `Phone performance`, `bug`, every queued
+Mobile web issue runs before any Phone performance one, and an issue
+with no milestone but the `bug` label comes after both. Combined with
+"Depends on", a maintainer can approve a whole roadmap at once: each
+ticket waits for its dependencies, and once ready, takes its place in
+the order.
+
+Each task stores its place (`queue_rank`). It is set when the task is
+queued, updated when the issue's milestone or labels change, and the
+reconcile pass re-ranks queued tasks after the priority order itself
+changes (within 15 minutes). Run now's task list and "run the next N"
+use the same order.
 
 ## Runs and the issue
 
@@ -201,7 +226,7 @@ follow-ups go to the tracker instead:
 
 - **Webhook.** The GitHub App's `issues` events (opened, edited, closed,
   reopened, labeled, unlabeled, assigned, unassigned, deleted,
-  transferred) are handled by the orchestrator. Label events for labels
+  transferred, milestoned, demilestoned) are handled by the orchestrator. Label events for labels
   other than the approval and in-progress labels and the lifecycle's
   budget profile names are ignored. Closing, reopening or deleting an
   issue also re-checks the approved issues that depend on it. An event
@@ -231,13 +256,14 @@ confirm who someone is, the issue isn't queued.
 
 Project settings → **Issue tracker** (GitHub Issues):
 
-| Setting | Config key | Default |
-|---|---|---|
-| Approval label | `approvalLabel` | `mergecrew:ready` |
-| Auto-queue issues opened by maintainers | `autoQueueMaintainerIssues` | off |
-| Proposed label | `proposedLabel` | `mergecrew:proposed` |
-| In-progress label | `inProgressLabel` | `mergecrew:in-progress` |
-| Most issues an agent run may file | `maxIssuesPerRun` | 5 (0 turns filing off, max 50) |
+| Setting                                             | Config key                  | Default                              |
+| --------------------------------------------------- | --------------------------- | ------------------------------------ |
+| Approval label                                      | `approvalLabel`             | `mergecrew:ready`                    |
+| Auto-queue issues opened by maintainers             | `autoQueueMaintainerIssues` | off                                  |
+| Proposed label                                      | `proposedLabel`             | `mergecrew:proposed`                 |
+| In-progress label                                   | `inProgressLabel`           | `mergecrew:in-progress`              |
+| Most issues an agent run may file                   | `maxIssuesPerRun`           | 5 (0 turns filing off, max 50)       |
+| Priority order (milestones or labels, one per line) | `priorityOrder`             | empty: oldest first (max 50 entries) |
 
 The proposed label must differ from the approval label, and the
 in-progress label must differ from both.

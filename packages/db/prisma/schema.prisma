@@ -1367,6 +1367,10 @@ model IntentInboxItem {
   issueLabelState   String?  @map("issue_label_state")
   issueLabelRunId   String?  @map("issue_label_run_id") @db.Uuid
   pickedUpRunId     String?  @map("picked_up_run_id") @db.Uuid
+  /// Run order: lower is taken first, null after every ranked task
+  /// (oldest first). Set for issue tasks by the tracker's priority order
+  /// (`issueQueueRank`); see `QUEUED_TASK_ORDER`.
+  queueRank         Int?     @map("queue_rank")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -1374,6 +1378,7 @@ model IntentInboxItem {
   pickedUpRun DailyRun? @relation(fields: [pickedUpRunId], references: [id])
 
   @@index([projectId, status, createdAt])
+  @@index([projectId, status, queueRank, createdAt])
   @@index([projectId, sourceKey, createdAt])
   @@index([pickedUpRunId])
   @@map("intent_inbox_items")
