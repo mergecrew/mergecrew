@@ -142,7 +142,9 @@ git checkout <commit>          # usually origin/main
 ./scripts/deploy.sh
 ```
 
-`scripts/deploy.sh` is idempotent, so re-run it after an `.env` change or a certificate renewal too. Check the result:
+`scripts/deploy.sh` is idempotent, so re-run it after an `.env` change or a certificate renewal too.
+
+`docker-compose.prod.yml` has no default image tag (`ghcr.io/mergecrew/<svc>:${MERGECREW_TAG}`). `deploy.sh` uses `MERGECREW_TAG` from the shell or `.env`, and otherwise tags the build with the checked-out commit SHA. Without it, every `docker compose -f docker-compose.prod.yml` command stops with `required variable MERGECREW_TAG is missing a value`, so put the deployed tag in `.env` (`MERGECREW_TAG=<sha>`) for manual `ps` / `logs` / `up` commands. Check the result:
 
 ```sh
 docker compose -f docker-compose.prod.yml ps

@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   e2e:
-    runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - name: Detect missing secrets
         id: gate

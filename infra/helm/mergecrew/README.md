@@ -26,6 +26,8 @@ helm install mergecrew infra/helm/mergecrew \
   --set env.WEB_BASE_URL=https://mergecrew.example.com
 ```
 
+The image tags have no default. Set `image.<svc>.tag` (a release tag or commit SHA) or `image.<svc>.digest` (`sha256:…`, which wins over the tag) for all five services, or `helm install` / `helm template` stops with `image.<svc>.tag (or image.<svc>.digest) is required`.
+
 You'll need to wire an Ingress (not included in this chart yet) to expose the `mergecrew-web` Service on a public hostname.
 
 ## Required Secret keys

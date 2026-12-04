@@ -14,6 +14,16 @@ fi
 
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
+# docker-compose.prod.yml has no default image tag. Use MERGECREW_TAG
+# from the environment or .env; otherwise tag this build with the
+# checked-out commit.
+if [ -z "${MERGECREW_TAG:-}" ] && ! grep -qE '^MERGECREW_TAG=[^[:space:]]' .env; then
+  MERGECREW_TAG="$(git rev-parse --short=12 HEAD)"
+  export MERGECREW_TAG
+  echo "==> MERGECREW_TAG not set; tagging this build $MERGECREW_TAG."
+  echo "    Add MERGECREW_TAG=$MERGECREW_TAG to .env so manual docker compose commands find it."
+fi
+
 # Database role split (app / system / migrator) must be configured
 # before anything is built or started. See infra/sql/README.md.
 ./scripts/check-prod-env.sh

@@ -21,7 +21,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: runner
-          image: "{{ .Values.image.runner.repository }}:{{ .Values.image.runner.tag | default .Chart.AppVersion }}"
+          image: {{ include "mergecrew.image" (dict "svc" "runner" "image" .Values.image.runner) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: probe

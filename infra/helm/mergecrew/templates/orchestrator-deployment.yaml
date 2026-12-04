@@ -21,7 +21,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: orchestrator
-          image: "{{ .Values.image.orchestrator.repository }}:{{ .Values.image.orchestrator.tag | default .Chart.AppVersion }}"
+          image: {{ include "mergecrew.image" (dict "svc" "orchestrator" "image" .Values.image.orchestrator) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: probe

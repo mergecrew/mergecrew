@@ -57,7 +57,7 @@ export interface GithubActionsLaunchResult {
  *   - `mergecrewStepId`  (string, required)
  *   - `mergecrewAgentToken` (string, required, secret-shaped)
  *
- * The body it runs should be `docker run mergecrew/runner-agent
+ * The body it runs should be `docker run ghcr.io/mergecrew/runner-agent:latest
  * --token "${{ inputs.mergecrewAgentToken }}" --api-url <DEPLOYMENT>
  * --name gha-<stepId>` (full example in
  * docs/03-infrastructure/36-runner-github-actions.md).

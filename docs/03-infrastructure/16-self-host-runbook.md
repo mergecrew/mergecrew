@@ -388,6 +388,8 @@ Create the three database roles first with `infra/sql/native-bootstrap.sql` (hos
 ./scripts/deploy.sh    # preflight, build, migrate (as mergecrew_migrator), up -d --wait
 ```
 
+`docker-compose.prod.yml` has no default image tag. `deploy.sh` uses `MERGECREW_TAG` from the shell or `.env`, and otherwise tags the build with the checked-out commit SHA. Add `MERGECREW_TAG=<that tag>` to `.env` so manual `docker compose -f docker-compose.prod.yml …` commands find the images.
+
 **6. Verify.**
 
 | Check | Command | Expected |

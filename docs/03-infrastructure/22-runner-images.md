@@ -200,7 +200,7 @@ The slim image is roughly half the size (about 1.1 GB smaller unpacked). It sets
 Build it locally:
 
 ```sh
-docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
+docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew-local/runner:slim .
 ```
 
 With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. `scripts/deploy.sh` builds that target on the host ([VM deploy](19-vm-deploy.md)). Unset it to go back to the full image.
