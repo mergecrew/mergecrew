@@ -1,11 +1,12 @@
 /**
  * Live check, skipped unless asked for: runs a Coder step and a Reviewer
- * step against real Bedrock models through the agent loop, once with the
- * coder on Amazon Ergo and the reviewer on Claude Sonnet 5.5, and once the
- * other way round. Both models go through one Bedrock provider that
- * authenticates with a Bedrock API key.
+ * step through the agent loop, once with the coder on Amazon Ergo and the
+ * reviewer on Claude Sonnet 5.5, and once the other way round. Ergo goes
+ * through a Bedrock provider that authenticates with a Bedrock API key;
+ * Claude goes through the Anthropic API directly, never through Bedrock.
  *
- *   MERGECREW_LIVE_BEDROCK=1 AWS_BEARER_TOKEN_BEDROCK=… [BEDROCK_REGION=us-west-2] \
+ *   MERGECREW_LIVE_BEDROCK=1 AWS_BEARER_TOKEN_BEDROCK=… ANTHROPIC_API_KEY=… \
+ *     [BEDROCK_REGION=us-west-2] \
  *     pnpm --filter @mergecrew/agent-runtime exec vitest run test/bedrock-pairings.live.test.ts
  *
  * Costs a few cents per run.
@@ -31,22 +32,29 @@ const { runAgentStep, parseReviewerVerdict, CODER_AGENT_KIND, REVIEWER_AGENT_KIN
   await import('../src/loop.js');
 const { BudgetTracker } = await import('../src/budget.js');
 
-const LIVE = process.env.MERGECREW_LIVE_BEDROCK === '1' && !!process.env.AWS_BEARER_TOKEN_BEDROCK;
+const LIVE =
+  process.env.MERGECREW_LIVE_BEDROCK === '1' &&
+  !!process.env.AWS_BEARER_TOKEN_BEDROCK &&
+  !!process.env.ANTHROPIC_API_KEY;
 const ERGO = 'bedrock/global.amazon.ergo-1.0';
-const SONNET = 'bedrock/global.anthropic.claude-sonnet-5-5';
+const SONNET = 'anthropic/claude-sonnet-5-5';
 
 function makeRouter() {
   const token = process.env.AWS_BEARER_TOKEN_BEDROCK!;
-  // The provider gets the key explicitly; make sure nothing else can.
+  const apiKey = process.env.ANTHROPIC_API_KEY!;
+  // The providers get their keys explicitly; make sure nothing else can.
   delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+  delete process.env.ANTHROPIC_API_KEY;
   const registry = new ProviderRegistry([
     {
       id: 'bedrock-live',
       kind: 'bedrock',
       awsRegion: process.env.BEDROCK_REGION ?? 'us-west-2',
       awsBearerToken: token,
-      models: ['global.amazon.ergo-1.0', 'global.anthropic.claude-sonnet-5-5'],
+      // Ergo only: Claude runs on the Anthropic API below.
+      models: ['global.amazon.ergo-1.0'],
     },
+    { id: 'anthropic-live', kind: 'anthropic', apiKey, models: ['claude-sonnet-5-5'] },
   ]);
   return { registry, router: new CapabilityRouter(registry, new CircuitBreaker()), token };
 }
@@ -87,60 +95,63 @@ const TASK =
   'replaces runs of non-alphanumerics with a single "-", and strips leading/trailing "-". ' +
   'You have no tools in this step: reply with the complete file contents in one fenced code block.';
 
-describe.skipIf(!LIVE)('live: coder and reviewer on different Bedrock models', () => {
-  const { router, registry, token } = LIVE ? makeRouter() : ({} as ReturnType<typeof makeRouter>);
+describe.skipIf(!LIVE)(
+  'live: coder and reviewer on Ergo (Bedrock) and Sonnet (Anthropic API)',
+  () => {
+    const { router, registry, token } = LIVE ? makeRouter() : ({} as ReturnType<typeof makeRouter>);
 
-  it.each([
-    ['coder on Ergo, reviewer on Sonnet 5.5', ERGO, SONNET],
-    ['coder on Sonnet 5.5, reviewer on Ergo', SONNET, ERGO],
-  ])(
-    '%s',
-    async (_label, coderModel, reviewerModel) => {
-      const coder = await step(router, CODER_AGENT_KIND, coderModel, TASK);
-      expect(coder.outcome.kind).toBe('completed');
-      expect(coder.turns.map((t) => t.modelId)).toEqual([coderModel.split('/')[1]]);
-      const code = (coder.outcome as { output: string }).output;
-      expect(code).toMatch(/slugify/);
+    it.each([
+      ['coder on Ergo, reviewer on Sonnet 5.5', ERGO, SONNET],
+      ['coder on Sonnet 5.5, reviewer on Ergo', SONNET, ERGO],
+    ])(
+      '%s',
+      async (_label, coderModel, reviewerModel) => {
+        const coder = await step(router, CODER_AGENT_KIND, coderModel, TASK);
+        expect(coder.outcome.kind).toBe('completed');
+        expect(coder.turns.map((t) => t.modelId)).toEqual([coderModel.split('/')[1]]);
+        const code = (coder.outcome as { output: string }).output;
+        expect(code).toMatch(/slugify/);
 
-      const reviewer = await step(
-        router,
-        REVIEWER_AGENT_KIND,
-        reviewerModel,
-        `Review this change for a task that asked for: ${TASK}\n\nThe change:\n\n${code}\n\n` +
-          'You have no tools in this step; review the code above as given.',
-      );
-      expect(reviewer.outcome.kind).toBe('completed');
-      expect(reviewer.turns.map((t) => t.modelId)).toEqual([reviewerModel.split('/')[1]]);
-      const verdict = parseReviewerVerdict((reviewer.outcome as { output: string }).output);
-      expect(verdict?.verdict).toMatch(/^(approve|request_changes)$/);
-      console.log(
-        `${_label}: coder ${JSON.stringify(coder.turns[0]!.usage)}; reviewer ${verdict?.verdict} ${JSON.stringify(reviewer.turns[0]!.usage)}`,
-      );
-    },
-    300_000,
-  );
-
-  it('Ergo calls a tool through Converse', async () => {
-    const model = registry.buildModel('bedrock-live', 'global.amazon.ergo-1.0');
-    const readFile = {
-      type: 'function' as const,
-      function: {
-        name: 'repo_read_file',
-        description: 'Read a file from the repository',
-        parameters: {
-          type: 'object',
-          properties: { path: { type: 'string' } },
-          required: ['path'],
-        },
+        const reviewer = await step(
+          router,
+          REVIEWER_AGENT_KIND,
+          reviewerModel,
+          `Review this change for a task that asked for: ${TASK}\n\nThe change:\n\n${code}\n\n` +
+            'You have no tools in this step; review the code above as given.',
+        );
+        expect(reviewer.outcome.kind).toBe('completed');
+        expect(reviewer.turns.map((t) => t.modelId)).toEqual([reviewerModel.split('/')[1]]);
+        const verdict = parseReviewerVerdict((reviewer.outcome as { output: string }).output);
+        expect(verdict?.verdict).toMatch(/^(approve|request_changes)$/);
+        console.log(
+          `${_label}: coder ${JSON.stringify(coder.turns[0]!.usage)}; reviewer ${verdict?.verdict} ${JSON.stringify(reviewer.turns[0]!.usage)}`,
+        );
       },
-    };
-    const reply = await model.bindTools!([readFile]).invoke([
-      new HumanMessage('Read src/index.ts using the tool before answering. What does it export?'),
-    ]);
-    expect(reply.tool_calls?.[0]).toMatchObject({
-      name: 'repo_read_file',
-      args: { path: 'src/index.ts' },
-    });
-    expect(token).toBeTruthy();
-  }, 120_000);
-});
+      300_000,
+    );
+
+    it('Ergo calls a tool through Converse', async () => {
+      const model = registry.buildModel('bedrock-live', 'global.amazon.ergo-1.0');
+      const readFile = {
+        type: 'function' as const,
+        function: {
+          name: 'repo_read_file',
+          description: 'Read a file from the repository',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' } },
+            required: ['path'],
+          },
+        },
+      };
+      const reply = await model.bindTools!([readFile]).invoke([
+        new HumanMessage('Read src/index.ts using the tool before answering. What does it export?'),
+      ]);
+      expect(reply.tool_calls?.[0]).toMatchObject({
+        name: 'repo_read_file',
+        args: { path: 'src/index.ts' },
+      });
+      expect(token).toBeTruthy();
+    }, 120_000);
+  },
+);
