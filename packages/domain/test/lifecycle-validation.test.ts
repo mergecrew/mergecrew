@@ -121,3 +121,34 @@ describe('budget profiles: schema', () => {
     expect(issues(withProfiles({ r: { run: { usd: 0 } } })).map((i) => i.path)).toEqual(['budgetProfiles.r.run.usd']);
   });
 });
+
+describe('custom skills: names', () => {
+  const skill = { description: 'x', inputSchema: {}, endpoint: 'https://example.com/hook' };
+
+  it.each(['repo.read_file', 'repo.git.open_pr', 'deploy.dev', 'slack.post', 'web.search'])(
+    'rejects a custom skill named after the built-in "%s"',
+    (name) => {
+      expect(issues({ ...base, skills: { [name]: skill } })).toEqual([
+        { path: `skills.${name}`, message: expect.stringContaining("can't replace built-in ones") },
+      ]);
+    },
+  );
+
+  it.each(['repo.custom_lookup', 'build.fast', 'deploy.staging', 'tracker.sync', 'web.crawl'])(
+    'rejects the reserved prefix in "%s"',
+    (name) => {
+      expect(issues({ ...base, skills: { [name]: skill } })).toEqual([
+        { path: `skills.${name}`, message: expect.stringContaining('reserved prefix') },
+      ]);
+    },
+  );
+
+  it('accepts other names', () => {
+    expect(
+      issues({
+        ...base,
+        skills: { 'custom.repo.read_file': skill, 'acme.lookup': skill, notify: skill },
+      }),
+    ).toEqual([]);
+  });
+});

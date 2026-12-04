@@ -12,6 +12,7 @@ import {
   DEFAULT_DENIED_PATHS,
   DEFAULT_RISK_SENSITIVE_PATHS,
   DEPLOY_SENSITIVE_CATEGORIES,
+  NO_AUTO_PROMOTE_CATEGORIES,
   PATH_RULES,
   matchPathRule,
   type PathRuleLevel,
@@ -84,6 +85,13 @@ const CASES: Array<[string, Expect]> = [
   ['infra/prod.tfvars', 'review'],
   ['infra/terragrunt.hcl', 'review'],
   ['Pulumi.yaml', 'review'],
+  // Mergecrew's own repo config.
+  ['mergecrew.yaml', 'review'],
+  ['mergecrew.yml', 'review'],
+  ['services/api/mergecrew.yaml', 'review'],
+  ['.mergecrew.yaml', 'review'],
+  ['.mergecrew/skills.yaml', 'review'],
+  ['docs/mergecrew.md', 'none'],
   // Database migrations: reviewed, not forbidden.
   ['db/migrations/0001_init.sql', 'review'],
   ['migrations/001.py', 'review'],
@@ -129,17 +137,27 @@ describe('built-in path rules', () => {
     for (const r of PATH_RULES) expect(validatePathGlob(r.glob), r.glob).toBeNull();
   });
 
+  it('mergecrew.yaml is never auto-promoted, other review paths follow the risk score', () => {
+    const noPromote = (p: string) =>
+      matchPathRule(p, { categories: NO_AUTO_PROMOTE_CATEGORIES }) !== undefined;
+    expect(noPromote('mergecrew.yaml')).toBe(true);
+    expect(noPromote('.mergecrew/config.yml')).toBe(true);
+    expect(noPromote('.github/workflows/ci.yml')).toBe(false);
+    expect(noPromote('src/index.ts')).toBe(false);
+  });
+
   it('migrations gate with the migration reason, auth and billing with theirs', () => {
     expect(matchPathRule('db/migrations/0001.sql')?.reason).toBe('migration');
     expect(matchPathRule('src/auth/x.ts')?.reason).toBe('auth_path');
     expect(matchPathRule('src/billing/x.ts')?.reason).toBe('billing_path');
   });
 
-  it('auto-deploy is blocked for CI, container and infra edits only', () => {
+  it('auto-deploy is blocked for CI, container, infra and agent-config edits only', () => {
     const deploy = (p: string) => matchPathRule(p, { categories: DEPLOY_SENSITIVE_CATEGORIES }) !== undefined;
     expect(deploy('.github/workflows/ci.yml')).toBe(true);
     expect(deploy('Dockerfile')).toBe(true);
     expect(deploy('terraform/main.tf')).toBe(true);
+    expect(deploy('mergecrew.yaml')).toBe(true);
     expect(deploy('db/migrations/1.sql')).toBe(false);
     expect(deploy('src/auth/x.ts')).toBe(false);
   });
@@ -177,13 +195,19 @@ describe('default project lists come from the table', () => {
     expect(columnDefault('sensitivePaths')).toEqual(DEFAULT_RISK_SENSITIVE_PATHS);
   });
 
-  it('the migration that sets them matches', () => {
-    const sql = readFileSync(
-      resolve(here, '../../db/prisma/migrations/20261204120000_sensitive_path_defaults/migration.sql'),
-      'utf8',
-    );
-    const defaults = [...sql.matchAll(/set default '([^']*)'/g)].map((m) => JSON.parse(m[1]!));
-    expect(defaults).toEqual([DEFAULT_DENIED_PATHS, DEFAULT_RISK_SENSITIVE_PATHS]);
+  it('the latest migrations that set them match', () => {
+    const migration = (name: string) =>
+      readFileSync(resolve(here, `../../db/prisma/migrations/${name}/migration.sql`), 'utf8');
+    const defaults = (sql: string, column: string) =>
+      [...sql.matchAll(new RegExp(`"${column}" set default '([^']*)'`, 'g'))].map((m) =>
+        JSON.parse(m[1]!),
+      );
+    expect(defaults(migration('20261204120000_sensitive_path_defaults'), 'denied_paths')).toEqual([
+      DEFAULT_DENIED_PATHS,
+    ]);
+    expect(
+      defaults(migration('20261206090000_agent_config_sensitive_path'), 'sensitive_paths'),
+    ).toEqual([DEFAULT_RISK_SENSITIVE_PATHS]);
   });
 
   it('the default lifecycle adds no second list', () => {

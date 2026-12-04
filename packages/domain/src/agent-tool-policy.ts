@@ -71,6 +71,37 @@ export const STOCK_SKILL_SIDE_EFFECTS: Readonly<Record<string, SideEffectClass>>
 export const PROVIDER_NATIVE_SKILLS: ReadonlySet<string> = new Set(['web.search']);
 
 /**
+ * Name prefixes kept for built-in skills. A custom skill (`skills:` in
+ * mergecrew.yaml) can't use them, so it can never stand in for a current
+ * or future built-in skill of the same family.
+ */
+export const RESERVED_SKILL_PREFIXES: readonly string[] = [
+  'repo.',
+  'build.',
+  'deploy.',
+  'tracker.',
+  'web.',
+];
+
+/**
+ * Why `name` can't be a custom skill name, or null when it can. Custom
+ * skills must not reuse a built-in skill's name or a reserved prefix.
+ */
+export function customSkillNameProblem(name: string): string | null {
+  if (
+    Object.prototype.hasOwnProperty.call(STOCK_SKILL_SIDE_EFFECTS, name) ||
+    PROVIDER_NATIVE_SKILLS.has(name)
+  ) {
+    return `custom skill "${name}" has the name of a built-in skill; custom skills can't replace built-in ones. Rename it (for example "custom.${name}")`;
+  }
+  const prefix = RESERVED_SKILL_PREFIXES.find((p) => name.startsWith(p));
+  if (prefix) {
+    return `custom skill "${name}" uses the reserved prefix "${prefix}" (kept for built-in skills). Rename it (for example "custom.${name}")`;
+  }
+  return null;
+}
+
+/**
  * `web.*` probes that every restricted kind may use even though they are
  * classed `write_external` (they send requests to an external host). The
  * reporters need them to check the deployed URL; their inputs are

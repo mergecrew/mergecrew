@@ -1,0 +1,7 @@
+-- Mergecrew's own repo config (mergecrew.yaml, .mergecrew/) joins the
+-- default risk-score sensitive list (packages/domain/src/path-rules.ts).
+-- Only new projects get the new default; existing projects keep the
+-- lists they have. The policy engine's built-in approval gate for these
+-- paths applies to every project either way.
+alter table "projects"
+  alter column "sensitive_paths" set default '[".github/workflows/**", ".github/actions/**", "**/action.{yml,yaml}", "**/CODEOWNERS", ".gitea/workflows/**", ".forgejo/workflows/**", "**/.gitlab-ci.yml", ".circleci/**", ".buildkite/**", "**/Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml", ".woodpecker/**", "appveyor.yml", "**/cloudbuild.{yml,yaml}", "**/buildspec.{yml,yaml}", "**/Dockerfile{,.*}", "**/*.{Dockerfile,dockerfile}", "**/docker-compose*.{yml,yaml}", "**/compose{,.*}.{yml,yaml}", ".devcontainer/**", "**/*.{tf,tfvars,hcl}", "**/*.tf.json", "**/Pulumi*.{yml,yaml}", "**/mergecrew.{yml,yaml}", "**/.mergecrew.{yml,yaml}", "**/.mergecrew/**", "**/migrations/**", "**/db/migrate/**", "**/db/migration/**", "**/alembic/**", "**/auth/**", "**/sessions/**", "**/passwords/**", "**/billing/**", "**/payments/**", "**/invoice/**", "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lockb,bun.lock,Gemfile.lock,poetry.lock,Pipfile.lock,uv.lock,Cargo.lock,go.sum,composer.lock}", "**/config/**", "**/*.sql"]';

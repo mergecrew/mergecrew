@@ -1,4 +1,4 @@
-import { ValidationError } from '@mergecrew/domain';
+import { ValidationError, customSkillNameProblem } from '@mergecrew/domain';
 import type { AnySkill, SkillDefinition, SkillExecutionContext, SkillResult } from './types.js';
 import {
   SkillNotAuthorizedError,
@@ -56,6 +56,22 @@ export class SkillExecutor {
 
   registerAll(skills: AnySkill[]): void {
     for (const s of skills) this.register(s);
+  }
+
+  /**
+   * Register a custom (mergecrew.yaml) skill without letting it replace a
+   * skill that is already registered (the built-in ones) or take a name
+   * reserved for built-in skills. Returns why it was refused, or null
+   * when it was registered.
+   */
+  registerCustom(skill: AnySkill): string | null {
+    if (this.skills.has(skill.name)) {
+      return `custom skill "${skill.name}" has the name of a built-in skill; ignored`;
+    }
+    const problem = customSkillNameProblem(skill.name);
+    if (problem) return `${problem}; ignored`;
+    this.register(skill);
+    return null;
   }
 
   has(name: string): boolean {

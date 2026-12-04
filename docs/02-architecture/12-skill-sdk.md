@@ -34,6 +34,8 @@ skills:
     endpoint: https://hooks.example.com/mergecrew/pagerduty-silence
 ```
 
+A custom skill can't take the name of a built-in skill (`repo.read_file`, `deploy.dev`, …) or a name under a prefix kept for built-in skills (`repo.`, `build.`, `deploy.`, `tracker.`, `web.`). Validation rejects those, and the runner ignores any that an older stored lifecycle still has, so a custom skill never stands in for a built-in one. Use your own prefix, such as `acme.` or `custom.`.
+
 What the runner does at call time:
 
 1. Validates the host against the project's `egress_allowlist` (`packages/skills/src/egress-policy.ts`).
