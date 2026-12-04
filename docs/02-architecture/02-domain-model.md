@@ -132,10 +132,7 @@ lifecycle:
       out: []
   human_gates:
     production_promote: require-approval   # not editable
-    sensitive_path_patterns:
-      - "apps/*/src/auth/**"
-      - "apps/*/src/billing/**"
-      - "**/migrations/**"
+    sensitive_path_patterns: []           # built-in path rules always apply
 agents:
   backend_engineer:
     model: capability:reasoning+tools+200k

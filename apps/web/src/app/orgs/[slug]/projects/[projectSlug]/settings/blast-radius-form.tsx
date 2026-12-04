@@ -148,7 +148,7 @@ export function BlastRadiusForm({
               className="flex-1 border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono text-xs "
               value={pickerValue}
               onChange={(e) => setPickerValue(e.target.value)}
-              placeholder="e.g. **/migrations/**"
+              placeholder="e.g. **/Procfile"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();

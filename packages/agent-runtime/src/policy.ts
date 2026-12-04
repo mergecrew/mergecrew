@@ -1,4 +1,9 @@
-import type { GateReason } from '@mergecrew/domain';
+import {
+  DEPLOY_SENSITIVE_CATEGORIES,
+  PATH_RULES,
+  matchPathRule,
+  type GateReason,
+} from '@mergecrew/domain';
 import { isGitMetadataPath } from '@mergecrew/skills';
 
 /**
@@ -73,56 +78,33 @@ export interface PolicyDecision {
 }
 
 /**
+ * Built-in rules come from the path-rule table in @mergecrew/domain
+ * (`PATH_RULES`), matched with picomatch. Project and agent globs
+ * (`projectSensitivePatterns`, `projectHardBlocked`, `agentDoNotTouch`)
+ * use `minimatch` above.
+ */
+
+/**
  * Changes to these paths alter what runs in CI / deploy pipelines (and
  * therefore what gets the tenant's deploy secrets) or the infra itself.
- * They always need a human, regardless of project config.
+ * An agent's write needs a human approval, and the runner never
+ * auto-deploys a changeset that touches one.
  */
-export const DEFAULT_SENSITIVE_PATHS: readonly string[] = [
-  '.github/workflows/**',
-  '.github/actions/**',
-  '**/action.yml',
-  '**/action.yaml',
-  '.gitea/workflows/**',
-  '.forgejo/workflows/**',
-  '.gitlab-ci.yml',
-  '**/.gitlab-ci.yml',
-  '.circleci/**',
-  '.buildkite/**',
-  'Jenkinsfile',
-  '**/Jenkinsfile',
-  'azure-pipelines.yml',
-  'bitbucket-pipelines.yml',
-  '.travis.yml',
-  '**/Dockerfile',
-  '**/Dockerfile.*',
-  '**/*.Dockerfile',
-  '**/*.dockerfile',
-  '**/docker-compose*.yml',
-  '**/docker-compose*.yaml',
-  '**/compose.yml',
-  '**/compose.yaml',
-  '.devcontainer/**',
-  '**/*.tf',
-  '**/*.tfvars',
-  '**/*.hcl',
-];
+export const DEFAULT_SENSITIVE_PATHS: readonly string[] = PATH_RULES.filter((r) =>
+  DEPLOY_SENSITIVE_CATEGORIES.includes(r.category),
+).map((r) => r.glob);
 
 /** Never committable / writable by an agent, regardless of approval. */
-export const DEFAULT_HARD_BLOCKED: readonly string[] = ['**/.env*'];
+export const DEFAULT_HARD_BLOCKED: readonly string[] = PATH_RULES.filter((r) => r.level === 'secret').map(
+  (r) => r.glob,
+);
 
 /** Skills the agent loop refuses outright. */
 export const IRREVERSIBLE_AGENT_SKILLS: readonly string[] = ['deploy.prod'];
 
-const SENSITIVE_HEURISTICS: { reason: GateReason; matchers: readonly string[] }[] = [
-  { reason: 'auth_path', matchers: ['**/auth/**', '**/sessions/**', '**/passwords/**'] },
-  { reason: 'billing_path', matchers: ['**/billing/**', '**/payments/**', '**/invoice/**'] },
-  { reason: 'migration', matchers: ['**/migrations/**', '**/prisma/migrations/**'] },
-  { reason: 'sensitive_path', matchers: DEFAULT_SENSITIVE_PATHS },
-];
-
 /** True when any path matches a default CI / deploy / infra pattern. */
 export function touchesDeploySensitivePaths(paths: readonly string[]): string[] {
-  return paths.filter((p) => DEFAULT_SENSITIVE_PATHS.some((pat) => minimatch(p, pat, { dot: true })));
+  return paths.filter((p) => matchPathRule(normalizeRel(p), { categories: DEPLOY_SENSITIVE_CATEGORIES }));
 }
 
 export class PolicyEngine {
@@ -175,8 +157,15 @@ export class PolicyEngine {
    * commit itself, right before the commit object is written.
    */
   hardBlockedPaths(paths: readonly string[]): string[] {
-    const hard = [...DEFAULT_HARD_BLOCKED, ...this.ctx.projectHardBlocked];
-    return paths.filter((p) => isGitMetadataPath(p) || hard.some((pat) => minimatch(p, pat, { dot: true })));
+    return paths.filter((p) => this.hardBlockedBy(p) !== null);
+  }
+
+  /** The built-in or project hard block that `p` hits, or null. */
+  private hardBlockedBy(p: string): string | null {
+    if (isGitMetadataPath(p)) return 'git metadata';
+    const builtin = matchPathRule(normalizeRel(p), { levels: ['secret'] });
+    if (builtin) return builtin.glob;
+    return this.ctx.projectHardBlocked.find((pat) => minimatch(p, pat, { dot: true })) ?? null;
   }
 
   evaluatePaths(written: readonly string[]): PolicyDecision {
@@ -186,11 +175,10 @@ export class PolicyEngine {
       if (isGitMetadataPath(p)) {
         return { ok: false, reason: 'sensitive_path', detail: `${p} is git metadata`, hard: true };
       }
-      // Hard blocks first.
-      for (const pat of [...DEFAULT_HARD_BLOCKED, ...this.ctx.projectHardBlocked]) {
-        if (minimatch(p, pat, { dot: true })) {
-          return { ok: false, reason: 'sensitive_path', detail: `${p} matches hard-block ${pat}`, hard: true };
-        }
+      // Hard blocks first: secrets, keys and credentials never reach a commit.
+      const hard = this.hardBlockedBy(p);
+      if (hard) {
+        return { ok: false, reason: 'sensitive_path', detail: `${p} matches hard-block ${hard}`, hard: true };
       }
     }
 
@@ -211,13 +199,8 @@ export class PolicyEngine {
     }
 
     for (const p of written) {
-      for (const h of SENSITIVE_HEURISTICS) {
-        for (const m of h.matchers) {
-          if (minimatch(p, m, { dot: true })) {
-            return { ok: false, reason: h.reason, detail: `${p} flagged by heuristic ${m}` };
-          }
-        }
-      }
+      const r = matchPathRule(p, { levels: ['review'] });
+      if (r) return { ok: false, reason: r.reason, detail: `${p} flagged by heuristic ${r.glob}` };
     }
 
     return { ok: true };

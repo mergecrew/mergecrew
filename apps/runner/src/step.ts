@@ -24,6 +24,8 @@ import {
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
+  DEFAULT_DENIED_PATHS,
+  DEFAULT_RISK_SENSITIVE_PATHS,
   ValidationError,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -836,10 +838,11 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
     projectSensitivePatterns: cfg.lifecycle?.human_gates?.sensitive_path_patterns ?? [],
-    // `.git/**`, `.gitmodules`, `.gitattributes` and `**/.env*` are
-    // built-in hard blocks in the PolicyEngine; CI / Docker / IaC paths
-    // are built-in sensitive (approval) paths.
-    projectHardBlocked: ['**/.env*'],
+    // Git metadata and the secret-level path rules (env files, keys,
+    // credentials, Terraform state) are built-in hard blocks in the
+    // PolicyEngine; CI / containers / IaC / migrations / auth / billing are
+    // built-in approval paths. See PATH_RULES in @mergecrew/domain.
+    projectHardBlocked: [],
     // Commit gate on the real staged diff (safe-git), not on the paths
     // the agent claims to be committing.
     stagedPathsProvider: () => gitStageAllAndList(workspacePath),
@@ -2676,7 +2679,7 @@ async function loadBlastRadiusLimits(
     maxLinesChanged: row?.maxLinesChanged ?? 1000,
     deniedPaths: Array.isArray(row?.deniedPaths)
       ? (row.deniedPaths as string[])
-      : ['**/migration*', '**/secrets*', '**/.env*', '**/*.pem', '**/*.key'],
+      : [...DEFAULT_DENIED_PATHS],
   };
 }
 
@@ -2699,7 +2702,7 @@ async function loadRiskScoreConfig(
     autoMergeThreshold: row?.autoMergeThreshold ?? 50,
     sensitivePaths: Array.isArray(row?.sensitivePaths)
       ? (row.sensitivePaths as string[])
-      : ['**/config/**', '**/auth/**', '**/*.sql'],
+      : [...DEFAULT_RISK_SENSITIVE_PATHS],
   };
 }
 
