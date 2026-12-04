@@ -4,7 +4,7 @@ import { NotFoundError } from '@mergecrew/domain';
 import { LiveService, liveIssue, runTitle, toLiveEvent } from '../src/modules/run/live.service';
 import { LiveController } from '../src/modules/run/live.controller';
 import type { EventlogService } from '../src/common/eventlog.service';
-import { ORG_A, ORG_B, fakePrisma, fakeTenant, matches } from './helpers';
+import { ORG_A, ORG_B, fakePrisma, fakeTenant, matches, serialTxPrisma } from './helpers';
 
 const projects = [
   { id: 'p-b', slug: 'web', organizationId: ORG_B, deletedAt: null, runsPausedAt: null },
@@ -204,6 +204,15 @@ describe('LiveService.snapshot', () => {
   it("404s on a project slug that isn't in the tenant org", async () => {
     const { svc } = setup();
     await expect(svc.snapshot('other')).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('never runs two queries at once on one transaction (#902)', async () => {
+    const { tx } = setup();
+    const { prisma, overlaps } = serialTxPrisma(tx as any);
+    const svc = new LiveService(prisma, fakeTenant({ organizationId: ORG_A, role: 'viewer' }));
+    const snap = await svc.snapshot('web');
+    expect(snap.active[0]!.events.map((e) => e.id)).toEqual(['e1', 'e2', 'e3']);
+    expect(overlaps).toEqual([]);
   });
 });
 

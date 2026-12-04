@@ -251,41 +251,41 @@ export class LiveService {
     const orgId = t.organizationId;
     const scope = { projectId: project.id, organizationId: orgId };
 
-    const [active, recent, queued, queuedTotal, schedule, org, spend] = await this.prisma.withTenant(
-      orgId,
-      (tx) =>
-        Promise.all([
-          tx.dailyRun.findMany({
-            where: { ...scope, status: { in: [...ACTIVE_RUN_STATUSES] } },
-            orderBy: { scheduledAt: 'asc' },
-            take: MAX_ACTIVE,
-            include: RUN_INCLUDE,
-          }),
-          tx.dailyRun.findMany({
-            where: { ...scope, status: { in: [...FINISHED_RUN_STATUSES] } },
-            orderBy: { scheduledAt: 'desc' },
-            take: RECENT_FINISHED,
-            include: RUN_INCLUDE,
-          }),
-          tx.intentInboxItem.findMany({
-            where: { ...scope, status: 'queued' },
-            orderBy: { createdAt: 'asc' },
-            take: QUEUED_SHOWN,
-            select: { id: true, body: true, createdAt: true, issueUrl: true, issueNumber: true },
-          }),
-          tx.intentInboxItem.count({ where: { ...scope, status: 'queued' } }),
-          tx.schedule.findUnique({ where: { projectId: project.id } }),
-          tx.organization.findUnique({
-            where: { id: orgId },
-            select: { dailyBudgetUsd: true, runsPausedAt: true },
-          }),
-          // Same window and source the runner enforces the daily cap with.
-          tx.llmInvocation.aggregate({
-            where: { organizationId: orgId, occurredAt: { gte: startOfUtcDay(new Date()) } },
-            _sum: { usdEstimate: true },
-          }),
-        ]),
-    );
+    // Sequential: one query at a time on the transaction's client. pg
+    // warns about a second query while one is in flight, and pg 9 rejects
+    // it (#902).
+    const { active, recent, queued, queuedTotal, schedule, org, spend } =
+      await this.prisma.withTenant(orgId, async (tx) => ({
+        active: await tx.dailyRun.findMany({
+          where: { ...scope, status: { in: [...ACTIVE_RUN_STATUSES] } },
+          orderBy: { scheduledAt: 'asc' },
+          take: MAX_ACTIVE,
+          include: RUN_INCLUDE,
+        }),
+        recent: await tx.dailyRun.findMany({
+          where: { ...scope, status: { in: [...FINISHED_RUN_STATUSES] } },
+          orderBy: { scheduledAt: 'desc' },
+          take: RECENT_FINISHED,
+          include: RUN_INCLUDE,
+        }),
+        queued: await tx.intentInboxItem.findMany({
+          where: { ...scope, status: 'queued' },
+          orderBy: { createdAt: 'asc' },
+          take: QUEUED_SHOWN,
+          select: { id: true, body: true, createdAt: true, issueUrl: true, issueNumber: true },
+        }),
+        queuedTotal: await tx.intentInboxItem.count({ where: { ...scope, status: 'queued' } }),
+        schedule: await tx.schedule.findUnique({ where: { projectId: project.id } }),
+        org: await tx.organization.findUnique({
+          where: { id: orgId },
+          select: { dailyBudgetUsd: true, runsPausedAt: true },
+        }),
+        // Same window and source the runner enforces the daily cap with.
+        spend: await tx.llmInvocation.aggregate({
+          where: { organizationId: orgId, occurredAt: { gte: startOfUtcDay(new Date()) } },
+          _sum: { usdEstimate: true },
+        }),
+      }));
 
     const activeIds = (active as RunRow[]).map((r) => r.id);
     const events = activeIds.length > 0 ? await this.activeEvents(orgId, activeIds) : [];
@@ -329,21 +329,25 @@ export class LiveService {
    */
   private async activeEvents(orgId: string, runIds: string[]): Promise<LiveEvent[]> {
     const types = [...LIVE_EVENT_TYPES].filter((x) => x !== 'AGENT_TOOL_CALL');
-    const [steps, ...lastTools] = await this.prisma.withTenant(orgId, (tx) =>
-      Promise.all([
-        tx.timelineEvent.findMany({
-          where: { organizationId: orgId, dailyRunId: { in: runIds }, type: { in: types } },
-          orderBy: { id: 'asc' },
-          take: 2000,
-        }),
-        ...runIds.map((runId) =>
-          tx.timelineEvent.findFirst({
+    // Sequential on the one transaction client (#902); the run list is
+    // capped at MAX_ACTIVE, so this is a handful of indexed lookups.
+    const { steps, lastTools } = await this.prisma.withTenant(orgId, async (tx) => {
+      const steps = await tx.timelineEvent.findMany({
+        where: { organizationId: orgId, dailyRunId: { in: runIds }, type: { in: types } },
+        orderBy: { id: 'asc' },
+        take: 2000,
+      });
+      const lastTools = [];
+      for (const runId of runIds) {
+        lastTools.push(
+          await tx.timelineEvent.findFirst({
             where: { organizationId: orgId, dailyRunId: runId, type: 'AGENT_TOOL_CALL' },
             orderBy: { id: 'desc' },
           }),
-        ),
-      ]),
-    );
+        );
+      }
+      return { steps, lastTools };
+    });
     const rows = [...steps, ...lastTools.filter((r): r is NonNullable<typeof r> => r != null)];
     rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return rows.map((r) => toLiveEvent(r)).filter((e): e is LiveEvent => e != null);
