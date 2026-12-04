@@ -11,10 +11,8 @@ permissions:
 
 jobs:
   build:
-    # Pull requests (incl. forks of this public repo) always run on a
-    # GitHub-hosted runner; only trusted pushes to main may be routed to a
-    # runner chosen via RUNNER_DEFAULT. Never point PR jobs at self-hosted.
-    runs-on: ${{ github.event_name == 'push' && vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    # GitHub-hosted only, for pull requests and pushes alike.
+    runs-on: ubuntu-latest
     services:
       postgres:
         image: pgvector/pgvector:0.8.7-pg18-trixie
@@ -43,19 +41,15 @@ jobs:
           # On pull requests HEAD is the merge commit; its first parent is the
           # base branch, which the changed-lines Prettier check diffs against.
           fetch-depth: 2
-      # Three self-hosted runners share one host. Install pnpm and its content
-      # store under the per-runner RUNNER_TEMP so concurrent jobs can't clobber
-      # a shared install (action default is ~/setup-pnpm) or race the store.
-      # Harmless on GitHub-hosted runners too.
+      # pnpm and its content store live under RUNNER_TEMP, which is
+      # private to the job.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-      # No setup-node `cache: pnpm`: it resolves the store via a shared host
-      # path that races across the co-located runners. The per-runner store
-      # below sits on the same volume as the workspace, so linking is fast.
+      # The store sits on the same volume as the workspace, so linking is fast.
       - run: pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/pnpm-store"
       - name: Lint (errors fail; warnings are the backlog)
         run: pnpm lint

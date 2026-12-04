@@ -19,14 +19,14 @@ import { runSandboxOpsLoop } from './sandbox-ops-executor.js';
  * `MERGECREW_AGENT_TOKENS=a,b,c`.
  *
  * Usage:
- *   docker run mergecrew/runner-agent \
+ *   docker run ghcr.io/mergecrew/runner-agent:latest \
  *     --token mca_acme_XXXXXXXXXXXXXXXXXXXXXXXXXX \
  *     --api-url https://mergecrew.dev \
  *     --name homelab-1 \
  *     --driver docker
  *
  * Multi-org example:
- *   docker run mergecrew/runner-agent \
+ *   docker run ghcr.io/mergecrew/runner-agent:latest \
  *     --token mca_acme_AAA... \
  *     --token mca_beta_BBB... \
  *     --api-url https://mergecrew.dev

@@ -226,7 +226,7 @@ The slim image is well under half the size (about 0.6 GB unpacked, against about
 Build it locally:
 
 ```sh
-docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
+docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew-local/runner:slim .
 ```
 
 **Why the full image stays large.** The other service images are each well under 600 MB unpacked (#929), and so is `runtime-slim`. The full `runtime` target is not, by design. About 1.1 GB of it is the `node:<version>-bookworm` base: the Debian `buildpack-deps` toolchain (gcc/g++, make, python3, the common `-dev` libraries, ...) that process-mode builds and tests run with. A curated subset would still be several hundred MB, and it would break whichever project needed the part that was left out. The runner's own code and dependencies are about 0.2 GB of the image. If disk or pull time matter, run a container sandbox driver with `runtime-slim`, where build tooling lives in the per-run workspace images instead.

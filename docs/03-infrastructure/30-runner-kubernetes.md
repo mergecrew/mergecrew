@@ -59,6 +59,8 @@ helm install runner ./infra/k8s/runner \
   --set externalSecrets.databaseUrl=mergecrew-postgres
 ```
 
+`image.tag` (a release tag or commit SHA) or `image.digest` (`sha256:…`) is required. The chart has no default tag and refuses to render without one.
+
 The chart creates:
 
 - `Namespace mergecrew-runners` (the sandbox ns) with PodSecurity

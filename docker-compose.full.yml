@@ -121,6 +121,10 @@ services:
       cache_to:
         - type=gha,scope=api-migrate,mode=max
     image: mergecrew/api-migrate:latest
+    # Always build these images from this checkout; never pull them.
+    # Without this, Compose pulls a registry image with the same name
+    # (here: Docker Hub) instead of building when one exists.
+    pull_policy: build
     container_name: mergecrew-migrate
     environment:
       <<: &default_env
@@ -239,6 +243,7 @@ services:
       context: .
       dockerfile: infra/docker/Dockerfile.api
     image: mergecrew/api:latest
+    pull_policy: build
     container_name: mergecrew-seed
     environment:
       <<: *default_env
@@ -260,6 +265,7 @@ services:
       cache_to:
         - type=gha,scope=api,mode=max
     image: mergecrew/api:latest
+    pull_policy: build
     container_name: mergecrew-api
     restart: unless-stopped
     environment:
@@ -281,6 +287,7 @@ services:
       cache_to:
         - type=gha,scope=orchestrator,mode=max
     image: mergecrew/orchestrator:latest
+    pull_policy: build
     container_name: mergecrew-orchestrator
     restart: unless-stopped
     environment:
@@ -300,6 +307,7 @@ services:
       cache_to:
         - type=gha,scope=runner,mode=max
     image: mergecrew/runner:latest
+    pull_policy: build
     container_name: mergecrew-runner
     restart: unless-stopped
     environment:
@@ -331,6 +339,7 @@ services:
       cache_to:
         - type=gha,scope=worker-cron,mode=max
     image: mergecrew/worker-cron:latest
+    pull_policy: build
     container_name: mergecrew-worker-cron
     restart: unless-stopped
     environment:
@@ -349,6 +358,7 @@ services:
       cache_to:
         - type=gha,scope=web,mode=max
     image: mergecrew/web:latest
+    pull_policy: build
     container_name: mergecrew-web
     restart: unless-stopped
     environment:

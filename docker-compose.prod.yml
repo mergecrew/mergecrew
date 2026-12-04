@@ -283,7 +283,7 @@ services:
       context: .
       dockerfile: infra/docker/Dockerfile.api
       target: migrate
-    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:-latest}-migrate
+    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}-migrate
     profiles: [migrate]
     logging: *logging
     <<: *hardening
@@ -343,7 +343,7 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.api
-    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:-latest}
+    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
     container_name: mergecrew-api
     restart: unless-stopped
     logging: *logging
@@ -417,7 +417,7 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.orchestrator
-    image: ghcr.io/mergecrew/orchestrator:${MERGECREW_TAG:-latest}
+    image: ghcr.io/mergecrew/orchestrator:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
     container_name: mergecrew-orchestrator
     restart: unless-stopped
     logging: *logging
@@ -479,7 +479,7 @@ services:
       context: .
       dockerfile: infra/docker/Dockerfile.runner
       target: runtime${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
-    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:-latest}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
+    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
     container_name: mergecrew-runner
     restart: unless-stopped
     logging: *logging
@@ -612,7 +612,7 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.worker-cron
-    image: ghcr.io/mergecrew/worker-cron:${MERGECREW_TAG:-latest}
+    image: ghcr.io/mergecrew/worker-cron:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
     container_name: mergecrew-worker-cron
     restart: unless-stopped
     logging: *logging
@@ -656,7 +656,7 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.web
-    image: ghcr.io/mergecrew/web:${MERGECREW_TAG:-latest}
+    image: ghcr.io/mergecrew/web:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
     container_name: mergecrew-web
     restart: unless-stopped
     logging: *logging
@@ -726,7 +726,7 @@ services:
   #   build:
   #     context: .
   #     dockerfile: infra/docker/Dockerfile.runner-dns
-  #   image: ghcr.io/mergecrew/runner-dns:${MERGECREW_TAG:-latest}
+  #   image: ghcr.io/mergecrew/runner-dns:${MERGECREW_TAG:?set MERGECREW_TAG}
   #   container_name: mergecrew-runner-dns
   #   restart: unless-stopped
   #   logging: *logging

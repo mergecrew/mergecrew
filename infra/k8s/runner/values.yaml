@@ -6,7 +6,10 @@ image:
   # the `runner.step` queue and spawns sandbox Jobs in the runners
   # namespace).
   repository: ghcr.io/mergecrew/runner
-  tag: latest
+  # Required, no default: a release tag or commit SHA, or set `digest`
+  # (sha256:...) instead. A digest wins over a tag.
+  tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
 
 # Replicas of the supervisor itself. Each one consumes from BullMQ

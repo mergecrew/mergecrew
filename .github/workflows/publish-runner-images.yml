@@ -57,7 +57,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:

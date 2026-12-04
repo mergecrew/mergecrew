@@ -32,7 +32,7 @@ permissions:
 jobs:
   e2e:
     if: github.repository_owner == 'mergecrew'
-    runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - name: Check the e2e secrets are configured
         env:

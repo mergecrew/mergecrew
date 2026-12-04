@@ -40,7 +40,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC → AWS deploy role (infra/aws/oidc.tf)
-    runs-on: ${{ vars.RUNNER_ARM || 'ubuntu-24.04-arm' }}
+    runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +91,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC → AWS deploy role (infra/aws/oidc.tf)
-    runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
