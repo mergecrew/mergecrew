@@ -2,7 +2,7 @@ import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import pino from 'pino';
 import { CronExpressionParser } from 'cron-parser';
-import { orgSpendLimitStatus, withSystem, withTenant, type OrgSpendLimitStatus } from '@mergecrew/db';
+import { withSystem, withTenant } from '@mergecrew/db';
 import { Eventlog, RedisPubSub, fanoutToBullmq } from '@mergecrew/eventlog';
 import { digestTick } from './digest-tick.js';
 import { isSkipped, dateInTz } from './skip.js';
@@ -62,16 +62,6 @@ async function tick() {
     }),
   );
   const now = new Date();
-  // Org monthly spend limit (#888), read at most once per org per tick.
-  const spendLimits = new Map<string, Promise<OrgSpendLimitStatus>>();
-  const spendLimitFor = (organizationId: string) => {
-    let p = spendLimits.get(organizationId);
-    if (!p) {
-      p = withTenant(organizationId, (tx) => orgSpendLimitStatus(tx, organizationId, now));
-      spendLimits.set(organizationId, p);
-    }
-    return p;
-  };
   for (const s of schedules) {
     const last = s.lastFiredAt ?? new Date(now.getTime() - 60 * 86_400_000);
     let due = false;
@@ -113,8 +103,11 @@ async function tick() {
     }
 
     // Readiness (#870): the same check as "Run now" and the project
-    // status — runner profile (and a checked-in runner when it needs
-    // one), a usable LLM provider, repo, dev deploy target, lifecycle.
+    // status — the org's monthly spend limit (#888), runner profile (and
+    // a checked-in runner when it needs one), a usable LLM provider,
+    // repo, dev deploy target, lifecycle. A slot skipped for the spend
+    // limit fires normally once the limit is raised, turned off, or
+    // resets on the 1st (UTC).
     // A project that can't run is skipped here instead of getting a run
     // that fails at its first step. Bump lastFiredAt so "due" isn't
     // recomputed every tick, set lastSkippedAt so the UI can show "your
@@ -141,24 +134,6 @@ async function tick() {
       logger.info(
         { projectId: s.projectId, today: dateInTz(now, s.timezone) },
         'skipping run.due: today is in schedule.skipDates',
-      );
-      continue;
-    }
-
-    // The org reached its monthly spend limit (#888): skip this slot like
-    // a paused project. The next slot fires normally once the limit is
-    // raised, turned off, or resets on the 1st (UTC).
-    const spendLimit = await spendLimitFor(s.organizationId);
-    if (spendLimit.reached) {
-      await withTenant(s.organizationId, (tx) =>
-        tx.schedule.update({
-          where: { id: s.id },
-          data: { lastFiredAt: now, lastSkippedAt: now },
-        }),
-      );
-      logger.info(
-        { projectId: s.projectId, limitUsd: spendLimit.limitUsd },
-        'skipping run.due: org monthly spend limit reached',
       );
       continue;
     }

@@ -46,9 +46,9 @@ export const RUN_BLOCKER_CODES = [
   /** The project has no lifecycle. */
   'lifecycle_missing',
   /**
-   * The org reached its monthly spend limit. Extension point for billing
-   * spend limits: nothing produces it yet; a loader that knows the limit
-   * sets `RunReadinessFacts.spendLimit`.
+   * The org reached its monthly spend limit (#888). `loadRunReadinessFacts`
+   * in `@mergecrew/db` sets `RunReadinessFacts.spendLimit` from the org's
+   * month-to-date spend.
    */
   'spend_limit_reached',
 ] as const;
@@ -126,7 +126,7 @@ export interface RunReadinessFacts {
     /** Each LLM profile's `preferenceOrder` (`<providerId>/<modelId>` refs). */
     profiles: Array<{ preferenceOrder: unknown }>;
   };
-  /** Set when a spend limit stops new runs (billing; not produced yet). */
+  /** The org's monthly spend limit: `reached` stops new runs. */
   spendLimit?: { reached: boolean; message?: string } | null;
   /** Omitted for an org-level check. */
   project?: {
