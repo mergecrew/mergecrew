@@ -6,7 +6,7 @@ If anything in here doesn't match what you see, jump to the [troubleshooting](#t
 
 ## What is mergecrew?
 
-mergecrew runs an **agentic development lifecycle** against your repo on a daily cadence. Each run dispatches a planner → coder → reviewer chain and proposes a changeset for human approval. Production promotion always requires a human decision — that's a product invariant, not a setting.
+mergecrew runs an **agentic development lifecycle** against your repo on a schedule. A team of agents picks what to work on, scopes it, implements and tests it, deploys it to dev and proposes a changeset for your review. New projects start on the full-roster lifecycle (Discovery → PM → engineers → QA → SRE → observation); a lighter planner → coder → reviewer flow is one click away on the Lifecycle page. Nothing reaches production without your approval unless you write auto-promote rules for it.
 
 The Today page surfaces five things: the day's run, pending approvals, open changesets, recent activity, and the per-org setup checklist while you're still onboarding.
 
@@ -33,7 +33,7 @@ docker compose -f docker-compose.full.yml --profile with-ollama up
 What this does:
 
 1. Brings up Postgres (with pgvector), Redis, MinIO (S3-compatible).
-2. Brings up Ollama and pulls `llama3.2:3b` (~2GB; one-time, ~5 min on a typical home connection).
+2. Brings up Ollama and pulls `qwen3:4b` (~2.5GB, supports tool use; one-time, ~5 min on a typical home connection).
 3. Builds and starts every mergecrew service: api, orchestrator, runner, worker-cron, web.
 4. Runs Prisma migrations and seeds a `demo` org + `demo@mergecrew.local` user + a read-only `demo-saas` project on the **careful** multi-agent profile, plus one **pre-baked completed run** so the UI has something to render.
 
@@ -53,10 +53,9 @@ A guided **coachmark tour** (`react-joyride`-style overlay, powered by `driver.j
 
 1. The project header (`DEMO` chip + read-only banner)
 2. The latest run card
-3. The pending-approvals queue
-4. The open changesets
-5. The lifecycle YAML link
-6. The **Set up your own project →** CTA that drops you into the wizard
+3. The changesets the run produced, and how promotion to production waits for you
+4. The lifecycle YAML link
+5. The **Set up your own project →** CTA that drops you into the wizard
 
 Skip or replay anytime via the **Replay tour** link on the read-only banner. The tour is gated on the `Project.demo` flag (#437) and tracked in `localStorage`.
 
@@ -95,38 +94,34 @@ In production deployments — `MERGECREW_DEMO_MODE` unset — the demo project i
 
 ## 5. Set up your own project with the wizard
 
-The **Set up your own project →** CTA on the demo's read-only banner drops you into the onboarding wizard at `/orgs/demo/onboarding`. It walks you through five checklist steps:
+The **Set up your own project →** CTA on the demo's read-only banner opens the setup wizard at `/orgs/demo/onboarding`. While setup is unfinished, the org sidebar also has a **Setup** entry and the org dashboard shows a setup card; both lead back here. The wizard lists its steps in order (the same list the API reports at `GET /v1/orgs/:slug/onboarding`):
 
-1. **Add an LLM provider** — inline form, no Settings detour. Anthropic, OpenAI, AWS Bedrock, or Ollama.
-2. **Create your first project** — your own slug + name.
-3. **Connect a repo** — GitHub App install or `local` adapter for a synthetic walkthrough.
-4. **Add a dev deploy target** — `local-noop` if you just want to see the loop.
-5. **Pick a lifecycle template** — opens the project's Lifecycle page where four stock templates ship out of the box: `generic-careful`, `nextjs-vercel`, `python-render`, `go-fly`. One click installs the chosen template as your project lifecycle; you can still edit the YAML after.
+1. **Add an LLM provider**: Anthropic, OpenAI, AWS Bedrock or Ollama, inline. Saving makes a one-token test call; a key that doesn't work is rejected with the provider's reason and nothing is saved.
+2. **Connect a runner**: where agent steps run. On this compose stack the `demo` org may use the **built-in runner**; pick it on the runner profile page. An org you create yourself starts with no runner: either [trust it for the built-in runner](#runners-built-in-or-your-own) or connect your own (the wizard shows the `docker run` command). The step completes once runs could actually use the runner: a self-hosted runner has to check in first.
+3. **Create your first project**: a name and a URL slug.
+4. **Connect a repo**: install the Mergecrew GitHub App on the repo, then pick it from the list. This needs a GitHub App configured for your deployment; see [20-github-app-setup.md](03-infrastructure/20-github-app-setup.md).
+5. **Add a dev deploy target**: where merged changes land in dev. The wizard defaults to **External CI/CD**, which just records the URL your existing pipeline deploys to; GitHub Actions, Vercel, Netlify, Render, Fly.io, Railway and AWS adapters are in project settings.
+6. **Set the prod promotion strategy**: how dev reaches production (auto-deploy from a branch, a manual workflow, tags, a single environment, or decide later).
 
-Each step shows pending vs complete and a one-line description of what it buys you. Completion is computed from DB state (filtered on `Project.demo === false` so the seeded `demo-saas` doesn't pre-complete steps), so closing the browser and coming back picks up where you left off.
+Each row shows its real state: finished steps stay checked wherever they are, and **Change** reopens one. Completion is computed from the database (ignoring the demo project), so you can close the browser and pick up where you left off. If your org has several projects, the project steps apply to the oldest one, and the wizard names it.
 
-A quiet "Or skip for now — explore the demo project →" link in the wizard footer lets you bounce back to the sandbox without losing your place.
+When every step is done, the wizard asks **What should mergecrew work on first?** Describe one small, concrete task and click **Save and run**: the task is queued and the first run starts, and you land on its live timeline. If the run can't start, the reason shows inline and **Try the run again** reuses the saved task.
 
-## 6. Connect your own repo
+A "Or skip for now — explore the demo project →" link in the wizard footer takes you back to the sandbox without losing your place.
 
-Once the sample run has shown you what to expect, point mergecrew at a real codebase:
+## 6. Point it at a real repo
 
-```sh
-# In a new terminal — the repo will be mounted into the runner container
-git clone https://github.com/mergecrew/quickstart-sample.git /tmp/quickstart-sample
-```
+To try the loop on a throwaway codebase first, fork [**mergecrew-sample-app**](https://github.com/mergecrew/mergecrew-sample-app): a small Next.js app with one deliberate bug and a ready `mergecrew.yaml`. Then, in the wizard (or later from project settings):
 
-The wizard from section 5 covers these explicitly, but for reference:
+1. **Create a project**, e.g. name `Sample app`, slug `sample-app`.
+2. **Connect a repo**: install the GitHub App on your fork and pick it.
+3. **Add a dev deploy target**: External CI/CD with your dev URL, or one of the adapters.
+4. **Set the promotion strategy**: "decide later" is fine to start.
+5. **Run now** from the project overview, or let the schedule run it: weekdays at 08:00 by default; change the time and time zone in project settings → **Schedule**.
 
-1. **Projects → New project**. Slug: `quickstart`. Name: `Quickstart`.
-2. Inside the project → **Connected repo**. Provider: `local`. Path: `/tmp/quickstart-sample`. Default branch: `main`.
-3. **Deploy targets → New**. Kind: `dev`. Adapter: `local-noop`. (No real deploy happens; mergecrew just needs to know a dev target exists.)
-4. **Lifecycle**. Pick a stock template from the picker at the top of the page. The `generic-careful` template is a safe default; if your repo is a Next.js / Python / Go service, the stack-specific templates tune the agent descriptions accordingly. (Settings → Agent graph if you want to switch to the cheaper single-agent `fast` profile.)
-5. **Run now**.
+Review the resulting changeset from the Changesets tab; the pull request is on your fork.
 
-Approve the resulting changeset from the Changesets tab when you're satisfied. The merge lands on the local sample repo's `main` branch.
-
-🎉 That's the loop. Spec → plan → build → review → merge, agent-driven, on a real codebase, on your laptop.
+🎉 That's the loop: plan → build → review → deploy to dev, agent-driven, on a real codebase.
 
 ## The demo project (`demo-saas`)
 
@@ -162,11 +157,20 @@ An org can have its own `demo-saas` project (`Project.demo === true`, #437). It'
 
 For deeper issues, see the [self-host runbook](03-infrastructure/16-self-host-runbook.md).
 
-## Multi-tenant: BYO runner
+## Runners: built-in or your own
 
-If you invite a second org to your deployment, that org won't have access to the operator's runner by default — it needs to **bring its own runner** (V2.af / [ADR-0002](adrs/0002-per-org-runner-profile.md)). Two BYO options:
+Agent steps run on a **runner**. Each org picks one on **Settings → Runner profile**:
 
-- **Runner agent** — the org runs the [`mergecrew/runner-agent`](03-infrastructure/34-runner-agent.md) container on its own machine; jobs are pulled over HTTPS.
-- **AWS Fargate** — the org's [own AWS account](03-infrastructure/35-runner-fargate-byo.md) via STS role assumption; no AWS keys leave the user's account.
+- **Built-in runner**: the deployment's own Docker host. Only orgs the deployment trusts can use it. On this compose stack the seeded `demo` org is trusted out of the box.
+- **Your own runner (self-hosted)**: the org runs the [`ghcr.io/mergecrew/runner-agent`](03-infrastructure/34-runner-agent.md) container on its own machine; jobs are pulled over HTTPS. This is how every new org on a hosted Mergecrew runs.
+- **AWS Fargate in your account**: the org's [own AWS account](03-infrastructure/35-runner-fargate-byo.md) via STS role assumption; no AWS keys leave the account.
+- **GitHub Actions in your repo**: steps run as [workflow runs](03-infrastructure/36-runner-github-actions.md) in a repo the org owns.
 
-Single-tenant self-host (the path above) needs no extra config — the demo org is implicitly trusted via the seeded `runner_profile=instance_builtin`. The trusted-org allowlist is documented in [16-self-host-runbook.md § Trust an org for the instance-builtin runner profile](03-infrastructure/16-self-host-runbook.md#trusted-orgs).
+**Orgs you create in the UI start with no runner.** Trust is keyed on the org's id, not its slug, so a new org (including your own first org) can't use the built-in runner until the deployment lists its id. Add it to `.env`, keeping the default owner (the demo org) as is, and recreate the stack with `docker compose up -d`:
+
+```sh
+# .env — organizations.id of each org that may use the built-in runner
+MERGECREW_TRUSTED_ORG_IDS=<org uuid>,<another org uuid>
+```
+
+Then pick **Built-in runner** on that org's **Settings → Runner profile**. [16-self-host-runbook.md § Trust an org for the instance-builtin runner profile](03-infrastructure/16-self-host-runbook.md#trusted-orgs) shows how to look the id up. Without that, connect your own runner as above; the setup wizard's runner step stays pending until one checks in.

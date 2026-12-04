@@ -43,15 +43,52 @@ afterEach(() => {
 });
 
 describe('mintEphemeralAgent', () => {
-  it('generates a mca_<orgSlug>_<base32> token and returns plaintext + agent row', async () => {
+  it('returns a one-time mcx_<orgSlug>_<base32> code + agent row, never a token', async () => {
     const r = await mintEphemeralAgent({
       organizationId: 'org-1',
       organizationSlug: 'acme',
       stepId: 'step-xyz',
       source: 'fargate',
     });
-    expect(r.token).toMatch(/^mca_acme_[A-Z2-7]{26}$/);
+    expect(r.code).toMatch(/^mcx_acme_[A-Z2-7]{32}$/);
     expect(r.agentId).toBe('fake-agent-id');
+    expect(r).not.toHaveProperty('token');
+  });
+
+  it('binds the agent to its step, with an expiry and a hashed code', async () => {
+    const created: any[] = [];
+    vi.doMock('@mergecrew/db', () => ({
+      withSystem: (fn: any) =>
+        fn({
+          runnerAgent: {
+            create: async (args: any) => {
+              created.push(args);
+              return { id: 'fake-id', ...args.data };
+            },
+          },
+        }),
+    }));
+    vi.resetModules();
+    const { mintEphemeralAgent: mintFresh } = await import('../src/agent-tokens.js');
+    const now = new Date('2026-12-01T00:00:00Z');
+    const r = await mintFresh({
+      organizationId: 'org-1',
+      organizationSlug: 'acme',
+      stepId: 'step-a',
+      source: 'github-actions',
+      now,
+    });
+    const data = created[0]!.data;
+    expect(data.boundStepId).toBe('step-a');
+    // Step budget (60 min default) + 5 min margin.
+    expect(data.expiresAt.getTime() - now.getTime()).toBe(65 * 60_000);
+    expect(data.exchangeCodeExpiresAt.getTime() - now.getTime()).toBe(15 * 60_000);
+    // Only hashes are stored: neither the code nor anything derived from
+    // a usable token appears in the row.
+    expect(JSON.stringify(data)).not.toContain(r.code);
+    expect(data.exchangeCodeHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(data.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    vi.doUnmock('@mergecrew/db');
   });
 
   it('uses a per-step name so multiple fargate dispatches do not collide', async () => {
@@ -131,13 +168,13 @@ describe('launchFargateAgent — AWS SDK contract', () => {
     expect(runCall.args.cluster).toBe('mergecrew-cluster');
     expect(runCall.args.taskDefinition).toBe('mergecrew-task:1');
     expect(runCall.args.launchType).toBe('FARGATE');
-    // Token is in the container env (this is the security-sensitive
-    // assertion — the token MUST reach the agent inside the task).
+    // The one-time code (not a token) is in the container env — the
+    // agent redeems it at startup.
     const containerOverrides = runCall.args.overrides.containerOverrides[0];
     const envByName = Object.fromEntries(
       containerOverrides.environment.map((e: any) => [e.name, e.value]),
     );
-    expect(envByName.MERGECREW_AGENT_TOKEN).toMatch(/^mca_acme_[A-Z2-7]{26}$/);
+    expect(envByName.MERGECREW_AGENT_TOKEN).toMatch(/^mcx_acme_[A-Z2-7]{32}$/);
     expect(envByName.MERGECREW_API_URL).toBe('https://mergecrew.dev');
   });
 

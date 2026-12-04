@@ -6,24 +6,31 @@
 # a separate Bitnami chart, etc.) and point the env block at them.
 
 # Image coords — assume one repo per service so a CI pipeline can roll
-# them independently. Override .tag in each environment.
+# them independently. There is no default tag: set .tag (a release tag
+# or commit SHA) or .digest (sha256:...) for every service, or the chart
+# refuses to render. A digest wins over a tag.
 image:
   pullPolicy: IfNotPresent
   api:
     repository: ghcr.io/mergecrew/api
-    tag: ""
+    tag: ''
+    digest: ''
   orchestrator:
     repository: ghcr.io/mergecrew/orchestrator
-    tag: ""
+    tag: ''
+    digest: ''
   runner:
     repository: ghcr.io/mergecrew/runner
-    tag: ""
+    tag: ''
+    digest: ''
   workerCron:
     repository: ghcr.io/mergecrew/worker-cron
-    tag: ""
+    tag: ''
+    digest: ''
   web:
     repository: ghcr.io/mergecrew/web
-    tag: ""
+    tag: ''
+    digest: ''
 
 # Replicas. Defaults are conservative — start at 1 of each and scale
 # up via the HPA below or override per-service explicitly. The runner

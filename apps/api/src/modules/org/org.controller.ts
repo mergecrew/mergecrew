@@ -227,8 +227,7 @@ export class OrgController {
   @Get('orgs/:slug/concurrency-cap')
   @UseGuards(RoleGuard)
   async concurrencyCap(@Param('slug') _slug: string) {
-    const org = await this.orgs.detail();
-    return { orgConcurrencyCap: org.orgConcurrencyCap };
+    return this.orgs.getConcurrencyCap();
   }
 
   @Patch('orgs/:slug/concurrency-cap')
@@ -238,8 +237,8 @@ export class OrgController {
     @Param('slug') _slug: string,
     @Body() body: { orgConcurrencyCap: number },
   ) {
-    const updated = await this.orgs.updateConcurrencyCap(body.orgConcurrencyCap);
-    return { orgConcurrencyCap: updated.orgConcurrencyCap };
+    await this.orgs.updateConcurrencyCap(body.orgConcurrencyCap);
+    return this.orgs.getConcurrencyCap();
   }
 
   @UseGuards(RoleGuard)

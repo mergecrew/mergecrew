@@ -3,16 +3,12 @@ import {
   Controller,
   Headers,
   HttpCode,
-  Param,
   Post,
   Query,
   UnauthorizedException,
 } from '@nestjs/common';
-import { IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
-import {
-  RunnerAgentService,
-  type AgentStepOutcome,
-} from './runner-agent.service.js';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { RunnerAgentService } from './runner-agent.service.js';
 
 class HelloDto {
   @IsOptional()
@@ -21,34 +17,10 @@ class HelloDto {
   agentVersion?: string;
 }
 
-class HeartbeatDto {
+class ExchangeDto {
   @IsString()
-  @MaxLength(64)
-  stepId!: string;
-}
-
-class EventDto {
-  @IsString()
-  @MaxLength(80)
-  type!: string;
-
-  @IsOptional()
-  @IsObject()
-  payload?: Record<string, unknown>;
-}
-
-class OutcomeDto {
-  @IsString()
-  @IsIn(['completed', 'failed', 'cancelled'])
-  kind!: 'completed' | 'failed' | 'cancelled';
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  reason?: string;
-
-  @IsOptional()
-  output?: unknown;
+  @MaxLength(128)
+  code!: string;
 }
 
 const DEFAULT_POLL_TIMEOUT_SEC = 30;
@@ -60,10 +32,10 @@ const MAX_POLL_TIMEOUT_SEC = 30;
  * Falls through the tenant middleware (which only matches `/v1/orgs/*`)
  * and resolves to an org via the agent token.
  *
- * #765 shipped `/hello`. #766 adds the long-poll job pull plus
- * heartbeat/events/outcome. The agent-side executor is a stub for v1
- * (returns `byo_executor_not_implemented`); real execution lands in
- * the follow-up #782.
+ * `/hello` checks the token, `/poll` hands out jobs, and `/exchange`
+ * trades a per-step agent's one-time code for its token. Step progress
+ * and outcomes are reported by the supervisor, never by the agent: the
+ * agent only executes sandbox ops (see `sandbox-ops.controller.ts`).
  */
 @Controller('v1/runner-agent')
 export class RunnerAgentPublicController {
@@ -77,6 +49,19 @@ export class RunnerAgentPublicController {
       throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
     }
     return this.agents.resolveAgent(bearer, agentVersion);
+  }
+
+  /**
+   * Per-step agents (GitHub Actions, Fargate BYO) are launched with a
+   * one-time code rather than a token, so a code that ends up in a
+   * workflow log or task definition is useless once the agent started.
+   * No bearer: the code is the credential.
+   */
+  @Post('exchange')
+  @HttpCode(200)
+  async exchange(@Body() body: ExchangeDto) {
+    const { token, expiresAt } = await this.agents.exchangeCode(body.code);
+    return { token, expiresAt: expiresAt?.toISOString() ?? null };
   }
 
   @Post('hello')
@@ -116,56 +101,8 @@ export class RunnerAgentPublicController {
       MAX_POLL_TIMEOUT_SEC,
       Math.max(1, Number(timeoutQuery ?? DEFAULT_POLL_TIMEOUT_SEC)),
     );
-    const job = await this.agents.pollNextJob(identity.organizationId, timeoutSec);
+    const job = await this.agents.pollNextJob(identity, timeoutSec);
     if (!job) return { kind: 'idle' as const };
     return { kind: 'job' as const, ...job };
-  }
-
-  @Post('heartbeat')
-  @HttpCode(200)
-  async heartbeat(
-    @Headers('authorization') authHeader: string | undefined,
-    @Body() body: HeartbeatDto,
-  ) {
-    const identity = await this.resolveBearer(authHeader);
-    await this.agents.heartbeatStep(identity.organizationId, body.stepId);
-    return { ok: true };
-  }
-
-  @Post('steps/:stepId/events')
-  @HttpCode(200)
-  async events(
-    @Headers('authorization') authHeader: string | undefined,
-    @Param('stepId') stepId: string,
-    @Body() body: EventDto,
-  ) {
-    const identity = await this.resolveBearer(authHeader);
-    await this.agents.recordStepEvent(identity.organizationId, stepId, {
-      type: body.type,
-      payload: body.payload,
-    });
-    return { ok: true };
-  }
-
-  @Post('steps/:stepId/outcome')
-  @HttpCode(200)
-  async outcome(
-    @Headers('authorization') authHeader: string | undefined,
-    @Param('stepId') stepId: string,
-    @Body() body: OutcomeDto,
-  ) {
-    const identity = await this.resolveBearer(authHeader);
-    const outcome: AgentStepOutcome =
-      body.kind === 'completed'
-        ? { kind: 'completed', output: body.output }
-        : body.kind === 'cancelled'
-        ? { kind: 'cancelled' }
-        : { kind: 'failed', reason: body.reason ?? 'unspecified' };
-    await this.agents.recordStepOutcome({
-      organizationId: identity.organizationId,
-      stepId,
-      outcome,
-    });
-    return { ok: true };
   }
 }

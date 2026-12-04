@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { Injectable, NotFoundException, RequestTimeoutException } from '@nestjs/common';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { Injectable, Logger, RequestTimeoutException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
+import { isValidSignedOp, signOp, type SignedOpEnvelope } from './ops-signing.js';
 import { blockingOrTooMany, longPollScope } from './runner-agent.service.js';
 
 /**
@@ -37,11 +38,49 @@ export function resultKey(stepId: string, opId: string): string {
  */
 const MAX_OP_WAIT_SEC = 15 * 60;
 
+/** Marks an op as taken by the agent (set by `pollNextOp`). */
+export function pickedKey(stepId: string, opId: string): string {
+  return `runner-agent:sandbox-op-picked:${stepId}:${opId}`;
+}
+
+/**
+ * How long the agent has to take an op off the list before dispatch
+ * gives up (RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC, default 60). An agent
+ * that is gone or never polls frees the supervisor's slot quickly.
+ */
+export function opPickupTimeoutSec(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC);
+  return Number.isFinite(n) && n > 0 ? Math.ceil(n) : 60;
+}
+
+/**
+ * How long to wait for an op's result. `exec` waits its own timeout plus
+ * a minute (10 minutes when it sets none); `start` 5 minutes (it may pull
+ * an image); every other op 2 minutes. Never more than 15 minutes.
+ * Mirrors HttpSandboxDriver's client-side timeouts.
+ */
+export function opWaitSec(op: string, args: unknown): number {
+  if (op === 'exec') {
+    const t = Number((args as { timeoutMs?: unknown } | null)?.timeoutMs);
+    return Number.isFinite(t) && t > 0
+      ? Math.min(MAX_OP_WAIT_SEC, Math.ceil(t / 1000) + 60)
+      : 10 * 60;
+  }
+  if (op === 'start') return 5 * 60;
+  return 2 * 60;
+}
+
 export interface OpEnvelope {
   opId: string;
   op: string;
   args: unknown;
+  /** Signed payload + signature (see `ops-signing.ts`). */
+  signed?: string;
+  sig?: string;
 }
+
+/** Step statuses after which no more ops are dispatched. */
+const TERMINAL_STEP_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
 export interface ResultEnvelope {
   ok: boolean;
@@ -56,6 +95,31 @@ export class SandboxOpsService {
     private readonly prisma: PrismaService,
   ) {}
 
+  private readonly logger = new Logger(SandboxOpsService.name);
+
+  /**
+   * The supervisor proves, per step, that it is the one running the
+   * step: it stores the sha256 of a random dispatch token on the step
+   * row when the step starts and sends the token with every dispatch.
+   * The shared internal bearer alone is not enough to dispatch ops.
+   */
+  async assertDispatchToken(stepId: string, presented: string | undefined): Promise<void> {
+    if (!presented) throw new UnauthorizedException({ code: 'DISPATCH_TOKEN_REQUIRED' });
+    const step = await this.prisma.withSystem((tx) =>
+      tx.agentStep.findUnique({
+        where: { id: stepId },
+        select: { status: true, dispatchTokenHash: true, dispatchTokenExpiresAt: true },
+      }),
+    );
+    const ok =
+      !!step?.dispatchTokenHash &&
+      !!step.dispatchTokenExpiresAt &&
+      step.dispatchTokenExpiresAt.getTime() > Date.now() &&
+      !TERMINAL_STEP_STATUSES.has(step.status) &&
+      hashEquals(step.dispatchTokenHash, createHash('sha256').update(presented).digest('hex'));
+    if (!ok) throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+  }
+
   /**
    * Supervisor-initiated dispatch. Enqueues the op, blocks on its
    * result list, returns whatever the agent posted back.
@@ -66,24 +130,42 @@ export class SandboxOpsService {
    */
   async dispatch(stepId: string, op: string, args: unknown): Promise<ResultEnvelope> {
     const opId = randomUUID();
-    const envelope: OpEnvelope = { opId, op, args };
+    // Signed with the step's key; the agent refuses anything unsigned.
+    const envelope: SignedOpEnvelope = signOp({ stepId, opId, op, args });
 
     // LPUSH onto the ops queue (RPUSH would also work; LPUSH+BRPOP is
     // the conventional FIFO pairing for ioredis).
-    await this.queues.connectionHandle().lpush(opsKey(stepId), JSON.stringify(envelope));
+    const serialized = JSON.stringify(envelope);
+    const shared = this.queues.connectionHandle();
+    await shared.lpush(opsKey(stepId), serialized);
 
-    // BRPOP the per-(step, op) result list. Timeout is clamped to a
-    // sane upper bound — long enough for a 10-minute build, short
-    // enough that a stuck request can't hold a connection forever.
-    const popped = await blockingOrTooMany(() =>
-      this.queues.withBlockingConnection(`dispatch:${stepId}`, (redis) =>
-        redis.brpop(resultKey(stepId, opId), MAX_OP_WAIT_SEC),
-      ),
-    );
+    // Two phases: the agent must take the op within the pickup window,
+    // then answer within the op's own budget (`opWaitSec`).
+    const waitSec = opWaitSec(op, args);
+    const pickupSec = Math.min(waitSec, opPickupTimeoutSec());
+    const brpop = (sec: number) =>
+      blockingOrTooMany(() =>
+        this.queues.withBlockingConnection(`dispatch:${stepId}`, (redis) =>
+          redis.brpop(resultKey(stepId, opId), sec),
+        ),
+      );
+    let popped = await brpop(pickupSec);
+    if (!popped) {
+      const picked = await shared.get(pickedKey(stepId, opId));
+      if (!picked) {
+        // Withdraw it so a late agent doesn't run an op nobody waits for.
+        await shared.lrem(opsKey(stepId), 1, serialized);
+        throw new RequestTimeoutException({
+          code: 'SANDBOX_OP_NOT_PICKED_UP',
+          message: `no runner-agent took op ${op} on step ${stepId} within ${pickupSec}s`,
+        });
+      }
+      if (waitSec > pickupSec) popped = await brpop(waitSec - pickupSec);
+    }
     if (!popped) {
       throw new RequestTimeoutException({
         code: 'SANDBOX_OP_TIMEOUT',
-        message: `agent did not return a result for op ${op} on step ${stepId} within ${MAX_OP_WAIT_SEC}s`,
+        message: `agent did not return a result for op ${op} on step ${stepId} within ${waitSec}s`,
       });
     }
     const [, raw] = popped;
@@ -112,11 +194,22 @@ export class SandboxOpsService {
     );
     if (!popped) return null;
     const [, raw] = popped;
+    let parsed: OpEnvelope;
     try {
-      return JSON.parse(raw) as OpEnvelope;
+      parsed = JSON.parse(raw) as OpEnvelope;
     } catch {
       return null;
     }
+    // Only ops this API signed reach the agent (the agent checks too).
+    if (!isValidSignedOp(stepId, parsed)) {
+      this.logger.warn(`dropped an unsigned or mis-signed sandbox op for step ${stepId}`);
+      return null;
+    }
+    // Tell the waiting dispatch the agent has it (see `dispatch`).
+    await this.queues
+      .connectionHandle()
+      .set(pickedKey(stepId, parsed.opId), '1', 'EX', MAX_OP_WAIT_SEC);
+    return parsed;
   }
 
   /**
@@ -136,21 +229,10 @@ export class SandboxOpsService {
     // doesn't naturally clean up.
     await redis.expire(key, 60 * 60);
   }
+}
 
-  /**
-   * Validate that a stepId belongs to the agent's org. Used by both
-   * agent-side endpoints (poll + postResult) so a compromised agent
-   * token can't snoop another org's sandbox ops.
-   */
-  async assertStepBelongsToOrg(stepId: string, organizationId: string): Promise<void> {
-    const step = await this.prisma.withTenant(organizationId, (tx) =>
-      tx.agentStep.findUnique({
-        where: { id: stepId },
-        select: { organizationId: true },
-      }),
-    );
-    if (!step || step.organizationId !== organizationId) {
-      throw new NotFoundException();
-    }
-  }
+function hashEquals(a: string, b: string): boolean {
+  const x = Buffer.from(a, 'hex');
+  const y = Buffer.from(b, 'hex');
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }

@@ -9,13 +9,19 @@ When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its
 
 ## Available images
 
-| Image                                   | Stack                                                                                                               | Source                                    |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `ghcr.io/mergecrew/runner-node:26`      | Node 26 (+ corepack, yarn classic)                                                                                  | `infra/images/runner-node/Dockerfile`     |
-| `ghcr.io/mergecrew/runner-python:3.12`  | Python 3.12 + uv + poetry + ruff + mypy + pytest + black                                                            | `infra/images/runner-python/Dockerfile`   |
-| `ghcr.io/mergecrew/runner-go:1.22`      | Go 1.22 + golangci-lint                                                                                             | `infra/images/runner-go/Dockerfile`       |
-| `ghcr.io/mergecrew/runner-java:21`      | Temurin 21 + Maven 3.9 + Gradle 8                                                                                   | `infra/images/runner-java/Dockerfile`     |
-| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 26 + Python (uv / poetry / ruff / mypy / pytest) preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
+| Image                                   | Stack                                                                                                                                             | Source                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ghcr.io/mergecrew/runner-node:26`      | Node 26 (+ corepack, yarn classic)                                                                                                                | `infra/images/runner-node/Dockerfile`     |
+| `ghcr.io/mergecrew/runner-python:3.14`  | Python 3.14 + uv + poetry + ruff + mypy + pytest + black                                                                                          | `infra/images/runner-python/Dockerfile`   |
+| `ghcr.io/mergecrew/runner-go:1.27`      | Go 1.27 + golangci-lint v2                                                                                                                        | `infra/images/runner-go/Dockerfile`       |
+| `ghcr.io/mergecrew/runner-java:25`      | Temurin 25 (LTS) + Maven 3.10 + Gradle 9                                                                                                          | `infra/images/runner-java/Dockerfile`     |
+| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 26 + Python 3.13 (uv / poetry / ruff / mypy / pytest) + corepack + pnpm + yarn preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
+
+`runner-polyglot:lts` is the documented default image wherever one is needed and nothing more specific applies (`RUNNER_DEFAULT_IMAGE`, `RUNNER_K8S_DEFAULT_IMAGE`, the Kubernetes and Fargate examples). No runner image publishes a `:latest` tag.
+
+**Versions are pinned.** Each Dockerfile pins its base image to a release tag (`golang:1.27.4-trixie`, `python:3.14.10-slim-trixie`, `eclipse-temurin:25.0.5.1_2-jdk-noble`, `debian:trixie-20261123-slim`) and every tool it installs: Python tools with `==` versions, pnpm / yarn with exact versions, and mise, golangci-lint, Maven and Gradle as release downloads checked against a SHA-256 / SHA-512 kept next to the version `ARG`. To bump a tool, change the version and its checksum(s) together; the release's checksum file lists them. Older tags (`runner-python:3.12`, `runner-go:1.22`, `runner-java:21`) stay in the registry but are no longer rebuilt.
+
+**golangci-lint v2.** `runner-go` ships golangci-lint v2, which reads a new config format. A repo with a v1 `.golangci.yml` should run `golangci-lint migrate`, or pin v1 for now with `golangci-lint 1.64.8` in `.tool-versions` (mise installs it).
 
 ## The contract every workspace image must meet
 
@@ -118,6 +124,26 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bash"]
 ```
 
+### Allowed registries
+
+The docker driver only starts a project image from the registries or repository prefixes in `RUNNER_SANDBOX_IMAGE_REGISTRIES`. The default is `docker.io/library/,ghcr.io/mergecrew/`: official Docker Hub images (`node:22`, `python:3.13-slim`, ...) and the stock Mergecrew images. A reference without a registry is resolved the way Docker resolves it, so `node:22` means `docker.io/library/node:22` and `acme/ci` means `docker.io/acme/ci`. Prefixes match whole path segments. A bare host such as `registry.example.com` allows every repository on that registry, and `*` allows any image. `RUNNER_DEFAULT_IMAGE` is always allowed. A step whose `runner.image` is outside the list fails before any image is pulled. For the example above, add `ghcr.io/acme/` to the list.
+
+### Sandbox ceilings
+
+A project's `runner.resources` can ask for less than the operator ceilings, never more. The driver lowers the request and logs `sandbox.resources_clamped`.
+
+| Variable                      | Default | Applies to                                                                                                                                                |
+| ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RUNNER_SANDBOX_MAX_PIDS`     | `1024`  | processes per sandbox                                                                                                                                     |
+| `RUNNER_SANDBOX_MAX_TIMEOUT`  | `2h`    | wall clock per command (`runner.resources.timeout`, default 20m, is enforced on every command)                                                            |
+| `RUNNER_SANDBOX_MAX_LIFETIME` | `6h`    | how long a sandbox container lives. Its keep-alive process exits after that, and the orphan sweep force-removes sandboxes still running 15 minutes later. |
+| `RUNNER_SANDBOX_MAX_DISK`     | `10Gi`  | workspace size, checked after each command. Above it the sandbox stops and later commands fail with the reason.                                           |
+| `RUNNER_WORK_MIN_FREE_DISK`   | `2Gi`   | free space on the workspace filesystem, checked every 5 s while a command runs. Below it the sandbox is stopped.                                          |
+
+`0` turns either disk guard off. Put `/var/mergecrew` on its own filesystem, or give it a quota, if builds must never compete with Postgres or Redis for disk.
+
+The orphan sweep runs at startup and then every 15 minutes. Every sandbox a step starts is stopped when the step ends, including when the step fails with an error.
+
 ### Private registry credentials
 
 The docker driver uses the supervisor host's `~/.docker/config.json` for `docker pull` authentication. Two routes:
@@ -195,13 +221,15 @@ With `RUNNER_SANDBOX=process` build and test commands run inside the runner cont
 - `docker` CLI against the bind-mounted socket (`DockerDriver`, and the devcontainer build when enabled);
 - the entrypoint's `gosu`, `stat`, `getent`, `addgroup`, `adduser`.
 
-The slim image is roughly half the size (about 1.1 GB smaller unpacked). It sets `MERGECREW_RUNNER_IMAGE_VARIANT=slim`, and the runner exits at startup with a clear error if it is started with `RUNNER_SANDBOX` unset or `process`, rather than failing mid-run on a missing compiler.
+The slim image is well under half the size (about 0.6 GB unpacked, against about 1.4 GB for the full one). It sets `MERGECREW_RUNNER_IMAGE_VARIANT=slim`, and the runner exits at startup with a clear error if it is started with `RUNNER_SANDBOX` unset or `process`, rather than failing mid-run on a missing compiler.
 
 Build it locally:
 
 ```sh
-docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
+docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew-local/runner:slim .
 ```
+
+**Why the full image stays large.** The other service images are each well under 600 MB unpacked (#929), and so is `runtime-slim`. The full `runtime` target is not, by design. About 1.1 GB of it is the `node:<version>-bookworm` base: the Debian `buildpack-deps` toolchain (gcc/g++, make, python3, the common `-dev` libraries, ...) that process-mode builds and tests run with. A curated subset would still be several hundred MB, and it would break whichever project needed the part that was left out. The runner's own code and dependencies are about 0.2 GB of the image. If disk or pull time matter, run a container sandbox driver with `runtime-slim`, where build tooling lives in the per-run workspace images instead.
 
 With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. `scripts/deploy.sh` builds that target on the host ([VM deploy](19-vm-deploy.md)). Unset it to go back to the full image.
 

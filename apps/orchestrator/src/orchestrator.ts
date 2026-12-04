@@ -1,7 +1,13 @@
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
-import { ORG_SPEND_LIMIT_REACHED, orgSpendLimitStatus, spendLimitReachedMessage, withTenant } from '@mergecrew/db';
+import {
+  ORG_SPEND_LIMIT_REACHED,
+  mintStepCredential,
+  orgSpendLimitStatus,
+  spendLimitReachedMessage,
+  withTenant,
+} from '@mergecrew/db';
 import { RUN_CANCEL_CHANNEL, type Eventlog, type RunCancelMessage } from '@mergecrew/eventlog';
 import type { GraphDefinition, MergecrewConfig } from '@mergecrew/domain';
 import {
@@ -12,6 +18,7 @@ import {
   INTENT_STATUS_QUEUED,
   PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
+  effectiveOrgConcurrencyCap,
   findGraphEntryNode,
   findNextGraphNode,
   getNodeAgents,
@@ -156,17 +163,30 @@ export class Orchestrator {
     // not trusted *now* fails closed instead of reaching the host runner.
     const kind = effectiveRunnerKind(profile?.kind ?? 'none', args.organizationId);
     const payload = { ...args };
+    // Step-scoped credential for the supervisor only (see
+    // @mergecrew/db step-credential): the runner trades it with the API
+    // for this step's secrets and GitHub tokens. Never put it in the BYO
+    // agent's claim below.
+    const stepCredential = mintStepCredential({
+      stepId: args.stepId,
+      organizationId: args.organizationId,
+      projectId: args.projectId,
+    });
 
     if (kind === 'instance_builtin') {
       this.deps.logger.info(
         { organizationId: args.organizationId, kind, queue: 'runner.step.instance' },
         'runner.profile_dispatch',
       );
-      await this.runnerInstance.add('step', payload, {
-        removeOnComplete: 1000,
-        removeOnFail: 1000,
-        attempts: 1,
-      });
+      await this.runnerInstance.add(
+        'step',
+        { ...payload, stepCredential },
+        {
+          removeOnComplete: 1000,
+          removeOnFail: 1000,
+          attempts: 1,
+        },
+      );
       return;
     }
 
@@ -206,7 +226,7 @@ export class Orchestrator {
       await this.deps.connection.lpush(agentKey, JSON.stringify(payload));
       await this.runnerInstance.add(
         'step',
-        { ...payload, executor },
+        { ...payload, executor, stepCredential },
         { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 },
       );
       return;
@@ -1234,7 +1254,9 @@ export class Orchestrator {
         select: { orgConcurrencyCap: true },
       }),
     );
-    const cap = org?.orgConcurrencyCap ?? 0;
+    // Untrusted orgs can't opt out: their stored 0 ("unlimited") or a
+    // value above ORG_CONCURRENCY_CAP_MAX becomes the ceiling.
+    const cap = effectiveOrgConcurrencyCap(org?.orgConcurrencyCap ?? 0, organizationId);
     if (cap > 0) {
       const inflight = await withTenant(organizationId, (tx) =>
         tx.agentStep.count({

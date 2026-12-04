@@ -12,3 +12,4 @@ export * from './prompt-cache.js';
 export * from './model-catalog.js';
 export * from './errors.js';
 export * from './stop-reason.js';
+export * from './ollama-defaults.js';

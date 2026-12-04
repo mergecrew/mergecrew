@@ -302,7 +302,7 @@ describe('demo project is opt-in', () => {
         findUnique: jest.fn(async () => null),
         create: jest.fn(async ({ data }: any) => ({ id: ORG_A, ...data })),
       },
-      membership: { create: jest.fn(async () => ({})) },
+      membership: { create: jest.fn(async () => ({})), count: jest.fn(async () => 0) },
       runnerProfile: { create: jest.fn(async () => ({})) },
     };
     return new OrgService(fakePrisma(tx), fakeTenant(), telemetry);

@@ -35,6 +35,12 @@ export interface HttpDriverDeps {
    */
   authToken: string;
   /**
+   * Per-step dispatch token. The supervisor registers its sha256 on the
+   * step row when the step starts; the mediator refuses ops for the
+   * step without it. Sent as `x-mergecrew-dispatch-token`.
+   */
+  dispatchToken?: string;
+  /**
    * The step this driver is bound to. Every op carries the stepId
    * implicitly via the URL so the mediator can route to the right
    * agent.
@@ -45,14 +51,29 @@ export interface HttpDriverDeps {
    */
   fetcher?: typeof fetch;
   /**
-   * Per-op timeout. Hard ceiling on how long a single sandbox op
-   * can take. Defaults to 10 minutes — matches the build timeout
-   * elsewhere in the codebase.
+   * Timeout for an `exec` that doesn't set its own `timeoutMs`.
+   * Defaults to 10 minutes — matches the build timeout elsewhere in the
+   * codebase. An exec with `timeoutMs` waits that long plus
+   * `EXEC_GRACE_MS`, never more than `MAX_EXEC_WAIT_MS`.
    */
   opTimeoutMs?: number;
+  /**
+   * Timeout for every other op (`readFile`, `writeFile`, `kill`,
+   * `stop`). They do no real work on the agent, so a slow answer means
+   * the agent is gone or stalling. Default 2 minutes; `start` (which
+   * may pull an image) gets `startTimeoutMs`, default 5 minutes.
+   */
+  controlOpTimeoutMs?: number;
+  startTimeoutMs?: number;
 }
 
 const DEFAULT_OP_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_CONTROL_OP_TIMEOUT_MS = 2 * 60_000;
+const DEFAULT_START_TIMEOUT_MS = 5 * 60_000;
+/** Slack on top of an exec's own timeout for transport and pickup. */
+export const EXEC_GRACE_MS = 60_000;
+/** Matches the API's ceiling on how long it waits for one op. */
+export const MAX_EXEC_WAIT_MS = 15 * 60_000;
 
 interface HandleEnvelope {
   id: string;
@@ -70,9 +91,12 @@ export class HttpSandboxDriver implements SandboxDriver {
   readonly name = 'http';
   private readonly baseUrl: string;
   private readonly authToken: string;
+  private readonly dispatchToken: string | undefined;
   private readonly stepId: string;
   private readonly fetcher: typeof fetch;
   private readonly opTimeoutMs: number;
+  private readonly controlOpTimeoutMs: number;
+  private readonly startTimeoutMs: number;
 
   constructor(deps: HttpDriverDeps) {
     if (!deps.baseUrl) throw new Error('HttpSandboxDriver: baseUrl required');
@@ -80,13 +104,16 @@ export class HttpSandboxDriver implements SandboxDriver {
     if (!deps.stepId) throw new Error('HttpSandboxDriver: stepId required');
     this.baseUrl = deps.baseUrl.replace(/\/+$/, '');
     this.authToken = deps.authToken;
+    this.dispatchToken = deps.dispatchToken;
     this.stepId = deps.stepId;
     this.fetcher = deps.fetcher ?? fetch;
     this.opTimeoutMs = deps.opTimeoutMs ?? DEFAULT_OP_TIMEOUT_MS;
+    this.controlOpTimeoutMs = deps.controlOpTimeoutMs ?? DEFAULT_CONTROL_OP_TIMEOUT_MS;
+    this.startTimeoutMs = deps.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
   }
 
   async start(opts: SandboxStartOpts): Promise<SandboxHandle> {
-    const env = await this.post<HandleEnvelope>('start', opts);
+    const env = await this.post<HandleEnvelope>('start', opts, this.startTimeoutMs);
     return { id: env.id, driver: env.driver, workspacePath: env.workspacePath };
   }
 
@@ -95,13 +122,21 @@ export class HttpSandboxDriver implements SandboxDriver {
     // the agent's active handle for this stepId. If the agent has
     // multiple handles (it shouldn't for v1), the agent itself
     // disambiguates.
-    return this.post<ExecResult>('exec', {
-      cmd: opts.cmd,
-      args: opts.args,
-      cwd: opts.cwd,
-      env: opts.env,
-      timeoutMs: opts.timeoutMs,
-    });
+    const wait = opts.timeoutMs
+      ? Math.min(MAX_EXEC_WAIT_MS, opts.timeoutMs + EXEC_GRACE_MS)
+      : this.opTimeoutMs;
+    return this.post<ExecResult>(
+      'exec',
+      {
+        cmd: opts.cmd,
+        args: opts.args,
+        cwd: opts.cwd,
+        env: opts.env,
+        timeoutMs: opts.timeoutMs,
+      },
+      wait,
+      opts.signal,
+    );
   }
 
   async readFile(_handle: SandboxHandle, relPath: string): Promise<Buffer> {
@@ -128,16 +163,29 @@ export class HttpSandboxDriver implements SandboxDriver {
     await this.post<{ ok: true }>('stop', {});
   }
 
-  private async post<T>(op: string, body: unknown): Promise<T> {
+  private async post<T>(
+    op: string,
+    body: unknown,
+    timeoutMs: number = this.controlOpTimeoutMs,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const url = `${this.baseUrl}/v1/runner-agent/sandbox-ops/${encodeURIComponent(this.stepId)}/${op}`;
     const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), this.opTimeoutMs);
+    const t = setTimeout(
+      () => controller.abort(new Error(`HttpSandboxDriver.${op}: no answer within ${timeoutMs}ms`)),
+      timeoutMs,
+    );
+    // A cancelled step stops waiting on the agent too.
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const res = await this.fetcher(url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${this.authToken}`,
+          ...(this.dispatchToken ? { 'x-mergecrew-dispatch-token': this.dispatchToken } : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -161,6 +209,7 @@ export class HttpSandboxDriver implements SandboxDriver {
       return envelope.result;
     } finally {
       clearTimeout(t);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 }

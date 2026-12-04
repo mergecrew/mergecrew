@@ -6,23 +6,24 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 ## Symptoms → page
 
-| Symptom | Where |
-|---|---|
-| `pnpm bootstrap` fails on a fresh install | [Bootstrap fails](#bootstrap-fails) |
-| Web returns 500 right after `docker compose up` | [Migrate didn't finish before app started](#migrate-race) |
-| `evals_last_ran_at column does not exist` in worker-cron logs | [Migration drift](#migration-drift) |
-| Provider credential decrypt errors after a deploy | [KMS_MASTER_KEY mismatch](#kms-mismatch) |
-| `Run now` hangs; runner logs show OOM | [Redis or runner OOM](#oom) |
-| Ollama path: agent steps fail "no LLM response" | [Ollama timeout / model not loaded](#ollama) |
-| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes) |
-| Need to rotate `KMS_MASTER_KEY` | [Rotate KMS](#rotate-kms) |
-| Need to backup the DB | [Backup + restore Postgres](#backup-postgres) |
-| Migrating from Ollama to Anthropic mid-project | [Switch LLM provider](#switch-llm) |
-| Configure outbound email (digests, magic-link) | [Configure outbound email](#configure-email) |
-| Worker stuck, want to restart safely | [Restart a worker without losing in-flight runs](#safe-restart) |
-| Switch the runner to the docker sandbox driver | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker) |
-| Stand up a fresh deployment on an AWS EC2 (Amazon Linux 2023) box | [Deploy to AWS EC2](#deploy-ec2) |
-| Understand the host-root exposure when mounting `/var/run/docker.sock` | [Docker socket security](37-runner-docker-sock-security.md) |
+| Symptom                                                         | Where                                                           |
+| --------------------------------------------------------------- | --------------------------------------------------------------- |
+| `pnpm bootstrap` fails on a fresh install                       | [Bootstrap fails](#bootstrap-fails)                             |
+| Web returns 500 right after `docker compose up`                 | [Migrate didn't finish before app started](#migrate-race)       |
+| `evals_last_ran_at column does not exist` in worker-cron logs   | [Migration drift](#migration-drift)                             |
+| Provider credential decrypt errors after a deploy               | [KMS_MASTER_KEY mismatch](#kms-mismatch)                        |
+| `Run now` hangs; runner logs show OOM                           | [Redis or runner OOM](#oom)                                     |
+| Ollama path: agent steps fail "no LLM response"                 | [Ollama timeout / model not loaded](#ollama)                    |
+| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes)                  |
+| Need to rotate `KMS_MASTER_KEY`                                 | [Rotate KMS](#rotate-kms)                                       |
+| Need to backup the DB                                           | [Backup + restore Postgres](#backup-postgres)                   |
+| Upgrade a host-installed Postgres 16 to 18                      | [Upgrade Postgres](#upgrade-postgres)                           |
+| Migrating from Ollama to Anthropic mid-project                  | [Switch LLM provider](#switch-llm)                              |
+| Configure outbound email (digests, magic-link)                  | [Configure outbound email](#configure-email)                    |
+| Worker stuck, want to restart safely                            | [Restart a worker without losing in-flight runs](#safe-restart) |
+| Switch the runner to the docker sandbox driver                  | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker)          |
+| Stand up a fresh deployment on a single Ubuntu host             | [Deploy to an Ubuntu host](#deploy-ubuntu)                      |
+| Understand the Docker API proxy and what it enforces            | [Docker socket security](37-runner-docker-sock-security.md)     |
 
 ---
 
@@ -127,12 +128,13 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 **Likely cause.** Common, in order:
 1. Model not pulled. The `with-ollama` compose profile (#315) runs `ollama-pull` once; if it failed silently the model is missing.
 2. First request after restart — Ollama lazy-loads weights into RAM. The first inference can take 30-90s.
-3. Host doesn't have enough RAM. `llama3.2:3b` needs ~3GB; if the OS swaps, requests time out.
+3. Host doesn't have enough RAM. `qwen3:4b` needs ~4GB; if the OS swaps, requests time out.
 
 **Recovery.**
-1. `docker compose exec ollama ollama list` — confirms the model is present. If not, `docker compose run --rm ollama-pull` or manually `docker compose exec ollama ollama pull llama3.2:3b`.
+
+1. `docker compose exec ollama ollama list` — confirms the model is present. If not, `docker compose run --rm ollama-pull` or manually `docker compose exec ollama ollama pull qwen3:4b`.
 2. Bump the agent's `timeoutMs` in `mergecrew.yaml` if the model is slow on your hardware.
-3. Switch to a smaller model: edit the LLM profile's preference order in **Settings → LLM profiles** to use a 1B or 1.5B param model.
+3. Switch to a smaller model: edit the LLM profile's preference order in **Settings → LLM profiles** to use a smaller tool-capable model (for example `qwen3:1.7b`). Planner, coder and reviewer steps need tool use, so pick a model the catalog marks as tool-capable.
 
 **Source.** `packages/llm/src/models.ts` (Ollama client), `docker-compose.full.yml` (profile config).
 
@@ -180,15 +182,10 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 **Recovery — running the docker driver.**
 
-If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to AWS EC2 (Amazon Linux 2023)](#deploy-ec2) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
+If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to an Ubuntu host](#deploy-ubuntu) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
 
-1. **Confirm the supervisor can talk to a Docker socket.** Both `docker-compose.prod.yml` and `docker-compose.full.yml` now bind-mount `/var/run/docker.sock` into the `runner` service and the runner image ships the `docker` CLI plus a GID-aligning entrypoint (#828 / #829 / #830). If you're running the supervisor as a host process (not in compose), make sure the runner user is in the docker group.
-2. **Pre-create the workspace dir** on the host (one-time):
-   ```sh
-   sudo mkdir -p /var/mergecrew/work
-   sudo chown 1000:1000 /var/mergecrew/work
-   ```
-   Compose bind-mounts this at the same path inside the runner container so the sandbox `-v workspacePath:/workspace` source side is resolvable by the host daemon. Owner uid 1000 matches the `node` user that runs the supervisor.
+1. **Confirm the supervisor can reach the Docker API.** `docker-compose.prod.yml` runs a restricted Docker API proxy (`docker-proxy`) and points the runner at it with `DOCKER_HOST`; the runner never mounts `/var/run/docker.sock`. Set `DOCKER_GID` in `.env` to the socket's group (`stat -c %g /var/run/docker.sock`). See [Docker socket security](37-runner-docker-sock-security.md). If you're running the supervisor as a host process (not in compose), point `DOCKER_HOST` at a similar proxy rather than putting the runner user in the docker group.
+2. **Workspace and cache dirs.** Compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache` at the same paths inside the runner container so the sandbox `-v` source side is resolvable by the host daemon. The one-shot `prepare-volumes` service sets their ownership to uid 10003 (the runner and its sandboxes) on every `up`; nothing to do by hand.
 3. **Set the env.** `RUNNER_SANDBOX` can stay unset (docker is the default); remove any `RUNNER_SANDBOX=process`. Optional settings in `.env`:
 
    ```sh
@@ -196,19 +193,18 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
    RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26
    RUNNER_OCI_RUNTIME=runsc           # gVisor; default 'runc' is fine for most
    RUNNER_DOCKER_BIN=podman           # for rootless/podman setups
-   RUNNER_DOCKER_GID=988              # override the entrypoint's socket-GID stat (rare)
    ```
 
 4. **Restart the supervisor.** Startup log now shows `sandbox driver: docker (per-run container isolation enabled)` and the unsandboxed banner is gone. The orphan-sandbox sweeper (#831) also runs once on this restart, removing any `mergecrew-*` containers left behind by the previous process.
 5. **Run a smoke step.** The first per-tenant build run pulls the stock image (or the `runner.image` from `mergecrew.yaml`). First-time cold pull adds ~10s; subsequent runs reuse the cached image.
 6. **Optional: switch to the slim runner image.** Once builds run in sandbox containers, the runner container no longer needs its compilers and Python. `RUNNER_IMAGE_VARIANT=slim` in `.env` makes `docker-compose.prod.yml` use the `runtime-slim` target (about 1.1 GB smaller). See [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim). The slim runner refuses to start in process mode.
 
-> **Hardening.** Mounting `/var/run/docker.sock` into the supervisor gives that container root-equivalent access to the host. This is acceptable because the supervisor runs first-party code (no untrusted user code executes in-process), but read [Docker socket security](37-runner-docker-sock-security.md) for the threat model and opt-in mitigations (socket proxy, rootless docker, gVisor).
+> **Hardening.** Raw Docker socket access is root-equivalent on the host, which is why the runner only gets the restricted API proxy. Read [Docker socket security](37-runner-docker-sock-security.md) for what the proxy and the driver each enforce, and for further options (daemon authorization plugin, rootless docker, gVisor).
 
 **Verification.** Inside the running container during a build step:
 
 ```sh
-docker exec <container-id> id          # uid=1001 gid=1001
+docker exec <container-id> id          # uid=10003 gid=10003 with docker-compose.prod.yml (RUNNER_SANDBOX_UID)
 docker exec <container-id> printenv KMS_MASTER_KEY    # empty (env scrub, #561)
 docker exec <container-id> ip addr show               # --network none until Phase 4
 ```
@@ -324,38 +320,44 @@ A standalone `docs/03-infrastructure/34-runner-agent.md` lands with [#766](https
 
 ## Recipes
 
-### Deploy to AWS EC2 (Amazon Linux 2023)
+### Deploy to an Ubuntu host
+
+<a id="deploy-ubuntu"></a>
 <a id="deploy-ec2"></a>
 
-Reference deployment for a single-operator self-host: one AL2023 EC2 box runs the full mergecrew stack via `docker compose`, and the operator's own org is the only one allowed to use the host's docker daemon for sandbox isolation. Other people who sign up land on `runner_profile.kind = 'none'` and have to BYO via `runner-agent` or `fargate-byo`.
+Reference deployment for a single-operator self-host: one Ubuntu LTS host (24.04, x86_64 or arm64; a cloud VM or bare metal) runs the full mergecrew stack via `docker compose`, with Postgres 18 installed natively on the host. The operator's own org is the only one allowed to use the host's docker daemon for sandbox isolation. Other people who sign up land on `runner_profile.kind = 'none'` and have to BYO via `runner-agent` or `fargate-byo`.
 
-**1. Provision the box.** `t3.medium` minimum (2 vCPU, 4 GB RAM). Security group: open 22 (SSH from your IP), 80/443 (the reverse proxy). EBS gp3 ≥ 30 GB — the runner image plus per-stack sandbox images and per-run workspaces add up.
+**1. Provision the host.** 2 vCPU / 4 GB RAM minimum, 4 vCPU / 8 GB if runs use the docker sandbox driver. Firewall: SSH from your IP, 80/443 for the reverse proxy, nothing else. At least 30 GB of disk: the service images, the per-stack sandbox images and per-run workspaces add up, and a deploy needs room for the new images next to the old ones (`scripts/deploy.sh` stops early when free space is low).
 
-**2. Install Docker + the compose plugin.**
-
-AL2023 ships docker in the default `dnf` repo; the compose plugin is a separate install. The docker group's GID is **non-deterministic** on AL2023 — the package's post-install picks the next available system GID — but the runner image's entrypoint (#829) detects the host socket's GID at boot, so you don't need to pin it.
+**2. Install Docker + the compose plugin** from Docker's apt repository (Ubuntu's own `docker.io` package works too, but its compose plugin lags):
 
 ```sh
-sudo dnf install -y docker
-sudo systemctl enable --now docker
-sudo usermod -aG docker ec2-user
-
-# Compose plugin
-sudo mkdir -p /usr/local/lib/docker/cli-plugins
-sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" \
-  -o /usr/local/lib/docker/cli-plugins/docker-compose
-sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-
-# Log out + back in so ec2-user's docker group membership takes effect.
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER"
+# Log out + back in so the docker group membership takes effect.
 ```
 
-SELinux is **permissive** by default on AL2023, so the compose bind mounts work without `:z` / `:Z` flags.
+The docker group's GID differs between hosts (the package picks the next free system GID), but the runner image's entrypoint (#829) detects the host socket's GID at boot, so you don't need to pin it. Ubuntu uses AppArmor rather than SELinux, so the compose bind mounts need no `:z` / `:Z` flags.
 
-**3. Pre-create the workspace dir.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve:
+**2b. Install Postgres 18** from the PostgreSQL project's apt repository (PGDG), with pgvector:
 
 ```sh
-sudo mkdir -p /var/mergecrew/work
-sudo chown 1000:1000 /var/mergecrew/work    # uid 1000 = `node` inside the runner image
+sudo apt-get install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+sudo apt-get install -y postgresql-18 postgresql-18-pgvector
+```
+
+Then create the roles and allow the docker bridge as described in [VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql).
+
+**3. Workspace dir and Docker socket group.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve; compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache`, and the one-shot `prepare-volumes` service gives them to uid 10003 (the runner and its sandboxes). Make sure no host account uses uids 10001–10004 (see [VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). The restricted Docker API proxy needs the socket's group id in `.env` (step 4):
+
+```sh
+stat -c %g /var/run/docker.sock    # → DOCKER_GID in .env
 ```
 
 **4. Clone + configure.**
@@ -368,9 +370,9 @@ cp .env.example .env
 #
 #   MERGECREW_OWNER_ORG_ID=<org uuid>      # set after creating your org; enables instance_builtin
 #   MERGECREW_TRUSTED_ORG_IDS=             # leave empty for single-tenant
-#   RUNNER_SANDBOX=docker
+#   DOCKER_GID=<gid of /var/run/docker.sock>  # docker-proxy; required by check-prod-env.sh
 #   KMS_MASTER_KEY=base64:<32 bytes>       # `openssl rand -base64 32`
-#   MERGECREW_INTERNAL_TOKEN=<32+ chars>   # `openssl rand -hex 32`
+#   MERGECREW_STEP_CREDENTIAL_KEY=<32+ chars>  # `openssl rand -hex 32`; per-step runner credentials
 #   GITHUB_APP_* …                         # see the GitHub App setup doc
 #   DATABASE_URL=         # mergecrew_app      (runtime, RLS enforced)
 #   DATABASE_SYSTEM_URL=  # mergecrew_system   (runtime, cross-tenant, DML only) — required
@@ -390,16 +392,18 @@ Create the three database roles first with `infra/sql/native-bootstrap.sql` (hos
 ./scripts/deploy.sh    # preflight, build, migrate (as mergecrew_migrator), up -d --wait
 ```
 
+`docker-compose.prod.yml` has no default image tag. `deploy.sh` uses `MERGECREW_TAG` from the shell or `.env`, and otherwise tags the build with the checked-out commit SHA. Add `MERGECREW_TAG=<that tag>` to `.env` so manual `docker compose -f docker-compose.prod.yml …` commands find the images.
+
 **6. Verify.**
 
-| Check | Command | Expected |
-|---|---|---|
-| All services healthy | `docker compose -f docker-compose.prod.yml ps` | every app row `healthy` (each has a `/healthz` healthcheck) |
-| No migrator creds at runtime | `docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' \| grep DATABASE_` | `DATABASE_URL` + `DATABASE_SYSTEM_URL` only |
-| DooD wiring works | `docker exec mergecrew-runner docker ps` | lists at least `mergecrew-runner` itself |
-| Sandbox driver active | `docker logs mergecrew-runner \| grep -i sandbox` | `sandbox driver: docker (per-run container isolation enabled)` — **not** the multi-line `UNSANDBOXED RUNNER MODE` banner |
-| Orphan sweep ran | same logs | `orphan sweep complete` info entry (zero candidates on a fresh box) |
-| Per-step sandbox lands | trigger a run, then `docker ps` on the host | a `mergecrew-<runId>-<8 hex>` container appears for the duration of the step |
+| Check                        | Command                                                                                                  | Expected                                                                                                                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| All services healthy         | `docker compose -f docker-compose.prod.yml ps`                                                           | every app row `healthy` (each has a `/healthz` healthcheck)                                                              |
+| No migrator creds at runtime | `docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' \| grep DATABASE_` | `DATABASE_URL` + `DATABASE_SYSTEM_URL` only                                                                              |
+| Docker API through the proxy | `docker exec mergecrew-runner docker ps`                                                                 | lists the running containers; `docker exec mergecrew-runner docker inspect mergecrew-api` is refused                     |
+| Sandbox driver active        | `docker logs mergecrew-runner \| grep -i sandbox`                                                        | `sandbox driver: docker (per-run container isolation enabled)` — **not** the multi-line `UNSANDBOXED RUNNER MODE` banner |
+| Orphan sweep ran             | same logs                                                                                                | `orphan sweep complete` info entry (zero candidates on a fresh box)                                                      |
+| Per-step sandbox lands       | trigger a run, then `docker ps` on the host                                                              | a `mergecrew-<runId>-<8 hex>` container appears for the duration of the step                                             |
 
 **7. Multi-tenancy gate (already shipped — [ADR-0006](../adrs/0006-trusted-org-gating.md)).**
 
@@ -411,13 +415,13 @@ To onboard the BYO agent path for non-trusted orgs, see [`34-runner-agent.md`](3
 
 **8. Hardening.**
 
-The supervisor with a mounted `/var/run/docker.sock` is root-equivalent on the host **if it gets compromised**. For typical single-operator self-hosts, this is fine (the supervisor is first-party code, no untrusted code runs in-process). For multi-operator or regulated deployments, opt into one or more mitigations covered in [Docker socket security](37-runner-docker-sock-security.md):
+The runner never holds the Docker socket: it reaches a restricted API proxy, and every service runs with no capabilities, `no-new-privileges`, a read-only root filesystem and a dedicated uid ([VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). For multi-operator or regulated deployments, add one or more of the options in [Docker socket security](37-runner-docker-sock-security.md):
 
-- Front the socket with `tecnativa/docker-socket-proxy` (allowlist only the daemon endpoints the driver actually uses).
-- Run **rootless docker** on the host (socket-RCE only gets attacker-equivalent privileges, not root).
+- A daemon-side authorization plugin, so the daemon itself refuses privileged or host-namespace containers.
+- Run **rootless docker** on the host (daemon access then only grants that user's privileges, not root).
 - Set `RUNNER_OCI_RUNTIME=runsc` (gVisor) or `sysbox-runc` so per-step sandboxes are double-isolated.
 
-**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner service (#830).
+**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner and `docker-proxy` services.
 
 ---
 
@@ -494,6 +498,35 @@ docker compose up -d
 ```
 
 **Status.** An in-place re-encrypt script is not yet shipped. Until it is, a rotation means "re-add every credential through the UI."
+
+### Upgrade Postgres
+
+<a id="upgrade-postgres"></a>
+
+Mergecrew targets Postgres 18 (16 and 17 still work). Nothing in this repo upgrades a database for you: plan the upgrade, take a backup first, and keep it until the new cluster has run for a while.
+
+**Host-installed Postgres on Ubuntu / Debian (PGDG packages).** `pg_upgradecluster` copies (or, with `--method=upgrade --link`, hard-links) the old cluster into a new major and switches the port over:
+
+```sh
+# 0. Back up, and stop the stack so nothing writes during the upgrade.
+sudo -u postgres pg_dump -Fc mergecrew > mergecrew-pre-18.dump
+docker compose -f docker-compose.prod.yml stop
+# 1. Install 18 next to 16. The package creates an empty "18/main"
+#    cluster on the next port; drop it so the upgrade can create its own.
+sudo apt-get install -y postgresql-18 postgresql-18-pgvector
+sudo pg_dropcluster 18 main --stop
+# 2. Upgrade 16/main to 18/main. The new cluster takes over 16's port
+#    and starts; 16/main is left stopped on another port.
+sudo pg_upgradecluster -v 18 16 main
+# 3. Bring the stack back (the deploy runs any pending migrations).
+./scripts/deploy.sh
+# 4. Once everything checks out, remove the old cluster.
+sudo pg_dropcluster 16 main
+```
+
+`pg_upgradecluster` carries over roles, grants, `pg_hba.conf` and `postgresql.conf`. Check that `listen_addresses` and the docker-bridge `pg_hba.conf` line survived ([VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql)). pgvector needs the `postgresql-18-pgvector` package installed before the upgrade, or the upgrade check fails on the `vector` extension.
+
+**The compose stacks (`docker-compose.yml`, `docker-compose.full.yml`).** These moved to a new volume rather than upgrading the old one. See [Upgrading the local Postgres to 18](01-overview.md#upgrading-the-local-postgres-to-18).
 
 ### Backup + restore Postgres
 <a id="backup-postgres"></a>

@@ -796,6 +796,13 @@ model AgentStep {
   /// rows with status='running'.
   heartbeatAt DateTime? @map("heartbeat_at") @db.Timestamptz(6)
 
+  /// Steps on a bring-your-own runner only: sha256 of the token the
+  /// supervisor presents to dispatch sandbox ops for this step, and when
+  /// it stops working. Set when the supervisor starts the step, cleared
+  /// when it ends.
+  dispatchTokenHash      String?   @map("dispatch_token_hash")
+  dispatchTokenExpiresAt DateTime? @map("dispatch_token_expires_at") @db.Timestamptz(6)
+
   /// Multi-agent graph node key (#331). Null for legacy single-agent runs.
   /// Set by the runner when a step is produced by a named node in a
   /// project's graph profile — e.g. 'planner', 'coder', 'reviewer'. The
@@ -1631,6 +1638,15 @@ model RunnerAgent {
   lastSeenAt      DateTime? @map("last_seen_at") @db.Timestamptz(6)
   revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
   agentVersion    String?   @map("agent_version")
+  /// Per-step agents (GitHub Actions, Fargate BYO) only. The token stops
+  /// working after this time; null for agents enrolled by an admin.
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(6)
+  /// Per-step agents only: the one step this token may act on.
+  boundStepId     String?   @map("bound_step_id") @db.Uuid
+  /// Per-step agents only: sha256 of the one-time code the launched agent
+  /// exchanges for its token. Cleared on use.
+  exchangeCodeHash      String?   @unique @map("exchange_code_hash")
+  exchangeCodeExpiresAt DateTime? @map("exchange_code_expires_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 

@@ -248,3 +248,101 @@ describe('HttpSandboxDriver — name', () => {
     expect(d.name).toBe('http');
   });
 });
+
+describe('HttpSandboxDriver — dispatch token', () => {
+  it('sends the per-step dispatch token on every op when set', async () => {
+    const { fetcher, calls } = makeFakeFetcher(() => ({
+      body: { ok: true, result: { ok: true } },
+    }));
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      dispatchToken: 'step-secret',
+      stepId: 'step-1',
+      fetcher,
+    });
+    await d.kill(FAKE_HANDLE);
+    await d.stop(FAKE_HANDLE);
+    expect(calls.map((c) => c.headers['x-mergecrew-dispatch-token'])).toEqual([
+      'step-secret',
+      'step-secret',
+    ]);
+  });
+
+  it('omits the header when no dispatch token is set', async () => {
+    const { fetcher, calls } = makeFakeFetcher(() => ({
+      body: { ok: true, result: { ok: true } },
+    }));
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      stepId: 's',
+      fetcher,
+    });
+    await d.stop(FAKE_HANDLE);
+    expect(calls[0]!.headers['x-mergecrew-dispatch-token']).toBeUndefined();
+  });
+});
+
+describe('HttpSandboxDriver — op timeouts', () => {
+  // A fetcher that never answers until its signal aborts.
+  const hangingFetcher: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () =>
+        reject(init.signal!.reason ?? new Error('aborted')),
+      );
+    });
+
+  it('control ops give up after controlOpTimeoutMs', async () => {
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      stepId: 's',
+      fetcher: hangingFetcher,
+      controlOpTimeoutMs: 20,
+      opTimeoutMs: 60_000,
+    });
+    await expect(d.stop(FAKE_HANDLE)).rejects.toThrow(/no answer within 20ms/);
+  });
+
+  it('a cancelled exec stops waiting on the agent', async () => {
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      stepId: 's',
+      fetcher: hangingFetcher,
+      opTimeoutMs: 600_000,
+    });
+    const started = Date.now();
+    const ctl = new AbortController();
+    const q = d.exec(FAKE_HANDLE, { cmd: 'true', args: [], signal: ctl.signal });
+    ctl.abort(new Error('step cancelled'));
+    await expect(q).rejects.toThrow(/step cancelled/);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('exec with its own timeout uses it (plus grace) instead of the default', async () => {
+    const seen: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = ((fn: () => void, ms?: number) => {
+      seen.push(ms ?? 0);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout;
+    globalThis.setTimeout = spy;
+    try {
+      const d = new HttpSandboxDriver({
+        baseUrl: 'http://api',
+        authToken: 'tok',
+        stepId: 's',
+        fetcher: hangingFetcher,
+        opTimeoutMs: 600_000,
+      });
+      await expect(
+        d.exec(FAKE_HANDLE, { cmd: 'true', args: [], timeoutMs: 30_000 }),
+      ).rejects.toThrow();
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    expect(seen).toContain(90_000);
+  });
+});

@@ -4,6 +4,7 @@ import {
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
   MAX_RUNS_PER_START,
+  MergecrewError,
   NotFoundError,
   RUN_INSTRUCTION_MAX,
   RUN_USD_CAP_MAX,
@@ -11,6 +12,8 @@ import {
   ValidationError,
   firstRunBlockerMessage,
   runBatchOf,
+  runNowPerOrgPerMinute,
+  runNowPerUserPerMinute,
   runTaskColumns,
   splitTaskBody,
   type MergecrewConfig,
@@ -23,6 +26,7 @@ import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { projectRunReadiness } from '../../common/run-readiness.js';
+import { hitFixedWindow } from '../../common/rate-limit.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
@@ -537,6 +541,30 @@ export class RunService {
   }
 
   /**
+   * Run-now is limited per org and per user per minute (each request
+   * can start several runs). Over the limit: 429 RATE_LIMITED with a
+   * retry hint.
+   */
+  private async assertRunNowRate(organizationId: string, userId: string | null | undefined) {
+    const redis = this.queue.connectionHandle();
+    const checks: Array<[string, number]> = [
+      [`run-now:org:${organizationId}`, runNowPerOrgPerMinute()],
+    ];
+    if (userId) checks.push([`run-now:user:${userId}`, runNowPerUserPerMinute()]);
+    for (const [key, limit] of checks) {
+      const { allowed, retryAfterMs } = await hitFixedWindow(redis, key, limit, 60);
+      if (!allowed) {
+        throw new MergecrewError(
+          'RATE_LIMITED',
+          `Too many Run now requests (limit ${limit} a minute). Try again in ${Math.ceil(retryAfterMs / 1000)}s.`,
+          { retryAfterMs },
+          429,
+        );
+      }
+    }
+  }
+
+  /**
    * Start runs now ("Run now").
    *
    * Without options (an empty body, or `{ intentId }` from the Tasks
@@ -570,6 +598,7 @@ export class RunService {
   async runNow(projectSlug: string, body: unknown = {}) {
     const t = this.tenant.require();
     const req = parseRunNowRequest(body);
+    await this.assertRunNowRate(t.organizationId, t.userId);
     const project = await this.runProject(t.organizationId, projectSlug);
     const readiness = await projectRunReadiness(this.prisma, t.organizationId, project.id);
     if (!readiness) throw new NotFoundError();

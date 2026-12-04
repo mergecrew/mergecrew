@@ -59,6 +59,8 @@ helm install runner ./infra/k8s/runner \
   --set externalSecrets.databaseUrl=mergecrew-postgres
 ```
 
+`image.tag` (a release tag or commit SHA) or `image.digest` (`sha256:…`) is required. The chart has no default tag and refuses to render without one.
+
 The chart creates:
 
 - `Namespace mergecrew-runners` (the sandbox ns) with PodSecurity
@@ -125,14 +127,14 @@ chart values to opt in once that lands.
 
 ## Tuning
 
-| Env / value | Default | Notes |
-|---|---|---|
-| `RUNNER_K8S_NAMESPACE` | required | Sandbox namespace. Must differ from the supervisor's. |
-| `RUNNER_K8S_AUTH` | `default` | `in-cluster` when supervisor runs in the same cluster (typical). |
-| `RUNNER_K8S_DEFAULT_IMAGE` | `runner-polyglot:latest` | Image used when project has no `runner.image`. |
-| `podReadyTimeoutMs` (constructor) | 60s | How long start() waits for the Pod to be ready before failing. |
-| `ttlSecondsAfterFinished` | 300s | Belt-and-braces cleanup if the supervisor dies. |
-| `replicas` (Helm) | 1 | Per-pod step concurrency is `RUNNER_CONCURRENCY`; total concurrency = replicas × concurrency. |
+| Env / value                       | Default               | Notes                                                                                         |
+| --------------------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
+| `RUNNER_K8S_NAMESPACE`            | required              | Sandbox namespace. Must differ from the supervisor's.                                         |
+| `RUNNER_K8S_AUTH`                 | `default`             | `in-cluster` when supervisor runs in the same cluster (typical).                              |
+| `RUNNER_K8S_DEFAULT_IMAGE`        | `runner-polyglot:lts` | Image used when project has no `runner.image`.                                                |
+| `podReadyTimeoutMs` (constructor) | 60s                   | How long start() waits for the Pod to be ready before failing.                                |
+| `ttlSecondsAfterFinished`         | 300s                  | Belt-and-braces cleanup if the supervisor dies.                                               |
+| `replicas` (Helm)                 | 1                     | Per-pod step concurrency is `RUNNER_CONCURRENCY`; total concurrency = replicas × concurrency. |
 
 ## Troubleshooting
 

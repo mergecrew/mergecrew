@@ -109,3 +109,37 @@ describe('classifyOrphan', () => {
     });
   });
 });
+
+describe('classifyOrphan with a running-age bound', () => {
+  const NOW = Date.parse('2026-06-01T12:00:00Z');
+  const HOUR = 3600_000;
+  const running: InspectedContainer = {
+    id: 'x',
+    name: 'mergecrew-run-1-aaaa1111',
+    status: 'running',
+    running: true,
+    labels: { 'mergecrew.runId': 'run-1' },
+    finishedAt: null,
+    createdAt: NOW - 8 * HOUR,
+  };
+  it('keeps running sandboxes without a bound', () => {
+    expect(classifyOrphan(running, NOW, HOUR)).toEqual({ kind: 'skip', reason: 'not_finished' });
+  });
+  it('removes running sandboxes older than the bound', () => {
+    expect(classifyOrphan(running, NOW, HOUR, 6 * HOUR)).toEqual({
+      kind: 'remove',
+      ageMs: 8 * HOUR,
+      running: true,
+    });
+    expect(classifyOrphan(running, NOW, HOUR, 10 * HOUR)).toEqual({ kind: 'recent' });
+    expect(classifyOrphan({ ...running, createdAt: null }, NOW, HOUR, HOUR)).toEqual({
+      kind: 'skip',
+      reason: 'unknown_age',
+    });
+  });
+  it('never touches a non-sandbox container', () => {
+    expect(
+      classifyOrphan({ ...running, name: 'mergecrew-api', labels: {} }, NOW, HOUR, HOUR).kind,
+    ).toBe('skip');
+  });
+});

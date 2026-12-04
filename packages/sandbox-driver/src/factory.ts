@@ -1,10 +1,11 @@
-import type { SandboxDriver } from './types.js';
+import type { SandboxDriver, SandboxLogger } from './types.js';
 import { ProcessDriver } from './process-driver.js';
 import { DockerDriver } from './docker-driver.js';
 import { K8sDriver } from './k8s-driver.js';
 import { buildK8sApiClient } from './k8s-api-client.js';
 import { FargateDriver } from './fargate-driver.js';
 import { buildFargateApiClient } from './fargate-api-client.js';
+import type { SandboxLimits } from './sandbox-limits.js';
 
 export type SandboxMode = 'process' | 'docker' | 'kubernetes' | 'fargate';
 
@@ -25,6 +26,14 @@ export interface SandboxFactoryOpts {
   egressNetwork?: string;
   /** IPv4 of the runner-dns resolver. From RUNNER_DNS_RESOLVER. */
   dnsResolver?: string;
+  /** Docker driver: operator resource ceilings (RUNNER_SANDBOX_MAX_*). */
+  limits?: SandboxLimits;
+  /** Docker driver: allowed image registry prefixes (RUNNER_SANDBOX_IMAGE_REGISTRIES); null = any. */
+  allowedImagePrefixes?: string[] | null;
+  /** Docker driver: sandbox container lifetime (RUNNER_SANDBOX_MAX_LIFETIME). */
+  maxLifetimeMs?: number;
+  /** Docker driver: disk guards (RUNNER_SANDBOX_MAX_DISK, RUNNER_WORK_MIN_FREE_DISK). */
+  disk?: { minFreeBytes?: number; maxWorkspaceBytes?: number };
   /** Kubernetes namespace where the K8sDriver creates Jobs. From RUNNER_K8S_NAMESPACE. */
   k8sNamespace?: string;
   /** 'default' (kubeconfig) or 'in-cluster'. From RUNNER_K8S_AUTH. */
@@ -43,11 +52,7 @@ export interface SandboxFactoryOpts {
   fargateSecurityGroups?: string;
   /** Default image for Fargate sandboxes. From RUNNER_FARGATE_DEFAULT_IMAGE. */
   fargateDefaultImage?: string;
-  logger?: {
-    info: (msg: string, meta?: any) => void;
-    warn: (msg: string, meta?: any) => void;
-    error: (msg: string, meta?: any) => void;
-  };
+  logger?: SandboxLogger;
 }
 
 /** The sandbox mode used when RUNNER_SANDBOX is unset or empty. */
@@ -77,8 +82,8 @@ export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Pr
     }
     const api = await buildK8sApiClient({ kubeConfigLoader: opts.k8sAuth ?? 'default' });
     opts.logger?.info(
-      `sandbox driver: kubernetes (ns=${opts.k8sNamespace})`,
       { event: 'runner.sandbox_mode', mode: 'kubernetes' },
+      `sandbox driver: kubernetes (ns=${opts.k8sNamespace})`,
     );
     return new K8sDriver({
       api,
@@ -95,8 +100,8 @@ export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Pr
     }
     const api = await buildFargateApiClient({ region: opts.fargateRegion });
     opts.logger?.info(
-      `sandbox driver: fargate (cluster=${opts.fargateCluster})`,
       { event: 'runner.sandbox_mode', mode: 'fargate' },
+      `sandbox driver: fargate (cluster=${opts.fargateCluster})`,
     );
     return new FargateDriver({
       api,
@@ -134,6 +139,7 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
         // posture choice the operator should not miss in a busy log
         // stream. Suppressing it requires explicitly switching modes.
         opts.logger.warn(
+          { event: 'runner.sandbox_mode', mode: 'process' },
           [
             '',
             '┌───────────────────────────────────────────────────────────────────┐',
@@ -149,14 +155,13 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
             '└───────────────────────────────────────────────────────────────────┘',
             '',
           ].join('\n'),
-          { event: 'runner.sandbox_mode', mode: 'process' },
         );
       }
       return new ProcessDriver({ logger: opts.logger });
     case 'docker':
       opts.logger?.info(
-        'sandbox driver: docker (per-run container isolation enabled)',
         { event: 'runner.sandbox_mode', mode: 'docker' },
+        'sandbox driver: docker (per-run container isolation enabled)',
       );
       return new DockerDriver({
         defaultImage: opts.defaultImage,
@@ -164,6 +169,10 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
         dockerBin: opts.dockerBin,
         egressNetwork: opts.egressNetwork,
         dnsResolver: opts.dnsResolver,
+        limits: opts.limits,
+        allowedImagePrefixes: opts.allowedImagePrefixes,
+        maxLifetimeMs: opts.maxLifetimeMs,
+        disk: opts.disk,
         logger: opts.logger,
       });
     default:

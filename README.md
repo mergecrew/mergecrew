@@ -125,7 +125,7 @@ Mergecrew is a pnpm-workspace monorepo. Four NestJS services (`api`, `orchestrat
 
 - **Backend.** NestJS 11 across four services: `api`, `orchestrator`, `runner`, `worker-cron`.
 - **Frontend.** Next.js 16 (App Router), Tailwind, lucide-react.
-- **Data.** Postgres 16 (pgvector + RLS) and Redis (BullMQ + pubsub).
+- **Data.** Postgres 18 (pgvector + RLS) and Redis (BullMQ + pubsub).
 - **Agent runtime.** [LangGraph.js](https://github.com/langchain-ai/langgraphjs) graph + [LangChain.js](https://github.com/langchain-ai/langchainjs) provider integrations (Anthropic, OpenAI, AWS Bedrock, Ollama).
 - **Tooling.** pnpm workspaces, Turbo, TypeScript, Prisma.
 
@@ -222,9 +222,11 @@ pnpm install
 pnpm compose:up
 ```
 
-This brings up `mergecrew-postgres` (pgvector/pg16) on `:5432` and `mergecrew-redis` on `:6379`. The Postgres init script creates the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector` / `uuid-ossp` / `pgcrypto` extensions.
+This brings up `mergecrew-postgres` (Postgres 18 + pgvector) on `:5432` and `mergecrew-redis` on `:6379`. The Postgres init script creates the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector` / `uuid-ossp` / `pgcrypto` extensions.
 
 To stop: `pnpm compose:down`. To wipe: `docker compose down -v`.
+
+Upgrading from a checkout that ran Postgres 16: the compose file now uses a new `postgresql_data` volume, so the first `compose:up` starts an empty Postgres 18 and your old data stays in the old `postgres_data` volume, untouched. Nothing is upgraded automatically. To keep the old data, follow [Upgrading the local Postgres to 18](docs/03-infrastructure/01-overview.md#upgrading-the-local-postgres-to-18).
 
 ### 4. Apply migrations and seed
 
@@ -246,7 +248,7 @@ You can skip this if you intend to use a hosted provider (Anthropic, OpenAI, Bed
 
 ```bash
 brew services start ollama
-ollama pull qwen3:0.6b      # ~520MB, supports tool use
+ollama pull qwen3:4b        # ~2.5GB, supports tool use
 ```
 
 Verify Ollama is up:
@@ -292,18 +294,18 @@ H="x-mergecrew-user-id: $USER_ID"
 PID=$(curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/providers \
   -H "$H" -H 'content-type: application/json' \
   -d '{"kind":"ollama","label":"Local Ollama","endpoint":"http://localhost:11434",
-       "capabilityOverrides":{"models":["qwen3:0.6b"]}}' | jq -r .id)
+       "capabilityOverrides":{"models":["qwen3:4b"]}}' | jq -r .id)
 
-# 2. Default profile that prefers qwen3:0.6b
+# 2. Default profile that prefers qwen3:4b
 curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/profiles \
   -H "$H" -H 'content-type: application/json' \
-  -d "{\"name\":\"local\",\"preferenceOrder\":[\"$PID/qwen3:0.6b\"],\"capabilityRouting\":{}}"
+  -d "{\"name\":\"local\",\"preferenceOrder\":[\"$PID/qwen3:4b\"],\"capabilityRouting\":{}}"
 
 # 3. Trigger a daily run
 curl -sS -X POST http://localhost:4000/v1/orgs/demo/projects/demo-saas/runs -H "$H" -d '{}'
 ```
 
-The run takes ~50 seconds on Ollama qwen3:0.6b. Watch it progress at <http://localhost:3000/orgs/demo/projects/demo-saas/timeline>.
+How long the run takes depends on your hardware: a local model is much slower than a hosted one. Watch it progress at <http://localhost:3000/orgs/demo/projects/demo-saas/timeline>.
 
 To inspect run state directly:
 
@@ -395,7 +397,7 @@ Credentials are envelope-encrypted at rest using `KMS_MASTER_KEY` from `.env`.
 - **API returns `org not found`** — your `x-mergecrew-user-id` doesn't match the seeded user. Look it up:
   `psql "$DATABASE_URL" -c "select id, email from users;"`
 - **Run fails with `no provider available`** — register an LLM provider for the org (step 8 above).
-- **Ollama model not found** — `ollama pull qwen3:0.6b`.
+- **Ollama model not found** — `ollama pull qwen3:4b`.
 - **`prisma migrate deploy` complains about `DATABASE_MIGRATE_URL`** — you ran Prisma directly. Use `pnpm db:migrate` (which auto-loads `.env`), or prefix with `pnpm exec dotenv -e .env -- prisma migrate deploy`.
 - **Port 5432 / 6379 already in use** — you have a local Postgres/Redis already running. Either stop it or change the port mapping in `docker-compose.yml`.
 

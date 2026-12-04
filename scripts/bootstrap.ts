@@ -25,6 +25,11 @@ import { existsSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import dotenv from 'dotenv';
 
+// The default local model. Must match DEFAULT_OLLAMA_MODEL in
+// packages/llm/src/ollama-defaults.ts (checked by its test); this script
+// runs before the workspace packages are built, so it can't import it.
+const OLLAMA_MODEL = 'qwen3:4b';
+
 interface Args {
   email: string;
   nonInteractive: boolean;
@@ -118,7 +123,13 @@ async function upsertDefaultLlmProfile(): Promise<void> {
   // the import here means a fresh checkout's `pnpm bootstrap` doesn't
   // crash on first parse.
   const { PrismaClient } = await import('@prisma/client');
-  const prisma = new PrismaClient();
+  const { PrismaPg } = await import('@prisma/adapter-pg');
+  // Prisma 7 needs a driver adapter. Same URL fallback as the seed: the
+  // demo org is written across tenants, so prefer the RLS-bypassing roles.
+  const url =
+    process.env.DATABASE_SYSTEM_URL ?? process.env.DATABASE_MIGRATE_URL ?? process.env.DATABASE_URL;
+  if (!url) throw new Error('bootstrap: DATABASE_URL or DATABASE_MIGRATE_URL is required');
+  const prisma = new PrismaClient({ adapter: new PrismaPg(url) });
   try {
     const org = await prisma.organization.findUnique({ where: { slug: 'demo' } });
     if (!org) {
@@ -130,21 +141,38 @@ async function upsertDefaultLlmProfile(): Promise<void> {
     // this per LlmProvider row, not from env, so we just pick the sensible
     // default for the local-stack quickstart path.
     const endpoint = process.env.OLLAMA_URL ?? 'http://localhost:11434';
+    // The router only offers models listed on the provider, so the
+    // provider lists the default model and the profile points at it as
+    // "<providerId>/<model>".
     const provider = await prisma.llmProvider.findFirst({
       where: { organizationId: org.id, kind: 'ollama' },
     });
-    const providerId = provider
-      ? provider.id
-      : (
-          await prisma.llmProvider.create({
-            data: {
-              organizationId: org.id,
-              kind: 'ollama',
-              label: 'Local Ollama',
-              endpoint,
-            },
-          })
-        ).id;
+    let providerId: string;
+    if (provider) {
+      providerId = provider.id;
+      const overrides = (provider.capabilityOverrides ?? {}) as Record<string, unknown>;
+      const models = Array.isArray(overrides.models) ? (overrides.models as unknown[]) : [];
+      if (!models.includes(OLLAMA_MODEL)) {
+        await prisma.llmProvider.update({
+          where: { id: provider.id },
+          data: { capabilityOverrides: { ...overrides, models: [...models, OLLAMA_MODEL] } },
+        });
+        log(`  added ${OLLAMA_MODEL} to the existing Ollama provider's models`);
+      }
+    } else {
+      providerId = (
+        await prisma.llmProvider.create({
+          data: {
+            organizationId: org.id,
+            kind: 'ollama',
+            label: 'Local Ollama',
+            endpoint,
+            capabilityOverrides: { models: [OLLAMA_MODEL] },
+          },
+        })
+      ).id;
+    }
+    const preferenceOrder = [`${providerId}/${OLLAMA_MODEL}`];
     const existing = await prisma.llmProfile.findUnique({
       where: { organizationId_name: { organizationId: org.id, name: 'default' } },
     });
@@ -153,11 +181,19 @@ async function upsertDefaultLlmProfile(): Promise<void> {
         data: {
           organizationId: org.id,
           name: 'default',
-          preferenceOrder: [{ providerId, modelId: 'llama3.2:3b' }],
+          preferenceOrder,
           capabilityRouting: {},
         },
       });
-      log('  default Ollama LLM profile created');
+      log(`  default Ollama LLM profile created (${OLLAMA_MODEL})`);
+    } else if (
+      Array.isArray(existing.preferenceOrder) &&
+      existing.preferenceOrder.some((e) => typeof e !== 'string')
+    ) {
+      // Earlier versions of this script wrote { providerId, modelId }
+      // objects, which the router can't read.
+      await prisma.llmProfile.update({ where: { id: existing.id }, data: { preferenceOrder } });
+      log(`  default LLM profile repaired to point at ${OLLAMA_MODEL}`);
     } else {
       log('  default LLM profile already exists — keeping it');
     }

@@ -32,12 +32,12 @@ if [ "${EUID:-$(id -u)}" -ne 0 ]; then
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "docker CLI not found; install it first (AL2023: dnf install -y docker)" >&2
+  echo "docker CLI not found; install it first (see docs/03-infrastructure/16-self-host-runbook.md)" >&2
   exit 1
 fi
 
 if ! command -v nft >/dev/null 2>&1; then
-  echo "nftables not found; install it (AL2023: dnf install -y nftables)" >&2
+  echo "nftables not found; install it (Ubuntu: apt-get install -y nftables)" >&2
   exit 1
 fi
 

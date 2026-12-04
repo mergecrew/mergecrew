@@ -20,7 +20,11 @@ spec:
       serviceAccountName: {{ .Release.Name }}
       containers:
         - name: runner
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          {{- if .Values.image.digest }}
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          {{- else }}
+          image: "{{ .Values.image.repository }}:{{ required "image.tag (or image.digest) is required: set it to the release tag, commit SHA or digest to run; there is no default" .Values.image.tag }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: probe

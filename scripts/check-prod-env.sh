@@ -7,11 +7,14 @@
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
-# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key) and a
-# container sandbox driver: RUNNER_SANDBOX unset (docker), docker,
-# kubernetes or fargate. RUNNER_SANDBOX=process is for local development
-# and is refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
+# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key),
+# REDIS_PASSWORD with a matching REDIS_URL, and a container sandbox
+# driver: RUNNER_SANDBOX unset (docker), docker, kubernetes or fargate.
+# RUNNER_SANDBOX=process is for local development and is refused unless
+# MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
 # MERGECREW_DEV_AUTO_LOGIN must be off.
+# DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
+# MERGECREW_STEP_CREDENTIAL_KEY signs the runner's per-step credentials.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -64,6 +67,35 @@ elif [ "${#skill_key}" -lt 32 ]; then
   err "SKILL_SIGNING_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
 fi
 
+# Redis requires a password; every service connects with it in
+# REDIS_URL (redis://:<password>@redis:6379).
+redis_password="$(env_value REDIS_PASSWORD)"
+redis_url="$(env_value REDIS_URL)"
+if [ -z "$redis_password" ]; then
+  err "REDIS_PASSWORD is not set. Generate one with: openssl rand -hex 32, then set REDIS_URL=redis://:<password>@redis:6379"
+elif [ "${#redis_password}" -lt 32 ]; then
+  err "REDIS_PASSWORD is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+elif ! printf '%s' "$redis_password" | grep -Eq '^[A-Za-z0-9._~-]+$'; then
+  err "REDIS_PASSWORD must be URL-safe (letters, digits, . _ ~ -) so it can go in REDIS_URL as is. Use: openssl rand -hex 32"
+else
+  case "$redis_url" in
+    *":${redis_password}@"*) ;;
+    *) err "REDIS_URL does not carry REDIS_PASSWORD. Set REDIS_URL=redis://:<REDIS_PASSWORD>@redis:6379" ;;
+  esac
+fi
+
+# Step credentials: the runner holds no KMS master key or GitHub App
+# key; the orchestrator signs a per-step credential with this key and the
+# api verifies it before handing out that step's secrets.
+step_key="$(env_value MERGECREW_STEP_CREDENTIAL_KEY)"
+if [ -z "$step_key" ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY is not set (signs the runner's per-step credentials, 32+ bytes). Generate one with: openssl rand -hex 32"
+elif [ "${#step_key}" -lt 32 ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+elif [ "$step_key" = "$skill_key" ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY must differ from SKILL_SIGNING_KEY (the runner holds the skill key)."
+fi
+
 # Sandbox driver. Unset means docker. The process driver runs build
 # steps inside the runner container with no isolation; the runner itself
 # refuses it in production, and failing here keeps the running stack
@@ -103,6 +135,21 @@ if [ "$(env_value MERGECREW_DEV_AUTO_LOGIN)" = "true" ]; then
 fi
 if [ "$(env_value MERGECREW_DEMO_MODE)" = "1" ]; then
   echo "WARNING: MERGECREW_DEMO_MODE=1: runs return canned output and the demo project accepts writes. Set it to 0 unless this is a demo instance." >&2
+fi
+
+# The runner reaches Docker only through the docker-proxy service, which
+# runs as nobody plus the socket's group.
+docker_gid="$(env_value DOCKER_GID)"
+sock_gid=""
+if [ -S /var/run/docker.sock ]; then
+  sock_gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || stat -f '%g' /var/run/docker.sock 2>/dev/null || true)"
+fi
+if [ -z "$docker_gid" ]; then
+  err "DOCKER_GID is not set. The docker-proxy service needs the group id of /var/run/docker.sock: echo \"DOCKER_GID=${sock_gid:-\$(stat -c %g /var/run/docker.sock)}\" >> .env"
+elif ! printf '%s' "$docker_gid" | grep -Eq '^[0-9]+$'; then
+  err "DOCKER_GID must be a numeric group id, got '$docker_gid'."
+elif [ -n "$sock_gid" ] && [ "$sock_gid" != "$docker_gid" ]; then
+  err "DOCKER_GID=$docker_gid but /var/run/docker.sock belongs to group $sock_gid. Set DOCKER_GID=$sock_gid in .env."
 fi
 
 if [ -n "$system_url" ] && [ -n "$migrate_url" ]; then

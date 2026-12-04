@@ -31,7 +31,7 @@ export interface InspectedContainer {
 }
 
 export type OrphanVerdict =
-  | { kind: 'remove'; ageMs: number }
+  | { kind: 'remove'; ageMs: number; running?: boolean }
   | { kind: 'recent' }
   | { kind: 'skip'; reason: 'not_sandbox' | 'not_finished' | 'unknown_age' };
 
@@ -91,17 +91,30 @@ export function parseInspectOutput(stdout: string): InspectedContainer[] | null 
  * Safety rules:
  *   - only containers with BOTH the `mergecrew-` name prefix and the
  *     `mergecrew.runId` label (never someone else's container);
- *   - only `exited` / `dead` ones, plus `created` ones (a `docker run`
- *     that never started) — never running, paused or restarting;
- *   - only when they finished (or, if they never ran, were created)
- *     longer than `maxAgeMs` ago. A container whose age can't be
- *     determined is kept.
+ *   - `exited` / `dead` ones, plus `created` ones (a `docker run`
+ *     that never started), when they finished (or, if they never ran,
+ *     were created) longer than `maxAgeMs` ago;
+ *   - running / paused / restarting ones only when `maxRunningAgeMs` is
+ *     given and they were created longer ago than that: no step runs
+ *     that long, so the supervisor that started them is gone (sandboxes
+ *     from before the lifetime bound kept running forever).
+ *   - A container whose age can't be determined is kept.
  */
-export function classifyOrphan(c: InspectedContainer, nowMs: number, maxAgeMs: number): OrphanVerdict {
+export function classifyOrphan(
+  c: InspectedContainer,
+  nowMs: number,
+  maxAgeMs: number,
+  maxRunningAgeMs?: number,
+): OrphanVerdict {
   if (!c.name.startsWith(SANDBOX_NAME_PREFIX) || !c.labels[SANDBOX_RUN_LABEL]) {
     return { kind: 'skip', reason: 'not_sandbox' };
   }
-  if (c.running) return { kind: 'skip', reason: 'not_finished' };
+  if (c.running) {
+    if (maxRunningAgeMs === undefined) return { kind: 'skip', reason: 'not_finished' };
+    if (c.createdAt == null) return { kind: 'skip', reason: 'unknown_age' };
+    const ageMs = nowMs - c.createdAt;
+    return ageMs > maxRunningAgeMs ? { kind: 'remove', ageMs, running: true } : { kind: 'recent' };
+  }
   let ts: number | null;
   if (FINISHED_STATES.has(c.status)) {
     ts = c.finishedAt ?? c.createdAt;

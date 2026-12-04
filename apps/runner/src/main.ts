@@ -1,7 +1,7 @@
 // Must stay the first import: loads the entrypoint's environment
 // handoff file before any other module reads process.env.
 import './boot-env.js';
-import { Worker, Queue, type Job } from 'bullmq';
+import { DelayedError, Worker, Queue, type Job } from 'bullmq';
 import IORedis from 'ioredis';
 import pino from 'pino';
 import {
@@ -22,11 +22,20 @@ import {
   DockerDriver,
   HttpSandboxDriver,
   resolveSandboxMode,
+  type SandboxDriver,
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
+import {
+  clearDispatchToken,
+  registerDispatchToken,
+  remoteStepMaxMs,
+  revokeStepAgent,
+} from './agent-tokens.js';
+import { OrgSlots, orgSlotLimits } from './org-slots.js';
+import { withStepDeadline } from './cancellation.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
 import {
@@ -34,6 +43,8 @@ import {
   unsandboxedProductionOptIn,
   UNSANDBOXED_OPT_IN_ENV,
 } from './sandbox-mode.js';
+import { sandboxPolicyFromEnv, type SandboxPolicy } from './sandbox-policy-env.js';
+import { stepCredentialClientFor, usesBrokeredSecrets } from './step-credentials.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -62,6 +73,27 @@ if (sandboxError) {
   logger.fatal({ event: 'runner.sandbox_mode_refused' }, sandboxError);
   process.exit(1);
 }
+// Operator ceilings for sandbox containers (pids, timeouts, lifetime,
+// disk, image registries). Validated here so a typo stops the runner.
+let sandboxPolicy: SandboxPolicy;
+try {
+  sandboxPolicy = sandboxPolicyFromEnv(process.env);
+} catch (err: any) {
+  logger.fatal({ event: 'runner.sandbox_policy_invalid' }, err.message);
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${err.message}\n`);
+  process.exit(1);
+}
+logger.info(
+  {
+    event: 'runner.sandbox_policy',
+    ...sandboxPolicy.limits,
+    maxLifetimeMs: sandboxPolicy.maxLifetimeMs,
+    ...sandboxPolicy.disk,
+    imageRegistries: sandboxPolicy.allowedImagePrefixes ?? '*',
+  },
+  'sandbox ceilings',
+);
+
 if (unsandboxedProductionOptIn(process.env)) {
   logger.warn(
     { event: 'runner.sandbox_mode_unsafe_opt_in', optIn: UNSANDBOXED_OPT_IN_ENV },
@@ -89,6 +121,10 @@ const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 const replyQueue = new Queue('orchestrator.step-reply', { connection: conn });
 
 const concurrency = Number(process.env.RUNNER_CONCURRENCY ?? 4);
+// Per-org fairness for steps on bring-your-own runners (see org-slots.ts).
+const slotLimits = orgSlotLimits(concurrency);
+const orgSlots = new OrgSlots(slotLimits);
+const SLOT_RETRY_MS = Number(process.env.RUNNER_SLOT_RETRY_MS ?? 5_000);
 
 // Build the sandbox driver once at supervisor startup. RUNNER_SANDBOX
 // selects it; unset means `docker` (per-run containers). `process` is
@@ -104,6 +140,10 @@ const driverFactoryOpts = {
   dockerBin: process.env.RUNNER_DOCKER_BIN,
   egressNetwork: process.env.RUNNER_EGRESS_NETWORK,
   dnsResolver: process.env.RUNNER_DNS_RESOLVER,
+  limits: sandboxPolicy.limits,
+  allowedImagePrefixes: sandboxPolicy.allowedImagePrefixes,
+  maxLifetimeMs: sandboxPolicy.maxLifetimeMs,
+  disk: sandboxPolicy.disk,
   k8sNamespace: process.env.RUNNER_K8S_NAMESPACE,
   k8sAuth: (process.env.RUNNER_K8S_AUTH === 'in-cluster' ? 'in-cluster' : 'default') as
     | 'default'
@@ -175,26 +215,38 @@ type RunnerStepJob = {
    *                       runner (#772).
    */
   executor?: 'local' | 'agent' | 'fargate-byo' | 'github-actions';
+  /**
+   * Step-scoped credential from the orchestrator (see @mergecrew/db
+   * step-credential). Used for the API's credential endpoints and for
+   * sandbox-op dispatch to a BYO agent.
+   */
+  stepCredential?: string;
 };
 
 async function handleStepJob(data: RunnerStepJob) {
   const executor = data.executor ?? 'local';
   const isRemoteAgent =
     executor === 'agent' || executor === 'fargate-byo' || executor === 'github-actions';
-  let driver;
+  let driver: SandboxDriver | undefined;
   let fargateTaskArn: string | undefined;
+  // Per-step agent credential minted by the launchers; revoked below as
+  // soon as the step ends, whatever the outcome.
+  let stepAgentId: string | undefined;
   if (executor === 'fargate-byo') {
-    fargateTaskArn = await launchFargateForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
+    const launched = await launchFargateForStep(data);
+    fargateTaskArn = launched.taskArn;
+    stepAgentId = launched.agentId;
   } else if (executor === 'github-actions') {
-    await launchGithubActionsForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
-  } else if (executor === 'agent') {
-    driver = buildAgentDriverForStep(data.stepId);
-  } else {
+    stepAgentId = (await launchGithubActionsForStep(data)).agentId;
+  } else if (executor === 'local') {
     driver = await driverPromise;
   }
   try {
+    if (isRemoteAgent) {
+      const dispatchToken = await registerDispatchToken(data.organizationId, data.stepId);
+      driver = buildAgentDriverForStep(data.stepId, dispatchToken, data.stepCredential);
+    }
+    if (!driver) throw new Error(`unknown executor: ${executor}`);
     const outcome = await runStep({
       ...data,
       // From runStep's perspective all three remote-agent paths are
@@ -203,7 +255,12 @@ async function handleStepJob(data: RunnerStepJob) {
       executor: isRemoteAgent ? 'agent' : executor,
       eventlog,
       logger,
-      cancellation,
+      // Steps on bring-your-own runners get a wall-clock budget
+      // (RUNNER_REMOTE_STEP_MAX_MS); past it the step is aborted like a
+      // cancellation and its slot freed.
+      cancellation: isRemoteAgent
+        ? withStepDeadline(cancellation, remoteStepMaxMs())
+        : cancellation,
       driver,
     });
     await replyQueue.add('reply', { ...data, outcome }, { removeOnComplete: 1000 });
@@ -223,6 +280,22 @@ async function handleStepJob(data: RunnerStepJob) {
           );
         });
     }
+    if (isRemoteAgent) {
+      await clearDispatchToken(data.organizationId, data.stepId).catch((err: unknown) => {
+        logger.warn(
+          { stepId: data.stepId, err: err instanceof Error ? err.message : err },
+          'dispatch token clear failed; it still expires with the step budget',
+        );
+      });
+    }
+    if (stepAgentId) {
+      await revokeStepAgent(stepAgentId).catch((err: unknown) => {
+        logger.warn(
+          { stepId: data.stepId, err: err instanceof Error ? err.message : err },
+          'per-step agent revoke failed; the token still expires with the step budget',
+        );
+      });
+    }
     if (fargateTaskArn) {
       // Best-effort task-arn log only. The Fargate task exits when
       // the agent process inside it exits (the runner-agent loop
@@ -236,7 +309,7 @@ async function handleStepJob(data: RunnerStepJob) {
   }
 }
 
-async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
+async function launchGithubActionsForStep(data: RunnerStepJob): Promise<{ agentId: string }> {
   const apiBaseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
   if (!apiBaseUrl) {
     throw new Error(
@@ -260,16 +333,21 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
       `github-actions: org ${data.organizationId} is not on the github_actions profile (got ${profile?.kind ?? 'none'})`,
     );
   }
+  // Without KMS_MASTER_KEY here, the API decrypts the token for this step.
+  const githubToken = usesBrokeredSecrets()
+    ? (await stepCredentialClientFor(data.stepId, data.stepCredential)?.secrets())
+        ?.githubActionsToken
+    : undefined;
   if (
     !profile.githubRepoFullName ||
     !profile.githubWorkflowFileName ||
-    !profile.githubTokenCiphertext
+    !(githubToken ?? profile.githubTokenCiphertext)
   ) {
     throw new Error(
       'github-actions: profile is missing required fields (githubRepoFullName / githubWorkflowFileName / githubTokenCiphertext)',
     );
   }
-  await launchGithubActionsWorkflow({
+  return launchGithubActionsWorkflow({
     organizationId: data.organizationId,
     organizationSlug: profile.organization.slug,
     stepId: data.stepId,
@@ -277,14 +355,17 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
     profile: {
       githubRepoFullName: profile.githubRepoFullName,
       githubWorkflowFileName: profile.githubWorkflowFileName,
-      githubTokenCiphertext: profile.githubTokenCiphertext,
+      githubTokenCiphertext: profile.githubTokenCiphertext ?? undefined,
+      githubToken,
     },
     apiBaseUrl,
     logger,
   });
 }
 
-async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
+async function launchFargateForStep(
+  data: RunnerStepJob,
+): Promise<{ taskArn: string; agentId: string }> {
   // STS AssumeRole runs with the supervisor's own AWS credentials; only
   // trusted (operator) orgs may steer it at a role ARN.
   if (!isTrustedOrgId(data.organizationId)) {
@@ -332,7 +413,7 @@ async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
       'fargate-byo: profile is missing required AWS fields (awsRoleArn / awsExternalId / awsRegion / fargateCluster / fargateTaskDefinition)',
     );
   }
-  const { taskArn } = await launchFargateAgent({
+  return launchFargateAgent({
     organizationId: data.organizationId,
     organizationSlug: profile.organization.slug,
     stepId: data.stepId,
@@ -349,12 +430,22 @@ async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
     apiBaseUrl,
     logger,
   });
-  return taskArn;
 }
 
-function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
-  const baseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
-  const authToken = (process.env.MERGECREW_INTERNAL_TOKEN ?? '').trim();
+function buildAgentDriverForStep(
+  stepId: string,
+  dispatchToken: string,
+  stepCredential?: string,
+): HttpSandboxDriver {
+  const baseUrl = (
+    process.env.MERGECREW_INTERNAL_API_URL ??
+    process.env.MERGECREW_API_BASE_URL ??
+    process.env.API_BASE_URL ??
+    ''
+  ).trim();
+  // The step's own credential (only valid for this step); the
+  // deployment-wide internal token is the fallback for jobs without one.
+  const authToken = (stepCredential ?? process.env.MERGECREW_INTERNAL_TOKEN ?? '').trim();
   if (!baseUrl) {
     throw new Error(
       'MERGECREW_API_BASE_URL (or API_BASE_URL) is required on the supervisor to drive agent-profile steps',
@@ -362,16 +453,48 @@ function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
   }
   if (!authToken) {
     throw new Error(
-      'MERGECREW_INTERNAL_TOKEN is required on the supervisor to authenticate sandbox-op dispatch',
+      'sandbox-op dispatch needs the step credential (set MERGECREW_STEP_CREDENTIAL_KEY on the orchestrator and API) or MERGECREW_INTERNAL_TOKEN',
     );
   }
-  return new HttpSandboxDriver({ baseUrl, authToken, stepId });
+  return new HttpSandboxDriver({ baseUrl, authToken, dispatchToken, stepId });
 }
 
 // Consumes the V2.af `instance_builtin` profile queue (ADR-0005).
+/**
+ * Runs a step job, or puts it back with a short delay when it is a BYO
+ * step and its org (or all BYO steps together) is at its slot limit, so
+ * other orgs' steps take the slot meanwhile. Moving to delayed doesn't
+ * use up an attempt.
+ */
+async function processStepJob(job: Job, token: string | undefined) {
+  const data = job.data as RunnerStepJob;
+  const executor = data.executor ?? 'local';
+  if (executor === 'local') return handleStepJob(data);
+  const release = orgSlots.tryAcquire(data.organizationId);
+  if (!release) {
+    const delay = SLOT_RETRY_MS + Math.floor(Math.random() * 1_000);
+    logger.info(
+      {
+        stepId: data.stepId,
+        organizationId: data.organizationId,
+        held: orgSlots.held(data.organizationId),
+        delay,
+      },
+      'org-slots: BYO step slot limit reached; retrying shortly',
+    );
+    await job.moveToDelayed(Date.now() + delay, token);
+    throw new DelayedError();
+  }
+  try {
+    return await handleStepJob(data);
+  } finally {
+    release();
+  }
+}
+
 const worker = new Worker(
   'runner.step.instance',
-  async (job: Job) => handleStepJob(job.data as RunnerStepJob),
+  async (job: Job, token?: string) => processStepJob(job, token),
   { connection: conn, concurrency, autorun: true },
 );
 
@@ -381,12 +504,12 @@ const worker = new Worker(
 // confirming no production queues retain backlog under this name.
 const legacyWorker = new Worker(
   'runner.step',
-  async (job: Job) => {
+  async (job: Job, token?: string) => {
     logger.warn(
       { stepId: (job.data as RunnerStepJob)?.stepId },
       'runner.step legacy queue job picked up — upgrading deployment? Remove the bridge worker after one release.',
     );
-    return handleStepJob(job.data as RunnerStepJob);
+    return processStepJob(job, token);
   },
   { connection: conn, concurrency, autorun: true },
 );
@@ -431,6 +554,9 @@ worker.on('failed', (job, err) => {
   }
 });
 
+const ORPHAN_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+let orphanSweepTimer: NodeJS.Timeout | undefined;
+
 const probePort = Number(process.env.RUNNER_HEALTH_PORT ?? 9091);
 const probeServer = startProbeServer({ port: probePort, redis: conn, logger });
 
@@ -448,8 +574,17 @@ driverPromise
           'orphan sandbox sweep failed; continuing startup',
         ),
       );
+      // Keep sweeping while the runner is up: finished sandboxes, and
+      // ones still running past the lifetime bound (their supervisor is
+      // gone).
+      orphanSweepTimer = setInterval(() => {
+        d.purgeOrphans().catch((err) =>
+          logger.warn({ err: err?.message ?? err }, 'periodic orphan sandbox sweep failed'),
+        );
+      }, ORPHAN_SWEEP_INTERVAL_MS);
+      orphanSweepTimer.unref();
     }
-    logger.info({ concurrency, sandboxDriver: d.name }, 'runner started');
+    logger.info({ concurrency, slotLimits, sandboxDriver: d.name }, 'runner started');
   })
   .catch((err) => {
     logger.error({ err: err?.message ?? err }, 'sandbox driver init failed; exiting');
@@ -462,6 +597,7 @@ async function shutdown() {
     await cancelUnsub().catch(() => {});
   }
   probeServer.close();
+  if (orphanSweepTimer) clearInterval(orphanSweepTimer);
   await Promise.all([
     worker.close(),
     legacyWorker.close(),

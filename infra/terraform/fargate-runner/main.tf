@@ -41,7 +41,7 @@ variable "private_subnet_ids" {
 variable "sandbox_image" {
   description = "Default container image (must include the SSM agent — see docs)."
   type        = string
-  default     = "ghcr.io/mergecrew/runner-polyglot:latest"
+  default     = "ghcr.io/mergecrew/runner-polyglot:lts"
 }
 
 variable "task_cpu" {

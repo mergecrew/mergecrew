@@ -74,7 +74,7 @@ function memoryDb() {
         return row;
       },
     },
-    membership: { create: async () => ({}) },
+    membership: { create: async () => ({}), count: async () => 0 },
     auditLogEntry: { create: async () => ({}) },
     runnerAgent: {
       findMany: async () => [],
@@ -148,7 +148,22 @@ function services(db: ReturnType<typeof memoryDb>, organizationId: string) {
     runs: new RunService(
       prisma,
       tenant,
-      { get: () => ({ add }) } as unknown as QueueService,
+      {
+        get: () => ({ add }),
+        connectionHandle: () => ({
+          multi: () => {
+            const c = {
+              incr: () => c,
+              pexpire: () => c,
+              exec: async () => [
+                [null, 1],
+                [null, 1],
+              ],
+            };
+            return c;
+          },
+        }),
+      } as unknown as QueueService,
       {} as EventlogService,
       { emit: jest.fn() } as unknown as TelemetryService,
     ),
@@ -252,8 +267,12 @@ describe('runNow answers with a run or a clear 4xx, never an empty body', () => 
   });
 
   it.each([
-    ['no runner profile configured', 'none', /configure a runner profile/],
-    ['a stale instance_builtin row for an untrusted org', 'instance_builtin', /not trusted for the built-in runner/],
+    ['no runner profile configured', 'none', /connect your own runner/],
+    [
+      'a stale instance_builtin row for an untrusted org',
+      'instance_builtin',
+      /built-in runner isn’t available/,
+    ],
   ])('refuses with a 409 JSON error when there is %s', async (_label, kind, message) => {
     const db = memoryDb();
     const created = await services(db, randomUUID()).orgs.create(USER_A, 'Acme', 'acme');

@@ -15,10 +15,13 @@
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it } from 'vitest';
 import { buildClientForUrl, DEMO_ORG_ID, ensureDemoOrg, isOrgIdTrustedByEnv } from '@mergecrew/db';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { downgradeUntrustedBuiltinProfiles } from '../src/runner-trust.js';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true });
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
 const PREFIX = `demo-trust-${Date.now()}`;
@@ -41,6 +44,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   if (created.length > 0) {
     await prisma.runnerProfile.deleteMany({ where: { organizationId: { in: created } } });
     await prisma.organization.deleteMany({ where: { id: { in: created } } });
@@ -55,7 +59,7 @@ async function kindOf(organizationId: string): Promise<string | undefined> {
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('seeded demo org vs the boot-time trust sweep', () => {
+env.describe('seeded demo org vs the boot-time trust sweep', () => {
   it('a trusted demo org keeps instance_builtin after the sweep', async () => {
     const id = randomUUID();
     created.push(id);
@@ -107,7 +111,7 @@ describe('seeded demo org vs the boot-time trust sweep', () => {
   });
 });
 
-describe('compose trial stack trusts the seeded demo org', () => {
+env.describe('compose trial stack trusts the seeded demo org', () => {
   it('docker-compose.full.yml defaults MERGECREW_OWNER_ORG_ID to DEMO_ORG_ID', () => {
     const compose = readFileSync(
       fileURLToPath(new URL('../../../docker-compose.full.yml', import.meta.url)),

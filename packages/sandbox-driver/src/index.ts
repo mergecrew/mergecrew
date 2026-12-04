@@ -4,6 +4,7 @@ export type {
   SandboxCacheMount,
   SandboxDriver,
   SandboxHandle,
+  SandboxLogger,
   SandboxResources,
   SandboxStartOpts,
 } from './types.js';
@@ -19,9 +20,27 @@ export {
   CONTAINER_WORKSPACE,
   SANDBOX_UID,
   SANDBOX_GID,
+  DEFAULT_SANDBOX_MAX_LIFETIME_MS,
+  dockerCliEnv,
+  effectiveTimeoutMs,
   type DockerDriverOpts,
 } from './docker-driver.js';
+export {
+  clampResources,
+  imageAllowed,
+  parseImagePrefixes,
+  qualifyImageRef,
+  type ClampResult,
+  type SandboxLimits,
+} from './sandbox-limits.js';
 export { chownWorkspaceForSandbox, type ChownLogger } from './workspace-prep.js';
+export {
+  SandboxPolicyError,
+  assertSafeRunArgs,
+  assertValidImageRef,
+  isValidImageRef,
+  type RunArgsPolicy,
+} from './run-args-policy.js';
 export {
   WorkspacePathError,
   SAFE_FS_PINNED_FDS,

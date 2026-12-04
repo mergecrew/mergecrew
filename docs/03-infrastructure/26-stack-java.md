@@ -1,6 +1,6 @@
 # Stack cookbook: Java
 
-Default workspace image: [`ghcr.io/mergecrew/runner-java:21`](22-runner-images.md). Carries Temurin 21 + Maven 3.9 + Gradle 8.
+Default workspace image: [`ghcr.io/mergecrew/runner-java:25`](22-runner-images.md). Carries Temurin 25 (LTS) + Maven 3.10 + Gradle 9.
 
 ## Detection signals
 
@@ -42,7 +42,7 @@ Most Java overrides come from non-standard task names — corporate projects rou
 ```yaml
 # mergecrew.yaml
 runner:
-  image: ghcr.io/mergecrew/runner-java:21
+  image: ghcr.io/mergecrew/runner-java:25
   resources: { cpu: 4, memory: 8Gi, timeout: 30m }
 build:
   commands:
@@ -73,7 +73,7 @@ java temurin-21.0.5+11
 # mergecrew.yaml
 version: 1
 runner:
-  image: ghcr.io/mergecrew/runner-java:21
+  image: ghcr.io/mergecrew/runner-java:25
   resources: { cpu: 4, memory: 4Gi }
 ```
 

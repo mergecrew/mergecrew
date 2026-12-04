@@ -7,8 +7,8 @@ import { FormError } from '@/components/form-error';
 import type { SeedGoalFailure } from '@/app/orgs/[slug]/onboarding/actions';
 
 /**
- * Seed-goal capture, shown as the final wizard card once the five
- * setup steps complete (#493). The free-form text becomes a queued
+ * Seed-goal capture, shown as the final wizard card once the setup
+ * steps complete (#493). The free-form text becomes a queued
  * `IntentInboxItem` that the planner picks up on the next run as
  * `seedGoal`. Without this the first run hits the empty-brief path
  * and the planner asks "what would you like me to do?" — which is the
@@ -39,7 +39,7 @@ export function SeedGoalCard({
   const canSubmit = intentId !== null || goal.trim().length > 0;
 
   return (
-    <Card className="border-emerald-200 bg-emerald-50/50 dark:border-emerald-700/40 dark:bg-emerald-950/30">
+    <Card className="border-positive bg-positive-soft">
       <form
         action={(fd) => {
           setError(null);
@@ -59,10 +59,9 @@ export function SeedGoalCard({
         {intentId && <input type="hidden" name="intentId" value={intentId} />}
         <div className="space-y-1">
           <div className="font-medium">What should mergecrew work on first?</div>
-          <p className="text-sm text-zinc-700 dark:text-zinc-200">
-            Give the agents a concrete first task — one paragraph is enough.
-            Mergecrew&apos;s planner will turn this into a plan, the coder will
-            implement it, and the reviewer will gate it before the PR opens.
+          <p className="text-sm text-ink-2">
+            Give the agents a concrete first task — one paragraph is enough. The agents scope it,
+            implement it and test it, then open a pull request for your review.
           </p>
         </div>
         <label className="block">
@@ -75,9 +74,9 @@ export function SeedGoalCard({
             readOnly={intentId !== null}
             onChange={(e) => setGoal(e.target.value)}
             placeholder="e.g. add a /healthz endpoint and a smoke test that hits it"
-            className="mt-1 w-full rounded border px-2 py-1.5 text-sm dark:bg-zinc-900 dark:border-zinc-700"
+            className="mt-1 w-full border border-hair bg-paper px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
           />
-          <span className="mt-1 block text-xs text-zinc-500">
+          <span className="mt-1 block text-xs text-muted">
             Best results: ask for one small, scoped change rather than a
             quarter-long initiative. Examples: &ldquo;wire prettier into
             CI&rdquo;, &ldquo;convert any-types in src/api to specific
@@ -89,9 +88,9 @@ export function SeedGoalCard({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
             href={`/orgs/${orgSlug}/projects/${projectSlug}`}
-            className="text-sm text-zinc-600 underline hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+            className="text-sm text-ink-2 underline underline-offset-[3px] hover:text-ink"
           >
-            Skip — let the planner explore on its own →
+            Skip — let the agents pick what to work on →
           </Link>
           <Button variant="primary" type="submit" disabled={pending || !canSubmit}>
             {pending ? 'Saving…' : intentId ? 'Try the run again' : 'Save and run'}

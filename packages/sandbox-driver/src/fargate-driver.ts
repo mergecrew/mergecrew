@@ -19,6 +19,7 @@ import type {
   SandboxDriver,
   SandboxHandle,
   SandboxStartOpts,
+  SandboxLogger,
 } from './types.js';
 import { CONTAINER_WORKSPACE } from './docker-driver-constants.js';
 
@@ -90,18 +91,8 @@ export interface FargateDriverOpts {
    * egress through a NAT or a VPC endpoint, never via a direct IGW.
    */
   assignPublicIp?: boolean;
-  logger?: {
-    info: (m: string, meta?: any) => void;
-    warn: (m: string, meta?: any) => void;
-    error: (m: string, meta?: any) => void;
-    /**
-     * Cold-start metric callback (#578 AC). Fired with elapsed ms
-     * between RunTask and the first time the task hit RUNNING. The
-     * operator can wire this to CloudWatch / OTel / Prometheus from
-     * the supervisor's metrics path.
-     */
-    metric?: (name: string, value: number, tags?: Record<string, string>) => void;
-  };
+  /** Its optional `metric` hook receives the cold-start time (#578). */
+  logger?: SandboxLogger;
 }
 
 interface SandboxRecord {
@@ -171,11 +162,14 @@ export class FargateDriver implements SandboxDriver {
     this.logger?.metric?.('fargate.cold_start_ms', coldStartMs, {
       runId: opts.runId,
     });
-    this.logger?.info('fargate sandbox started', {
-      runId: opts.runId,
-      taskArn,
-      coldStartMs,
-    });
+    this.logger?.info(
+      {
+        runId: opts.runId,
+        taskArn,
+        coldStartMs,
+      },
+      'fargate sandbox started',
+    );
 
     this.records.set(taskArn, { taskArn, startedAt });
     return {

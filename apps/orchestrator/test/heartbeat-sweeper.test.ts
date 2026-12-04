@@ -15,19 +15,22 @@
  * failed so the workflow can advance instead of stalling.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue, QueueEvents } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { HeartbeatSweeper } from '../src/heartbeat-sweeper.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `hb-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 const eventlogStub = { emit: async () => undefined } as unknown as Eventlog;
 
 interface Seed {
@@ -120,13 +123,15 @@ async function cleanupOrg(organizationId: string) {
 }
 
 const seeds: Seed[] = [];
-const runnerQueue = new Queue('runner.step.instance', { connection: conn });
+const runnerQueue = env.when(() => new Queue('runner.step.instance', { connection: conn }));
 
 beforeAll(async () => {
+  if (!env.ready) return;
   await runnerQueue.obliterate({ force: true }).catch(() => {});
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) {
     await cleanupOrg(s.organizationId).catch(() => {});
   }
@@ -135,7 +140,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('HeartbeatSweeper', () => {
+env.describe('HeartbeatSweeper', () => {
   it('re-enqueues a step whose heartbeat went stale', async () => {
     const seed = await seedRunningStep({
       slug: 're',

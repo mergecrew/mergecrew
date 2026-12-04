@@ -17,6 +17,10 @@
  * Token is hashed at the server (ADR-0004); the agent only ever
  * holds the plaintext bearer to attach as `Authorization: Bearer
  * <token>`.
+ *
+ * Agents launched per step (GitHub Actions, Fargate BYO) are given a
+ * one-time exchange code (`mcx_…`) in place of a token. The poller
+ * trades it for its token at startup (see `exchangeCodeForToken`).
  */
 export interface AgentConfig {
   /**
@@ -121,7 +125,7 @@ export function resolveAgentConfig({ argv, env, hostname }: ResolveArgs): AgentC
  */
 export function tokenPrefix(token: string): string {
   if (!token) return '<unset>';
-  const m = token.match(/^(mca_[a-z0-9-]+_[A-Z0-9]{1,6})/i);
+  const m = token.match(/^(mc[ax]_[a-z0-9-]+_[A-Z0-9]{1,6})/i);
   if (m && m[1]) return m[1];
   return token.length <= 8 ? '****' : `${token.slice(0, 4)}…${token.slice(-2)}`;
 }

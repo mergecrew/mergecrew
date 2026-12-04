@@ -10,6 +10,13 @@ import {
 } from '@mergecrew/sandbox-driver';
 import type { AgentConfig } from './config.js';
 import type { Logger } from './logger.js';
+import {
+  OpVerificationError,
+  OpVerifier,
+  isSafeId,
+  sanitizeStartOpts,
+  type SignedOpWire,
+} from './op-verifier.js';
 
 /**
  * Agent-side executor for the V2.ag BYO step (ADR-0009 step 3).
@@ -30,6 +37,11 @@ import type { Logger } from './logger.js';
  * The agent does NOT report step events / outcome — those are now
  * the supervisor's responsibility (the supervisor runs `runStep` and
  * the agent is just its sandbox).
+ *
+ * Every op must carry the API's signature for this step (see
+ * `op-verifier.ts`); unsigned, mis-signed, replayed or foreign-step ops
+ * are refused without running. `start` never mounts host paths it was
+ * sent.
  */
 
 interface OpEnvelope {
@@ -38,11 +50,8 @@ interface OpEnvelope {
   args: unknown;
 }
 
-interface PollOpsResponse {
+interface PollOpsResponse extends SignedOpWire {
   kind: 'idle' | 'op';
-  opId?: string;
-  op?: string;
-  args?: unknown;
 }
 
 const MAX_CONSECUTIVE_IDLES = 5;
@@ -58,25 +67,49 @@ export interface SandboxOpsLoopDeps {
    */
   token: string;
   stepId: string;
+  /** Key (base64url) that verifies this step's ops; from `/poll`. */
+  opsKey: string;
   logger: Logger;
   isStopped: () => boolean;
 }
 
 export async function runSandboxOpsLoop(deps: SandboxOpsLoopDeps): Promise<void> {
   const { cfg, token, stepId, logger, isStopped } = deps;
+  let verifier: OpVerifier;
+  try {
+    verifier = new OpVerifier(stepId, deps.opsKey);
+  } catch (err) {
+    logger.error(
+      { stepId, err: err instanceof Error ? err.message : err },
+      'agent: job has no valid ops key (API too old?); refusing the step',
+    );
+    return;
+  }
   const driver = await buildLocalDriver(cfg);
   let handle: SandboxHandle | null = null;
   let idles = 0;
 
   try {
     while (!isStopped() && idles < MAX_CONSECUTIVE_IDLES) {
-      const popped = await pollNextOp(cfg, token, stepId, logger);
-      if (popped === 'busy') continue;
-      if (!popped) {
+      const wire = await pollNextOp(cfg, token, stepId, logger);
+      if (wire === 'busy') continue;
+      if (!wire) {
         idles++;
         continue;
       }
       idles = 0;
+
+      let popped: OpEnvelope;
+      try {
+        popped = verifier.verify(wire);
+      } catch (err) {
+        if (!(err instanceof OpVerificationError)) throw err;
+        logger.warn(
+          { stepId, opId: wire.opId, op: wire.op, err: err.message },
+          'agent: refused a sandbox op that failed verification',
+        );
+        continue;
+      }
 
       // Supervisor-emitted exit signal (V2.ag step 4). The supervisor
       // pushes this in a finally block after runStep returns, so the
@@ -144,16 +177,13 @@ export async function executeOp(
   logger.debug({ op, opId: envelope.opId }, 'agent: executing op');
 
   if (op === 'start') {
-    const opts = args as SandboxStartOpts;
-    // The supervisor's workspacePath is its own host path; rewrite to
-    // an agent-local dir per ADR-0009 (step 4 will land repo bootstrap
-    // via driver.exec instead of host-side fs ops). For now the agent
-    // creates a fresh dir so driver.start has something to mount.
-    const agentLocal = await ensureAgentWorkspace(opts.runId);
-    const started = await driver.start({
-      ...opts,
-      workspacePath: agentLocal,
-    });
+    const runId = (args as Partial<SandboxStartOpts> | null)?.runId;
+    if (!isSafeId(runId)) throw new Error('start: invalid runId');
+    // The supervisor's workspacePath is its own host path; the agent
+    // always uses its own per-run dir, and drops cache mounts and any
+    // other option that would bind a host path into the sandbox.
+    const agentLocal = await ensureAgentWorkspace(runId);
+    const started = await driver.start(sanitizeStartOpts(args, agentLocal));
     return started;
   }
 
@@ -199,7 +229,7 @@ async function pollNextOp(
   token: string,
   stepId: string,
   logger: Logger,
-): Promise<OpEnvelope | null | 'busy'> {
+): Promise<SignedOpWire | null | 'busy'> {
   const url = new URL('/v1/runner-agent/sandbox-ops-poll', cfg.apiUrl).toString();
   const res = await fetch(url, {
     method: 'POST',
@@ -229,8 +259,9 @@ async function pollNextOp(
   }
   const body = (await res.json()) as PollOpsResponse;
   if (body.kind === 'idle') return null;
-  if (!body.opId || !body.op) return null;
-  return { opId: body.opId, op: body.op, args: body.args };
+  if (!body.op) return null;
+  const { kind: _kind, ...wire } = body;
+  return wire;
 }
 
 async function postOpResult(

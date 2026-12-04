@@ -26,32 +26,27 @@ export type ProfileKind =
   | 'github_actions';
 
 export const KIND_LABEL: Record<ProfileKind, string> = {
-  none: 'None',
-  instance_builtin: 'Instance built-in',
-  agent: 'BYO agent',
-  fargate_byo: 'AWS Fargate (your account)',
-  github_actions: 'GitHub Actions',
+  none: 'No runner connected',
+  instance_builtin: 'Built-in runner',
+  agent: 'Your own runner (self-hosted)',
+  fargate_byo: 'AWS Fargate in your account',
+  github_actions: 'GitHub Actions in your repo',
 };
 
 export const KIND_DESC: Record<ProfileKind, string> = {
-  none: 'Runs are blocked until you pick a runner profile.',
+  none: "Runs can't start until you connect a runner. Most teams start with their own runner: one container on any machine with Docker.",
   instance_builtin:
-    "Use the deployment's built-in runner. Available only to orgs the operator has trusted (MERGECREW_TRUSTED_ORG_IDS).",
+    "Runs on this Mergecrew deployment's own machines. Only available to organizations the deployment has enabled it for.",
   agent:
-    'Run the `mergecrew/runner-agent` container on your own machine or cloud account. The agent pulls jobs over HTTPS and executes them locally.',
+    'Run the Mergecrew runner container on your own machine or cloud account. It pulls jobs from Mergecrew over HTTPS and runs them locally; nothing connects in to your machine.',
   fargate_byo:
-    'Execute steps as ECS tasks in your own AWS account via STS role assumption. No long-lived AWS keys are stored.',
+    'Run each step as a task in your own AWS account, through a role Mergecrew assumes. No long-lived AWS keys are stored.',
   github_actions:
-    'Dispatch steps to a workflow_dispatch trigger in a repo you own. The agent runs inside a GitHub-hosted runner; you pay for nothing on the deployment side.',
+    'Run each step as a workflow run in a GitHub repo you own, on GitHub-hosted runners billed to your GitHub account.',
 };
 
-const ALL_KINDS: ProfileKind[] = [
-  'none',
-  'instance_builtin',
-  'agent',
-  'fargate_byo',
-  'github_actions',
-];
+/** Choices, most common first. "No runner" is a state, not a choice. */
+const CHOICES: ProfileKind[] = ['agent', 'github_actions', 'fargate_byo', 'instance_builtin'];
 
 interface ProfileShape {
   kind: ProfileKind;
@@ -80,13 +75,18 @@ export function RunnerKindPicker({
   trustPolicySnippet: string;
 }) {
   const [selectedKind, setSelectedKind] = useState<ProfileKind>(profile.kind);
+  // The built-in runner is only offered where it can be used (or is
+  // already set, so the current choice stays visible).
+  const kinds = CHOICES.filter(
+    (k) => k !== 'instance_builtin' || profile.isTrustedForInstanceBuiltin || profile.kind === k,
+  );
 
   return (
     <div className="space-y-3 text-sm">
       <input type="hidden" name="slug" value={slug} />
 
       <div className="space-y-2">
-        {ALL_KINDS.map((k) => {
+        {kinds.map((k) => {
           const disabled =
             k === 'instance_builtin' && !profile.isTrustedForInstanceBuiltin;
           return (
@@ -115,8 +115,8 @@ export function RunnerKindPicker({
                 <div className="font-medium">
                   {KIND_LABEL[k]}
                   {disabled && (
-                    <span className="ml-2 text-xs text-zinc-500">
-                      (not trusted — contact operator)
+                    <span className="ml-2 text-xs text-muted">
+                      (not available for this organization)
                     </span>
                   )}
                 </div>
@@ -127,20 +127,15 @@ export function RunnerKindPicker({
         })}
       </div>
 
-      <details
-        open={selectedKind === 'agent'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          BYO agent setup (required for the <code>agent</code> kind)
-        </summary>
+      <details open={selectedKind === 'agent'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">Self-hosted runner setup</summary>
         <div className="mt-2 space-y-3">
           <p>
-            Run the <code>mergecrew/runner-agent</code> container on any host with
-            Docker and outbound HTTPS — AWS EC2, GCP / Hetzner / Linode / DO VM,
-            on-prem, homelab, or even an existing GitHub Actions self-hosted runner
-            box. The agent pulls jobs over long-poll and executes them locally; the
-            deployment opens <strong>no inbound connection</strong> to your host.
+            Run the Mergecrew runner container (<code>ghcr.io/mergecrew/runner-agent</code>, for
+            amd64 and arm64) on any host with Docker and outbound HTTPS — AWS EC2, GCP / Hetzner /
+            Linode / DO VM, on-prem, homelab, or even an existing GitHub Actions self-hosted runner
+            box. The agent pulls jobs over long-poll and executes them locally; the deployment opens{' '}
+            <strong>no inbound connection</strong> to your host.
           </p>
 
           <div className="rounded border border-accent/30 bg-accent/5 p-2 text-ink">
@@ -162,7 +157,7 @@ export function RunnerKindPicker({
 
           <ol className="list-decimal space-y-2 pl-4">
             <li>
-              Pick <strong>BYO agent</strong> above and click <strong>Save</strong>.
+              Pick <strong>{KIND_LABEL.agent}</strong> above and click <strong>Save</strong>.
             </li>
             <li>
               Go to{' '}
@@ -192,9 +187,8 @@ export function RunnerKindPicker({
               </pre>
             </li>
             <li>
-              Within ~30 seconds the agent shows up under <strong>Enrolled agents</strong>{' '}
-              below with an <em>online</em> badge. New runs for this org will
-              dispatch to it.
+              Within ~30 seconds the runner shows up under <strong>Enrolled agents</strong> below
+              with an <em>online</em> badge, and runs for this org can start.
             </li>
           </ol>
 
@@ -218,20 +212,15 @@ export function RunnerKindPicker({
               href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
               className="text-accent underline-offset-[3px] hover:underline"
             >
-              34-runner-agent.md
+              Self-hosted runner guide
             </Link>{' '}
-            (network posture, troubleshooting, systemd unit).
+            (Docker Compose, network posture, troubleshooting).
           </p>
         </div>
       </details>
 
-      <details
-        open={selectedKind === 'fargate_byo'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          Fargate-BYO configuration (required for the <code>fargate_byo</code> kind)
-        </summary>
+      <details open={selectedKind === 'fargate_byo'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">AWS Fargate setup</summary>
         <div className="mt-2 space-y-2">
           <label className="block">
             <span>AWS role ARN</span>
@@ -321,13 +310,8 @@ export function RunnerKindPicker({
         </div>
       </details>
 
-      <details
-        open={selectedKind === 'github_actions'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          GitHub Actions configuration (required for the <code>github_actions</code> kind)
-        </summary>
+      <details open={selectedKind === 'github_actions'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">GitHub Actions setup</summary>
         <div className="mt-2 space-y-2">
           <label className="block">
             <span>Repo (owner/repo)</span>
@@ -369,7 +353,7 @@ export function RunnerKindPicker({
             />
           </label>
           <p className="text-zinc-500">
-            Dispatch flow: supervisor mints a per-step agent token, calls{' '}
+            Dispatch flow: supervisor mints a one-time code for a per-step agent, calls{' '}
             <code>workflow_dispatch</code> on the repo with{' '}
             <code>mergecrewStepId</code>, <code>mergecrewAgentToken</code>, and{' '}
             <code>mergecrewApiUrl</code> as inputs. The workflow runs{' '}

@@ -22,7 +22,7 @@ function makeService(row: { monthlySpendCapUsd: number | null; monthlySpendCapDi
     },
     llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: spent } }) },
     auditLogEntry: { create: async (args: any) => void audit.push(args.data) },
-    membership: { create: async () => ({}) },
+    membership: { create: async () => ({}), count: async () => 0 },
     runnerProfile: { create: async () => ({}) },
   };
   const run = async (_id: string | ((db: any) => Promise<unknown>), fn?: (db: any) => Promise<unknown>) =>
@@ -115,7 +115,7 @@ describe('OrgService monthly spend limit (#888)', () => {
             return { id: ORG_ID, ...args.data };
           },
         },
-        membership: { create: async () => ({}) },
+        membership: { create: async () => ({}), count: async () => 0 },
         runnerProfile: { create: async () => ({}) },
       });
     await svc.create('u1', 'Acme', 'acme').catch(() => undefined);

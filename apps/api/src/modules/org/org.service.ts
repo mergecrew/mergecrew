@@ -3,10 +3,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   ConflictError,
   ForbiddenError,
+  MergecrewError,
   NotFoundError,
   ValidationError,
+  effectiveOrgConcurrencyCap,
+  maxOrgsPerUser,
   normalizeSlug,
+  onboardingStepLabel,
+  orgConcurrencyCapMax,
+  orgCreatesPerHour,
   slugProblem,
+  type OnboardingStepKey,
   type OrgRole,
 } from '@mergecrew/domain';
 import {
@@ -75,6 +82,22 @@ export interface LandingTarget {
   reason: 'last_visit' | 'recent_activity' | 'first_org' | 'no_orgs';
 }
 
+export interface OnboardingStep {
+  key: OnboardingStepKey;
+  label: string;
+  status: 'complete' | 'pending';
+  actionUrl: string;
+  /** Why a configured-but-pending step isn't done yet (LLM, runner). */
+  blocker?: { code: string; message: string } | null;
+}
+
+export interface OnboardingState {
+  steps: OnboardingStep[];
+  complete: boolean;
+  /** The project the project steps evaluate and the wizard edits (oldest non-demo). */
+  project: { slug: string; name: string } | null;
+}
+
 function orgSlugTaken(slug: string): ConflictError {
   return new ConflictError(`The organization slug "${slug}" is already taken. Pick another slug.`, {
     field: 'slug',
@@ -123,6 +146,7 @@ export class OrgService {
     slug: string,
     opts: { includeDemo?: boolean } = {},
   ) {
+    await this.assertCanCreateOrg(userId);
     const trimmedName = typeof name === 'string' ? name.trim() : '';
     if (!trimmedName) throw new ValidationError('Enter an organization name.', { field: 'name' });
     const slugged = normalizeSlug(typeof slug === 'string' ? slug : '');
@@ -184,6 +208,42 @@ export class OrgService {
     // affect the create return path.
     void this.telemetry.emit(org.id, 'org.created', {});
     return { id: org.id, slug: org.slug, name: org.name, role: 'owner' as const };
+  }
+
+  /**
+   * Per-user limits on org creation: at most `maxOrgsPerUser()` owned
+   * orgs (403 ORG_LIMIT_REACHED) and `orgCreatesPerHour()` new ones per
+   * hour (429 RATE_LIMITED). Ownership is counted, so being invited into
+   * other orgs doesn't use up the allowance.
+   */
+  private async assertCanCreateOrg(userId: string): Promise<void> {
+    const max = maxOrgsPerUser();
+    const owned = await this.prisma.withSystem((tx) =>
+      tx.membership.count({
+        where: { userId, role: 'owner', organization: { deletedAt: null } },
+      }),
+    );
+    if (owned >= max) {
+      throw new MergecrewError(
+        'ORG_LIMIT_REACHED',
+        `You already own ${owned} organizations, the most allowed per account (${max}).`,
+        { max },
+        403,
+      );
+    }
+    const perHour = orgCreatesPerHour();
+    const since = new Date(Date.now() - 60 * 60_000);
+    const recent = await this.prisma.withSystem((tx) =>
+      tx.membership.count({ where: { userId, role: 'owner', createdAt: { gt: since } } }),
+    );
+    if (recent >= perHour) {
+      throw new MergecrewError(
+        'RATE_LIMITED',
+        `Too many new organizations in the last hour (limit ${perHour}). Try again later.`,
+        { retryAfterMs: 60 * 60_000 },
+        429,
+      );
+    }
   }
 
   /**
@@ -676,10 +736,43 @@ export class OrgService {
     return { enabled, installId };
   }
 
+  /**
+   * The org's stored concurrency cap, what the orchestrator enforces,
+   * and the ceiling for this org (null when the org is trusted and has
+   * none). For untrusted orgs 0 means "the ceiling", never unlimited.
+   */
+  async getConcurrencyCap() {
+    const t = this.tenant.require();
+    const org = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.organization.findUnique({
+        where: { id: t.organizationId },
+        select: { orgConcurrencyCap: true },
+      }),
+    );
+    if (!org) throw new NotFoundError();
+    const trusted = isTrustedOrgId(t.organizationId);
+    return {
+      orgConcurrencyCap: org.orgConcurrencyCap,
+      effectiveCap: effectiveOrgConcurrencyCap(org.orgConcurrencyCap, t.organizationId),
+      maxCap: trusted ? null : orgConcurrencyCapMax(),
+    };
+  }
+
   async updateConcurrencyCap(orgConcurrencyCap: number) {
     const t = this.tenant.require();
     if (!Number.isInteger(orgConcurrencyCap) || orgConcurrencyCap < 0) {
-      throw new ValidationError('orgConcurrencyCap must be a non-negative integer (0 = unlimited)');
+      throw new ValidationError(
+        'orgConcurrencyCap must be a non-negative integer (0 = the deployment limit)',
+      );
+    }
+    if (!isTrustedOrgId(t.organizationId)) {
+      const max = orgConcurrencyCapMax();
+      if (orgConcurrencyCap > max) {
+        throw new ValidationError(
+          `orgConcurrencyCap can be at most ${max} on this deployment (0 uses ${max})`,
+          { max },
+        );
+      }
     }
     return this.prisma.withTenant(t.organizationId, (tx) =>
       tx.organization.update({
@@ -978,7 +1071,11 @@ export class OrgService {
    * doesn't mark per-project steps complete.
    *
    * Steps:
-   *   - llm_provider:       any LlmProvider on the org
+   *   - llm_provider:       a provider exists and run readiness has no
+   *                         LLM blocker (a usable key, a routable model)
+   *   - runner_profile:     run readiness has no runner blocker (a
+   *                         self-hosted runner has checked in, or the
+   *                         built-in runner is allowed)
    *   - first_project:      any non-demo Project on the org
    *   - connected_repo:     the first non-demo project has a ConnectedRepo
    *   - deploy_target:      that same project has a dev DeployTarget
@@ -986,58 +1083,46 @@ export class OrgService {
    *                         row (kind = deferred counts as complete)
    *
    * Note: the lifecycle template step was dropped — project creation
-   * auto-applies `generic-careful` (#480), so the step was just dead
+   * auto-applies the `roster` template (#480), so the step was just dead
    * checked chrome. Users who want to customize do so from Settings →
    * Lifecycle where the template switcher lives.
    */
-  async onboarding(orgSlug: string): Promise<{
-    steps: Array<{
-      key:
-        | 'llm_provider'
-        | 'runner_profile'
-        | 'first_project'
-        | 'connected_repo'
-        | 'deploy_target'
-        | 'promotion_strategy';
-      label: string;
-      status: 'complete' | 'pending';
-      actionUrl: string;
-    }>;
-    complete: boolean;
-  }> {
+  async onboarding(orgSlug: string): Promise<OnboardingState> {
     const t = this.tenant.require();
     const data = await this.prisma.withTenant(t.organizationId, async (tx) => {
       const llm = await tx.llmProvider.count({ where: { organizationId: t.organizationId } });
-      // Runner profile lives in the system schema (cross-tenant table
-      // with RLS). Anything other than 'none' counts as "configured" —
-      // the operator picked a substrate. Per-kind connection state
-      // (agent online, fargate role validated, etc.) is intentionally
-      // not part of this gate yet — keep the checklist row simple and
-      // let operators land on /settings/runner to finish.
-      const runnerProfile = await tx.runnerProfile.findUnique({
-        where: { organizationId: t.organizationId },
-        select: { kind: true },
-      });
-      const runnerConfigured =
-        runnerProfile && runnerProfile.kind !== 'none' ? true : false;
       // Order projects by createdAt asc, then pick the first non-demo.
       // The seeded demo (#437) ships either pre-wired (MERGECREW_DEMO_MODE)
       // or read-only (per-org createOrg seed); leaving it in would mark
-      // steps complete and hide the wizard.
+      // steps complete and hide the wizard. The wizard edits this same
+      // project: it's returned as `project` (#872).
       const projects = await tx.project.findMany({
         where: { organizationId: t.organizationId, deletedAt: null, demo: false },
         orderBy: { createdAt: 'asc' },
         select: {
           id: true,
           slug: true,
+          name: true,
           connectedRepo: { select: { id: true } },
           deployTargets: { select: { kind: true }, where: { kind: 'dev' } },
           promotionStrategy: { select: { kind: true } },
         },
         take: 1,
       });
-      return { llm, runnerConfigured, project: projects[0] ?? null };
+      return { llm, project: projects[0] ?? null };
     });
+    // The LLM and runner steps complete only when runs could actually use
+    // them (#871): the same readiness check Run now and the scheduler use.
+    // A provider without a usable key or a routable model, a runner
+    // profile that isn't set, or a self-hosted runner that has never
+    // checked in all keep their step pending, with the reason.
+    const readiness = await orgRunReadiness(this.prisma, t.organizationId);
+    const firstBlocker = (area: string) => readiness?.blockers.find((b) => b.area === area) ?? null;
+    const llmBlocker = firstBlocker('llm');
+    const runnerBlocker = firstBlocker('runner');
+    const hasProvider = data.llm > 0;
+    const blockerOf = (b: { code: string; message: string } | null) =>
+      b ? { code: b.code, message: b.message } : null;
 
     const projectPath = data.project ? `/orgs/${orgSlug}/projects/${data.project.slug}` : null;
     // Every step's destination is a page outside the wizard. Tag each
@@ -1053,32 +1138,34 @@ export class OrgService {
     const steps = [
       {
         key: 'llm_provider' as const,
-        label: 'Add an LLM provider',
-        status: data.llm > 0 ? ('complete' as const) : ('pending' as const),
+        label: onboardingStepLabel('llm_provider'),
+        status: hasProvider && !llmBlocker ? ('complete' as const) : ('pending' as const),
+        blocker: hasProvider ? blockerOf(llmBlocker) : null,
         actionUrl: `/orgs/${orgSlug}/settings?${returnTo}#llm`,
       },
       {
         key: 'runner_profile' as const,
-        label: 'Configure a runner profile',
-        status: data.runnerConfigured ? ('complete' as const) : ('pending' as const),
+        label: onboardingStepLabel('runner_profile'),
+        status: readiness && !runnerBlocker ? ('complete' as const) : ('pending' as const),
+        blocker: blockerOf(runnerBlocker),
         actionUrl: `/orgs/${orgSlug}/settings/runner?${returnTo}`,
       },
       {
         key: 'first_project' as const,
-        label: 'Create your first project',
+        label: onboardingStepLabel('first_project'),
         status: data.project ? ('complete' as const) : ('pending' as const),
         actionUrl: `/orgs/${orgSlug}/projects/new?${returnTo}`,
       },
       {
         key: 'connected_repo' as const,
-        label: 'Connect a repo',
+        label: onboardingStepLabel('connected_repo'),
         status:
           data.project && data.project.connectedRepo ? ('complete' as const) : ('pending' as const),
         actionUrl: projectSettingsUrl,
       },
       {
         key: 'deploy_target' as const,
-        label: 'Add a dev deploy target',
+        label: onboardingStepLabel('deploy_target'),
         status:
           data.project && data.project.deployTargets.length > 0
             ? ('complete' as const)
@@ -1087,7 +1174,7 @@ export class OrgService {
       },
       {
         key: 'promotion_strategy' as const,
-        label: 'Set the prod promotion strategy',
+        label: onboardingStepLabel('promotion_strategy'),
         // Row existence is enough — `deferred` counts as complete so the
         // wizard can advance (#470). The promote digest (#472) reads the
         // kind to decide whether to render the Promote button or a
@@ -1099,6 +1186,10 @@ export class OrgService {
         actionUrl: projectSettingsUrl,
       },
     ];
-    return { steps, complete: steps.every((s) => s.status === 'complete') };
+    return {
+      steps,
+      complete: steps.every((s) => s.status === 'complete'),
+      project: data.project ? { slug: data.project.slug, name: data.project.name } : null,
+    };
   }
 }

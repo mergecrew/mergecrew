@@ -60,6 +60,7 @@ import {
   estimateUsd,
   priceFor,
   promptTokens,
+  normalizePreferenceOrder,
   providerConfigFromRow,
   type LlmProfile,
 } from '@mergecrew/llm';
@@ -165,6 +166,12 @@ import { clampSandboxResources, resolveSandboxResources, sandboxLimitsFromEnv } 
 import { maybeRunMiseInstall } from './mise-install.js';
 import { maybeBuildDevcontainer } from './devcontainer-build.js';
 import { maybeRunSetup } from './setup-script.js';
+import { guardSandboxes } from './sandbox-guard.js';
+import {
+  stepCredentialClientFor,
+  usesBrokeredSecrets,
+  type StepSecrets,
+} from './step-credentials.js';
 import { resolveCacheMounts } from './cache-mounts.js';
 
 interface StepArgs {
@@ -198,9 +205,51 @@ interface StepArgs {
    * agent).
    */
   executor?: 'local' | 'agent';
+  /**
+   * Step-scoped credential minted by the orchestrator. Traded with the
+   * API for this step's decrypted secrets and GitHub installation tokens
+   * when the runner holds no KMS master key / App private key.
+   */
+  stepCredential?: string;
 }
 
+/**
+ * Run one agent step. Every sandbox the step starts is stopped when the
+ * step ends, however it ends: the normal path stops its own sandbox, and
+ * the guard stops anything still running after an early return or an
+ * exception.
+ */
 export async function runStep(args: StepArgs): Promise<StepOutcome> {
+  const guard = guardSandboxes(args.driver, (handle, err) =>
+    args.logger.warn(
+      {
+        event: 'runner.sandbox_stop_failed',
+        stepId: args.stepId,
+        sandbox: handle.id,
+        err: (err as Error)?.message ?? err,
+      },
+      'sandbox stop failed after the step ended',
+    ),
+  );
+  try {
+    return await runStepInner({ ...args, driver: guard.driver });
+  } finally {
+    const leftover = guard.live();
+    if (leftover.length > 0) {
+      args.logger.warn(
+        {
+          event: 'runner.sandbox_stopped_by_guard',
+          stepId: args.stepId,
+          sandboxes: leftover.map((h) => h.id),
+        },
+        'stopping sandboxes the step left running',
+      );
+      await guard.stopAll();
+    }
+  }
+}
+
+async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const { organizationId, projectId, runId, workflowRunId, stepId, agentRef, eventlog, logger, cancellation, driver } = args;
   const executor = args.executor ?? 'local';
 
@@ -308,6 +357,20 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     );
   }
 
+  // Tenant secrets. Without KMS_MASTER_KEY in this process (the
+  // production split) they come decrypted from the API, for this step
+  // only, against the step credential.
+  const credentialClient = stepCredentialClientFor(stepId, args.stepCredential);
+  let brokered: StepSecrets | undefined;
+  if (usesBrokeredSecrets()) {
+    if (!credentialClient) {
+      throw new Error(
+        'runner has no KMS_MASTER_KEY and this step has no step credential (or MERGECREW_INTERNAL_API_URL / API_BASE_URL is unset); set MERGECREW_STEP_CREDENTIAL_KEY on the API and orchestrator',
+      );
+    }
+    brokered = await credentialClient.secrets();
+  }
+
   const llmProviders = await withTenant(organizationId, (tx) =>
     tx.llmProvider.findMany({ where: { organizationId } }),
   );
@@ -320,7 +383,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // closed instead of using this host's ambient AWS credentials.
   const registry = new ProviderRegistry(
     llmProviders.map((p) => ({
-      ...providerConfigFromRow(p, decryptDevOnly),
+      ...providerConfigFromRow(
+        p,
+        brokered ? () => brokered!.llmProviders[p.id] ?? '' : decryptDevOnly,
+      ),
       capabilityOverrides: undefined,
     })),
   );
@@ -330,7 +396,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     ? {
         id: profiles[0].id,
         name: profiles[0].name,
-        preferenceOrder: profiles[0].preferenceOrder as string[],
+        // Rows written by older bootstrap scripts hold { providerId, modelId }
+        // objects; the router only reads "<providerId>/<modelId>" strings.
+        preferenceOrder: normalizePreferenceOrder(profiles[0].preferenceOrder),
         capabilityRouting: profiles[0].capabilityRouting as Record<string, ModelCapability>,
       }
     : { id: 'default', name: 'default', preferenceOrder: [], capabilityRouting: {} };
@@ -470,6 +538,16 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const intake = intakePolicyForRun(runId, intakeTarget?.config);
   if (ghCreds) {
     vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation, trustPolicy: intake });
+  } else if (credentialClient) {
+    // No App private key here: installation tokens are minted by the API,
+    // scoped to this project's connected repository.
+    vcs = createBoundGitHubProvider({
+      appId: process.env.GITHUB_APP_ID?.trim() || 'api-minted',
+      privateKey: '',
+      mintInstallationToken: (req) => credentialClient.mintInstallationToken(req),
+      authorizeInstallation,
+      trustPolicy: intake,
+    });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -783,7 +861,11 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         where: { projectId, name: TRACKER_TOKEN_SECRET },
       }),
     );
-    const storedToken = tokenRow ? decryptDevOnly(tokenRow.ciphertext) : null;
+    const storedToken = brokered
+      ? (brokered.projectSecrets[TRACKER_TOKEN_SECRET] ?? null)
+      : tokenRow
+        ? decryptDevOnly(tokenRow.ciphertext)
+        : null;
     // Decrypted tenant secret: outbound text containing it is refused.
     registerKnownSecret(storedToken);
     if (trackerTarget.adapterId === 'github-issues') {
@@ -849,8 +931,13 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
         where: { projectId, name: ERROR_TRACKER_TOKEN_SECRET },
       }),
     );
-    if (tokenRow && errorTarget.adapterId === 'sentry') {
-      const token = decryptDevOnly(tokenRow.ciphertext);
+    const errorToken = brokered
+      ? brokered.projectSecrets[ERROR_TRACKER_TOKEN_SECRET]
+      : tokenRow
+        ? decryptDevOnly(tokenRow.ciphertext)
+        : undefined;
+    if (errorToken && errorTarget.adapterId === 'sentry') {
+      const token = errorToken;
       registerKnownSecret(token);
       const cfg = errorTarget.config as { org?: string; project?: string };
       if (cfg.org && cfg.project) {
@@ -2011,10 +2098,8 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // leak across BullMQ jobs in this process.
   unregisterCancellation?.();
   // Tear the sandbox down. No-op for ProcessDriver; for container drivers
-  // (#557) this removes the per-run container. #557 will also need to
-  // wrap the whole step in try/finally so early-return paths still call
-  // stop() — for now we accept the leak risk because ProcessDriver has
-  // no state to leak.
+  // (#557) this removes the per-run container. Early returns and
+  // exceptions are covered by the guard in `runStep`.
   await driver.stop(sandbox).catch((err: any) =>
     logger.warn({ runId, err: err?.message ?? err }, 'sandbox stop failed'),
   );
@@ -2027,9 +2112,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
 }
 
 /**
- * Decrypt-on-read helper. In production the runner asks the API for a short-
- * lived plaintext per call. For V1 monorepo simplicity we re-implement the
- * envelope decryption inline using the same KMS_MASTER_KEY.
+ * Local decrypt, for runners that hold KMS_MASTER_KEY (local development,
+ * deployments without step credentials). Production runners get the
+ * plaintext from the API per step instead (`step-credentials.ts`).
  */
 function decryptDevOnly(blob: Uint8Array): string {
   const v = process.env.KMS_MASTER_KEY ?? '';

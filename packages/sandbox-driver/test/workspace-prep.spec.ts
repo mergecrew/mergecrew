@@ -26,7 +26,7 @@ describe('chownWorkspaceForSandbox', () => {
       spy.mockRestore();
     }
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]![0]).toMatch(/CAP_CHOWN/);
+    expect(warn.mock.calls[0]![1]).toMatch(/CAP_CHOWN/);
   });
 
   it('warns and returns when chown is denied (EACCES)', async () => {

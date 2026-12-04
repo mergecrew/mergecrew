@@ -4,6 +4,7 @@ import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, LinkButton, StatusDot, Chip, PageHead, Tile } from '@/components/ui';
 import { OnboardingChecklist } from '@/components/onboarding-checklist';
+import { projectChecklist } from '@/lib/project-checklist';
 import { DemoProjectTour } from '@/components/demo-project-tour';
 import { PromoteDigest, type DigestChangeset } from '@/components/promote-digest';
 import type { PromoteRunSnapshot } from './settings/settings-actions';
@@ -16,13 +17,7 @@ import { RunNowForm } from '@/components/run-now-button';
 import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
 import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
-import {
-  blockerHref,
-  projectStatusTile,
-  runNowDisabledReason,
-  sentence,
-  type RunReadiness,
-} from '@/lib/run-readiness';
+import { projectStatusTile, runNowDisabledReason, type RunReadiness } from '@/lib/run-readiness';
 
 type Project = {
   id: string;
@@ -79,58 +74,62 @@ export default async function ProjectOverview({
   const { slug, projectSlug } = await params;
   const session = await requireSession();
 
-  const [project, runsRes, changesetsRes, approvalsRes, schedule, orgOnboardingRes, digestRes, orgRes, spendLimitRes] =
-    await Promise.all([
-      apiOr404<Project>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
-      safe(() =>
-        api<{ items: Run[]; summary?: RunListSummary }>(
-          `/v1/orgs/${slug}/projects/${projectSlug}/runs?limit=5`,
-          { session },
-        ),
+  const [
+    project,
+    runsRes,
+    changesetsRes,
+    approvalsRes,
+    schedule,
+    orgOnboardingRes,
+    digestRes,
+    orgRes,
+    spendLimitRes,
+  ] = await Promise.all([
+    apiOr404<Project>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
+    safe(() =>
+      api<{ items: Run[]; summary?: RunListSummary }>(
+        `/v1/orgs/${slug}/projects/${projectSlug}/runs?limit=5`,
+        { session },
       ),
-      safe(() =>
-        api<{ items: Changeset[] }>(
-          `/v1/orgs/${slug}/projects/${projectSlug}/changesets`,
-          { session },
-        ),
-      ),
-      safe(() =>
-        api<{ items: ApprovalRequest[] }>(
-          `/v1/orgs/${slug}/projects/${projectSlug}/approvals`,
-          { session },
-        ),
-      ),
-      safe(() =>
-        api<Schedule>(`/v1/orgs/${slug}/projects/${projectSlug}/schedule`, { session }),
-      ),
-      // Org-level wizard state (#455). The per-project OnboardingChecklist
-      // below only renders once the org wizard is complete — during FTE
-      // the wizard owns the experience and the per-project banner would
-      // just re-bait the redirect-to-settings path the wizard fixes.
-      safe(() =>
-        api<{ complete: boolean }>(`/v1/orgs/${slug}/onboarding`, { session }),
-      ),
-      // Promote digest (#472). Bundles the ready-to-promote changesets,
-      // latest PromoteRun (for conflict surface), and the strategy kind
-      // (so the deferred-state branch can short-circuit).
-      safe(() =>
-        api<{
-          changesets: DigestChangeset[];
-          latestRun: PromoteRunSnapshot | null;
-          strategy: { kind: string } | null;
-        }>(`/v1/orgs/${slug}/projects/${projectSlug}/promote-digest`, { session }),
-      ),
-      // Org-pause state (#625). Surfaces the propagating banner on this
-      // page when ops have hit the org-wide kill switch elsewhere.
-      safe(() =>
-        api<{ runsPausedAt?: string | null; runsPauseReason?: string | null }>(
-          `/v1/orgs/${slug}`,
-          { session },
-        ),
-      ),
-      // Org monthly spend limit (#888): banner when it's reached.
-      safe(() => api<SpendLimitState>(`/v1/orgs/${slug}/spend-cap`, { session })),
-    ]);
+    ),
+    safe(() =>
+      api<{ items: Changeset[] }>(`/v1/orgs/${slug}/projects/${projectSlug}/changesets`, {
+        session,
+      }),
+    ),
+    safe(() =>
+      api<{ items: ApprovalRequest[] }>(`/v1/orgs/${slug}/projects/${projectSlug}/approvals`, {
+        session,
+      }),
+    ),
+    safe(() => api<Schedule>(`/v1/orgs/${slug}/projects/${projectSlug}/schedule`, { session })),
+    // Org-level wizard state (#455): while it's unfinished and edits
+    // this project, the setup checklist links back to the wizard.
+    safe(() =>
+      api<{ complete: boolean; project?: { slug: string } | null }>(`/v1/orgs/${slug}/onboarding`, {
+        session,
+      }),
+    ),
+    // Promote digest (#472). Bundles the ready-to-promote changesets,
+    // latest PromoteRun (for conflict surface), and the strategy kind
+    // (so the deferred-state branch can short-circuit).
+    safe(() =>
+      api<{
+        changesets: DigestChangeset[];
+        latestRun: PromoteRunSnapshot | null;
+        strategy: { kind: string } | null;
+      }>(`/v1/orgs/${slug}/projects/${projectSlug}/promote-digest`, { session }),
+    ),
+    // Org-pause state (#625). Surfaces the propagating banner on this
+    // page when ops have hit the org-wide kill switch elsewhere.
+    safe(() =>
+      api<{ runsPausedAt?: string | null; runsPauseReason?: string | null }>(`/v1/orgs/${slug}`, {
+        session,
+      }),
+    ),
+    // Org monthly spend limit (#888): banner when it's reached.
+    safe(() => api<SpendLimitState>(`/v1/orgs/${slug}/spend-cap`, { session })),
+  ]);
 
   const runs = runsRes?.items ?? [];
   const runSummary = runsRes?.summary;
@@ -140,26 +139,29 @@ export default async function ProjectOverview({
   const digest = digestRes;
   const promotionConfigured = (digest?.strategy?.kind ?? 'deferred') !== 'deferred';
 
-  const hasRepo = Boolean(project.connectedRepo);
-  const hasDevTarget = (project.deployTargets ?? []).some((d) => d.kind === 'dev');
-  const hasCompletedRun = runs.some((r) => r.status === 'done');
   const runsPaused = Boolean(project.runsPausedAt);
   const orgPaused = Boolean(orgRes?.runsPausedAt);
   const readiness = project.readiness ?? null;
   // One readiness check (API) drives Run now, the Status tile and the
   // sidebar, so they agree. Without it, fail closed.
   const runnable = readiness?.runnable ?? false;
-  const runBlockedReason = readiness ? runNowDisabledReason(readiness) : 'Run status is unavailable right now.';
+  const runBlockedReason = readiness
+    ? runNowDisabledReason(readiness)
+    : 'Run status is unavailable right now.';
   const statusTile = projectStatusTile(readiness, schedule);
   const isDemo = Boolean(project.demo);
-  const orgWizardComplete = orgOnboardingRes?.complete ?? false;
-  // What else stops runs (runner, LLM, ...). The onboarding checklist
-  // already lists repo, dev target and lifecycle when it's shown.
-  const checklistCodes = orgWizardComplete ? new Set(['repo_not_connected', 'dev_target_missing', 'lifecycle_missing']) : new Set<string>();
-  const setupBlockers =
-    readiness?.status === 'setup_incomplete'
-      ? readiness.blockers.filter((b) => b.area !== 'pause' && !checklistCodes.has(b.code))
-      : [];
+  // The setup checklist lists every readiness blocker (runner, LLM, repo,
+  // dev target, lifecycle), then offers the first run (#874). While the
+  // org wizard is unfinished and edits this project, it links back to it.
+  const checklist = projectChecklist(readiness, {
+    orgSlug: slug,
+    projectSlug,
+    hasRun: runs.length > 0,
+  });
+  const wizardHref =
+    orgOnboardingRes && !orgOnboardingRes.complete && orgOnboardingRes.project?.slug === projectSlug
+      ? `/orgs/${slug}/onboarding`
+      : null;
 
   // Bind the server actions to this project's slug pair so the client
   // component doesn't need to know either.
@@ -231,7 +233,11 @@ export default async function ProjectOverview({
         actions={
           <>
             {!isDemo && (
-              <LinkButton href={`/orgs/${slug}/projects/${projectSlug}/tasks`} variant="ghost" size="sm">
+              <LinkButton
+                href={`/orgs/${slug}/projects/${projectSlug}/tasks`}
+                variant="ghost"
+                size="sm"
+              >
                 New task
               </LinkButton>
             )}
@@ -249,7 +255,9 @@ export default async function ProjectOverview({
                 resumeAction={resumeRunsActionBound}
               />
             )}
-            {!isDemo && runnable && <RunNowDialog slug={slug} projectSlug={projectSlug} size="sm" />}
+            {!isDemo && runnable && (
+              <RunNowDialog slug={slug} projectSlug={projectSlug} size="sm" />
+            )}
             {!isDemo && (
               <RunNowForm
                 orgSlug={slug}
@@ -267,9 +275,7 @@ export default async function ProjectOverview({
           <Card className="border-energy bg-energy-soft p-5" dataTour="setup-cta">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <div className="font-medium text-energy-deep">
-                  This is a read-only demo project
-                </div>
+                <div className="font-medium text-energy-deep">This is a read-only demo project</div>
                 <p className="text-[13px] text-ink-2">
                   Explore the seeded run, agent steps, and changeset. Set up your own project to
                   trigger real runs.
@@ -290,23 +296,17 @@ export default async function ProjectOverview({
           </Card>
         )}
 
-        {!isDemo && orgWizardComplete && (
+        {!isDemo && (
           <OnboardingChecklist
-            orgSlug={slug}
-            projectSlug={projectSlug}
-            hasRepo={hasRepo}
-            hasDevTarget={hasDevTarget}
-            hasLifecycle={!readiness?.blockers.some((b) => b.code === 'lifecycle_missing')}
-            hasCompletedRun={hasCompletedRun}
+            checklist={checklist}
             lastSkippedAt={schedule?.lastSkippedAt ?? null}
+            wizardHref={wizardHref}
+            runNow={<RunNowForm orgSlug={slug} projectSlug={projectSlug} />}
           />
         )}
 
         {orgPaused && (
-          <div
-            className="border border-energy bg-energy-soft p-4"
-            role="status"
-          >
+          <div className="border border-energy bg-energy-soft p-4" role="status">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <div className="text-[13.5px] font-medium text-energy-deep">
@@ -327,32 +327,6 @@ export default async function ProjectOverview({
 
         <SpendLimitBanner slug={slug} spendLimit={spendLimitRes} />
 
-        {!isDemo && setupBlockers.length > 0 && (
-          <Card className="p-5" data-testid="setup-blockers">
-            <div className="text-[14px] font-medium">Runs can’t start yet</div>
-            <p className="mt-1 text-[12.5px] text-muted">
-              Finish setting up to enable scheduled runs and Run now.
-            </p>
-            <ul className="mt-3 list-none space-y-2 p-0">
-              {setupBlockers.map((b) => {
-                const href = blockerHref(b.code, slug, projectSlug);
-                return (
-                  <li key={b.code} className="flex items-start gap-2 text-[13px]">
-                    <span aria-hidden className="mt-[7px] h-[6px] w-[6px] shrink-0 rounded-full bg-energy" />
-                    {href ? (
-                      <Link href={href} className="text-ink underline-offset-[3px] hover:text-accent hover:underline">
-                        {sentence(b.message)}
-                      </Link>
-                    ) : (
-                      <span>{sentence(b.message)}</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </Card>
-        )}
-
         {runsPaused && !orgPaused && (
           <div className="border border-energy bg-energy-soft p-4" role="status">
             <div className="text-[13.5px] font-medium text-energy-deep">
@@ -360,8 +334,8 @@ export default async function ProjectOverview({
             </div>
             <p className="mt-1 text-[12.5px] text-energy-deep/80">
               Paused {relativeTime(project.runsPausedAt!)}
-              {project.runsPauseReason ? ` — ${project.runsPauseReason}` : ''}. Scheduled and
-              manual runs will not fire until resumed.
+              {project.runsPauseReason ? ` — ${project.runsPauseReason}` : ''}. Scheduled and manual
+              runs will not fire until resumed.
             </p>
           </div>
         )}
@@ -407,9 +381,7 @@ export default async function ProjectOverview({
             k="Latest run"
             v={latestRun ? latestRun.status : '—'}
             n={
-              latestRun
-                ? relativeTime(latestRun.startedAt ?? latestRun.scheduledAt)
-                : 'No runs yet'
+              latestRun ? relativeTime(latestRun.startedAt ?? latestRun.scheduledAt) : 'No runs yet'
             }
             dataTour="latest-run"
           />
@@ -480,8 +452,9 @@ export default async function ProjectOverview({
             </div>
             {runSummary && (
               <div className="mb-2 font-mono text-[11.5px] text-muted">
-                Spent, all time <b className="text-ink">{formatUsd(runSummary.spentAllTimeUsd)}</b> · this
-                month (UTC) <b className="text-ink">{formatUsd(runSummary.spentThisMonthUsd)}</b>
+                Spent, all time <b className="text-ink">{formatUsd(runSummary.spentAllTimeUsd)}</b>{' '}
+                · this month (UTC){' '}
+                <b className="text-ink">{formatUsd(runSummary.spentThisMonthUsd)}</b>
               </div>
             )}
             <Card>
@@ -490,10 +463,7 @@ export default async function ProjectOverview({
               ) : (
                 <ul className="m-0 list-none p-0">
                   {runs.map((r, i) => (
-                    <li
-                      key={r.id}
-                      className={i < runs.length - 1 ? 'border-b border-hair-2' : ''}
-                    >
+                    <li key={r.id} className={i < runs.length - 1 ? 'border-b border-hair-2' : ''}>
                       <Link
                         href={`/orgs/${slug}/projects/${projectSlug}/runs/${r.id}`}
                         className="flex items-center gap-3 px-4 py-3 text-[13px] text-ink no-underline hover:bg-paper-2"
@@ -502,7 +472,8 @@ export default async function ProjectOverview({
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium">{runTitleOrFallback(r)}</div>
                           <div className="truncate font-mono text-[11.5px] text-muted">
-                            {r.outcome?.text ?? r.status} · {relativeTime(r.startedAt ?? r.scheduledAt)}
+                            {r.outcome?.text ?? r.status} ·{' '}
+                            {relativeTime(r.startedAt ?? r.scheduledAt)}
                           </div>
                         </div>
                       </Link>

@@ -1,11 +1,14 @@
 #!/bin/sh
 # Runner supervisor entrypoint (EPIC #828).
 #
-# 1. Docker socket group. With a bind-mounted /var/run/docker.sock the
-#    socket is owned root:docker and the host's docker group GID is not
-#    deterministic. When started as root, this script ensures a group
-#    with the socket's GID exists, adds `node` to it, and drops to
-#    `node` with gosu. Override the GID with RUNNER_DOCKER_GID.
+# 1. Docker socket group. docker-compose.prod.yml runs the runner as a
+#    non-root uid that reaches Docker through a restricted API proxy
+#    (DOCKER_HOST), so this step is skipped there. Other setups that
+#    bind-mount /var/run/docker.sock and start the container as root
+#    get the old behaviour: the socket is owned root:docker with a
+#    host-specific GID, so this script ensures a group with that GID
+#    exists, adds `node` to it, and drops to `node` with gosu. Override
+#    the GID with RUNNER_DOCKER_GID.
 #
 #    Never in process mode: RUNNER_SANDBOX=process runs build steps in
 #    this container, and they must not reach the Docker daemon.

@@ -21,7 +21,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: worker-cron
-          image: "{{ .Values.image.workerCron.repository }}:{{ .Values.image.workerCron.tag | default .Chart.AppVersion }}"
+          image: {{ include "mergecrew.image" (dict "svc" "workerCron" "image" .Values.image.workerCron) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: probe

@@ -116,3 +116,14 @@ export {
   type LongContextPrice,
 } from './model-prices.js';
 export { seedModelPrices, type PriceSeedClient, type PriceSeedResult } from './model-prices-seed.js';
+export {
+  STEP_CREDENTIAL_KEY_ENV,
+  STEP_CREDENTIAL_PREFIX,
+  STEP_CREDENTIAL_TTL_MS,
+  StepCredentialError,
+  mintStepCredential,
+  signStepCredential,
+  stepCredentialKey,
+  verifyStepCredential,
+  type StepCredentialClaims,
+} from './step-credential.js';

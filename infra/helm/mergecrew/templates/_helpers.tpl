@@ -40,3 +40,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
       optional: true
 {{- end }}
 {{- end -}}
+
+{{/*
+  Image reference for one service. There is no default tag: set either
+  image.<svc>.digest (sha256:...) or image.<svc>.tag, or rendering fails.
+    {{ include "mergecrew.image" (dict "svc" "api" "image" .Values.image.api) }}
+*/}}
+{{- define "mergecrew.image" -}}
+{{- $img := .image -}}
+{{- if $img.digest -}}
+{{- printf "%s@%s" $img.repository $img.digest -}}
+{{- else -}}
+{{- $tag := required (printf "image.%s.tag (or image.%s.digest) is required: set it to the release tag, commit SHA or digest to run; there is no default" .svc .svc) $img.tag -}}
+{{- printf "%s:%s" $img.repository $tag -}}
+{{- end -}}
+{{- end -}}

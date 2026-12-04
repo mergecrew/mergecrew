@@ -18,19 +18,22 @@
  *     a step's own budget running out keeps the old behavior
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `specialist-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 
 interface RecordedEvent {
   type: string;
@@ -43,11 +46,14 @@ const eventlog = {
   },
 } as unknown as Eventlog;
 
-const orchestrator = new Orchestrator({
-  connection: conn,
-  eventlog,
-  logger: pino({ level: 'silent' }),
-});
+const orchestrator = env.when(
+  () =>
+    new Orchestrator({
+      connection: conn,
+      eventlog,
+      logger: pino({ level: 'silent' }),
+    }),
+);
 
 const LIFECYCLE = {
   version: 1,
@@ -172,6 +178,7 @@ async function cleanupOrg(organizationId: string) {
 const seeds: Seed[] = [];
 
 beforeAll(async () => {
+  if (!env.ready) return;
   for (const name of ['runner.step.instance', 'runner.step'] as const) {
     const q = new Queue(name, { connection: conn });
     await q.obliterate({ force: true }).catch(() => {});
@@ -180,12 +187,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) await cleanupOrg(s.organizationId).catch(() => {});
   await prisma.$disconnect();
   await conn.quit();
 });
 
-describe('specialist reviewers', () => {
+env.describe('specialist reviewers', () => {
   it('run in order after the reviewer approves; a skipped one counts as approval', async () => {
     const seed = await seedRun('order');
     seeds.push(seed);
@@ -291,7 +299,7 @@ describe('specialist reviewers', () => {
   });
 });
 
-describe('whole-run budget cap', () => {
+env.describe('whole-run budget cap', () => {
   it('a run_budget_exhausted step fails the run and dispatches nothing else', async () => {
     const seed = await seedRun('runcap');
     seeds.push(seed);
