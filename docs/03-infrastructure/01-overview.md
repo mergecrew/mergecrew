@@ -26,7 +26,7 @@ How Mergecrew is run today. Mergecrew is open source and self-hosted; there is n
                        │              │              │
                        ▼              ▼              ▼
             ┌──────────────────┐ ┌─────────┐ ┌──────────────────┐
-            │ Postgres 16      │ │ Redis 7 │ │ S3-compatible    │
+            │ Postgres 18      │ │ Redis 7 │ │ S3-compatible    │
             │ + pgvector + RLS │ │ BullMQ, │ │ blob store       │
             │ :5432            │ │ pubsub  │ │ (artifacts,      │
             │                  │ │ :6379   │ │  transcripts)    │
@@ -49,7 +49,7 @@ The default path for working on Mergecrew is local Docker for stateful services 
 
 `docker-compose.yml` defines three services:
 
-- `postgres` — `pgvector/pgvector:pg16`, exposed on `:5432`. The init scripts in `infra/sql/init` create the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions.
+- `postgres` — `pgvector/pgvector:0.8.7-pg18-trixie` (Postgres 18), exposed on `:5432`, data in the `postgresql_data` volume mounted at `/var/lib/postgresql`. The init scripts in `infra/sql/init` create the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions.
 - `redis` — `redis:7-alpine` on `:6379`. Backs BullMQ queues and the SSE pubsub fanout.
 - `localstack` — `localstack/localstack:3` on `:4566`, configured for `s3,kms`. Optional, but it lets you exercise the artifact-write paths without a cloud account.
 
@@ -58,6 +58,33 @@ Bring it all up:
 ```bash
 pnpm compose:up
 ```
+
+#### Upgrading the local Postgres to 18
+<a id="upgrading-the-local-postgres-to-18"></a>
+
+Compose moved from Postgres 16 to 18 (#898). The Postgres 18 images keep the cluster in a per-major directory (`PGDATA=/var/lib/postgresql/18/docker`), so the volume now mounts at `/var/lib/postgresql`, and it has a new name: `postgresql_data` instead of `postgres_data`. A checkout that ran the old compose file keeps its Postgres 16 data in the old volume, and nothing upgrades or deletes it. The first `compose:up` after the change starts an empty Postgres 18.
+
+If the old data doesn't matter, run `pnpm db:migrate && pnpm db:seed` and you're done. To carry it over, dump from the old volume and restore into the new one. Compose prefixes volume names with the project name, which is the checkout's directory name unless `COMPOSE_PROJECT_NAME` says otherwise; `docker volume ls | grep postgres` shows both.
+
+```bash
+pnpm compose:down
+# 1. Dump from the old Postgres 16 volume with a throwaway 16 container.
+docker run -d --name mergecrew-pg16 -e POSTGRES_PASSWORD=unused \
+  -v mergecrew_postgres_data:/var/lib/postgresql/data pgvector/pgvector:pg16
+until docker exec mergecrew-pg16 pg_isready -U mergecrew; do sleep 1; done
+docker exec mergecrew-pg16 pg_dump -U mergecrew -d mergecrew -Fc > mergecrew-pg16.dump
+docker rm -f mergecrew-pg16
+# 2. Start Postgres 18 (creates the new volume, roles and extensions).
+pnpm compose:up
+until docker exec mergecrew-postgres pg_isready -U mergecrew -d mergecrew; do sleep 1; done
+# 3. Restore into it, then apply any newer migrations.
+docker exec -i mergecrew-postgres pg_restore -U mergecrew -d mergecrew --exit-on-error < mergecrew-pg16.dump
+pnpm db:migrate
+```
+
+Once the restored data looks right, drop the old volume with `docker volume rm mergecrew_postgres_data`. `docker-compose.full.yml` works the same way: use its `mergecrew-postgres` container and `-f docker-compose.full.yml` with `docker compose down` / `up -d postgres`, and run the migrate one-shot instead of `pnpm db:migrate`.
+
+A host-installed Postgres 16 is upgraded with the distribution's tools (`pg_upgradecluster` on Ubuntu / Debian, or `pg_upgrade`), after a backup. See [the self-host runbook](16-self-host-runbook.md#upgrade-postgres).
 
 ### Apps (native Node)
 
@@ -102,7 +129,7 @@ There are no env-specific code branches; environment shape comes entirely from t
 
 Mergecrew has no managed offering. To run it for a team:
 
-- Provision Postgres 16 with the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions enabled. RLS is applied via the migrations and the bootstrap SQL in `infra/sql`.
+- Provision Postgres 18 (16 and 17 also work) with the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions enabled. RLS is applied via the migrations and the bootstrap SQL in `infra/sql`.
 - Provision Redis 7 (TLS recommended; AUTH on; not internet-exposed).
 - Provision an S3-compatible bucket for artifacts/transcripts. Any region works; the runner uses path-style URLs when `S3_FORCE_PATH_STYLE=true`.
 - Build and run the four service Dockerfiles in `infra/docker/`:

@@ -4,8 +4,8 @@
 # When RUNNER_SANDBOX=docker the supervisor needs to talk to the host
 # Docker daemon via a bind-mounted /var/run/docker.sock. The socket
 # is owned root:docker (mode 0660), and the host's docker group GID
-# is non-deterministic — Amazon Linux 2023's `dnf install -y docker`
-# picks the next available system GID at install time. This script
+# differs between hosts — the docker package picks the next available
+# system GID at install time. This script
 # stats the mounted socket at boot, ensures a group with that GID
 # exists inside the container, adds `node` to it, then drops privs.
 #

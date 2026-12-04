@@ -70,7 +70,7 @@ You now have `deploy-key` (private) and `deploy-key.pub` (public).
 Append the public line to the deploy user's authorized_keys:
 
 ```sh
-# On the VM, as the user that owns the repo checkout (e.g. ec2-user):
+# On the VM, as the user that owns the repo checkout:
 cat >> ~/.ssh/authorized_keys < deploy-key.pub
 ```
 
@@ -81,7 +81,7 @@ Repo → Settings → Secrets and variables → Actions → **Secrets** tab:
 | Name | Value |
 |---|---|
 | `DEPLOY_HOST` | VM hostname or IP |
-| `DEPLOY_USER` | User on the VM (e.g. `ec2-user`) |
+| `DEPLOY_USER` | User on the VM that owns the repo checkout |
 | `DEPLOY_SSH_KEY` | Full contents of the **private** key file, including the `-----BEGIN/END OPENSSH PRIVATE KEY-----` lines |
 | `DEPLOY_PORT` | Optional; only set if SSH isn't on 22 |
 
@@ -98,7 +98,7 @@ Same page, **Variables** tab:
 | Name | Default | Set to |
 |---|---|---|
 | `VM_DEPLOY_ENABLED` | unset → workflow only runs on manual dispatch | `true` to enable push-to-main auto-deploy |
-| `VM_REPO_PATH` | `/home/ec2-user/data/mergecrew` | Override only if the repo lives elsewhere on the VM |
+| `VM_REPO_PATH` | the workflow's built-in default path | Set it to wherever you cloned the repo on the VM (step 6) |
 | `VM_BUILD_RUNNER` | `ubuntu-24.04-arm` (ARM-native) | `ubuntu-latest` if your VM is amd64 |
 | `VM_BUILD_PLATFORM` | `linux/arm64` | `linux/amd64` (single) or `linux/amd64,linux/arm64` (multi-arch via QEMU) |
 | `RUNNER_IMAGE_VARIANT` | unset → only the full runner image is built | `slim` to also build and push `runner:<sha>-slim` / `runner:latest-slim` (see below) |
@@ -121,8 +121,8 @@ First push creates five packages under `github.com/orgs/<your-org>/packages`. Tw
 The deploy step expects the repo to already be cloned on the VM at `VM_REPO_PATH`, with a working `.env` next to `docker-compose.prod.yml`. One-time on the VM:
 
 ```sh
-git clone https://github.com/<your-org>/mergecrew /home/ec2-user/data/mergecrew
-cd /home/ec2-user/data/mergecrew
+git clone https://github.com/<your-org>/mergecrew "$HOME/mergecrew"   # this path is VM_REPO_PATH
+cd "$HOME/mergecrew"
 cp .env.example .env
 $EDITOR .env  # fill in the three DATABASE_* URLs, KMS_MASTER_KEY, GitHub App secrets, etc.
 chmod 600 .env
@@ -186,7 +186,7 @@ Deployments created before this layout ran system queries as the migrator, and e
 1. Fetch the bootstrap script without changing the checkout the deploy workflow manages, then create the system role and its grants (idempotent; existing roles, data and passwords are kept):
 
    ```sh
-   cd /home/ec2-user/data/mergecrew && git fetch origin
+   cd "$VM_REPO_PATH" && git fetch origin
    git show origin/main:infra/sql/native-bootstrap.sql > /tmp/mergecrew-bootstrap.sql   # or the PR branch before merge
    sudo -u postgres psql -f /tmp/mergecrew-bootstrap.sql
    sudo -u postgres psql -c '\password mergecrew_system'
@@ -260,7 +260,7 @@ There's no one-button rollback. The image for any prior commit is still in GHCR 
 
 ```sh
 # On the VM:
-cd /home/ec2-user/data/mergecrew
+cd "$VM_REPO_PATH"    # the repo checkout on the VM
 git checkout <previous-good-sha>
 ./scripts/deploy-pull.sh "$(git rev-parse --short=12 HEAD)"
 ```
