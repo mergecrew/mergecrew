@@ -51,7 +51,7 @@ The default path for working on Mergecrew is local Docker for stateful services 
 
 - `postgres` — `pgvector/pgvector:pg16`, exposed on `:5432`. The init scripts in `infra/sql/init` create the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions.
 - `redis` — `redis:7-alpine` on `:6379`. Backs BullMQ queues and the SSE pubsub fanout.
-- `localstack` — `localstack/localstack:3` on `:4566`, configured for `s3,kms`. Optional, but it lets you exercise the artifact-write paths without a cloud account.
+- `localstack` — `localstack/localstack:3.8.1` (pinned by digest) on `:4566`, configured for `s3,kms`. Optional, but it lets you exercise the artifact-write paths without a cloud account.
 
 Bring it all up:
 
