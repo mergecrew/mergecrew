@@ -42,6 +42,14 @@ export interface RunArgsPolicy {
   allowedNetworks: string[];
 }
 
+/**
+ * Name of a sandbox container on a deployment, `mergecrew-<run uuid>-<8
+ * hex>` (`DockerDriver.start`). The Docker API proxies only let the
+ * runner create and address containers with names of this shape.
+ */
+export const SANDBOX_NAME_PATTERN =
+  /^mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}$/;
+
 /** Flags that take a value (`--flag value`). */
 const VALUE_FLAGS = new Set([
   '--name',

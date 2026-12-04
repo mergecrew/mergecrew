@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { SandboxCacheMount } from '@mergecrew/sandbox-driver';
+import { sandboxCacheRootFromEnv, type SandboxCacheMount } from '@mergecrew/sandbox-driver';
 
 /**
  * Resolve per-project cache mounts from `runner.cache.paths` (#572).
@@ -24,7 +24,7 @@ const SANDBOX_HOME = '/home/mergecrew';
 const CONTAINER_WORKSPACE = '/workspace';
 
 export function cacheRoot(): string {
-  return process.env.RUNNER_CACHE_ROOT ?? '/var/mergecrew/cache';
+  return sandboxCacheRootFromEnv(process.env);
 }
 
 export interface ResolveCacheMountsArgs {

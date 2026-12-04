@@ -1,5 +1,14 @@
 import type { RunnerConfig, RunnerResources } from '@mergecrew/domain';
-import type { SandboxResources } from '@mergecrew/sandbox-driver';
+import {
+  SANDBOX_SETTINGS_DEFAULTS,
+  parseDurationMs,
+  parseMemoryMb,
+  sandboxCpuMemoryFromEnv,
+  type SandboxResources,
+} from '@mergecrew/sandbox-driver';
+
+// Shared with the Docker API policy proxy (sandbox-settings.ts).
+export { parseDurationMs, parseMemoryMb };
 
 /**
  * Defaults applied when `mergecrew.yaml` doesn't pin a value. Kept here
@@ -44,35 +53,17 @@ export interface SandboxLimits {
 }
 
 export const SANDBOX_LIMITS_DEFAULTS: SandboxLimits = {
-  maxCpu: 2,
-  maxMemoryMb: 2048,
+  maxCpu: SANDBOX_SETTINGS_DEFAULTS.maxCpu,
+  maxMemoryMb: parseMemoryMb(SANDBOX_SETTINGS_DEFAULTS.maxMemory),
 };
 
-/** Parse the sandbox ceilings from env. Throws on an invalid value so the runner fails at startup. */
+/**
+ * Parse the sandbox ceilings from env. Throws on an invalid value so the
+ * runner fails at startup. The Docker API policy proxy parses the same
+ * variables with the same function.
+ */
 export function sandboxLimitsFromEnv(env: NodeJS.ProcessEnv): SandboxLimits {
-  const limits = { ...SANDBOX_LIMITS_DEFAULTS };
-  const cpuRaw = env.RUNNER_SANDBOX_MAX_CPU?.trim();
-  if (cpuRaw) {
-    const cpu = Number(cpuRaw);
-    if (!Number.isFinite(cpu) || cpu <= 0) {
-      throw new Error(`RUNNER_SANDBOX_MAX_CPU must be a positive number, got "${cpuRaw}"`);
-    }
-    limits.maxCpu = cpu;
-  }
-  const memRaw = env.RUNNER_SANDBOX_MAX_MEMORY?.trim();
-  if (memRaw) {
-    let mem: number;
-    try {
-      mem = parseMemoryMb(memRaw);
-    } catch {
-      throw new Error(
-        `RUNNER_SANDBOX_MAX_MEMORY must look like 2Gi / 1536Mi / 2048, got "${memRaw}"`,
-      );
-    }
-    if (mem <= 0) throw new Error(`RUNNER_SANDBOX_MAX_MEMORY must be positive, got "${memRaw}"`);
-    limits.maxMemoryMb = mem;
-  }
-  return limits;
+  return sandboxCpuMemoryFromEnv(env);
 }
 
 export interface ClampedSandboxResources {
@@ -117,47 +108,4 @@ export function resolveSandboxResources(
     pids: r.pids ?? defaults.pids,
     timeoutMs: r.timeout != null ? parseDurationMs(r.timeout) : defaults.timeoutMs,
   };
-}
-
-/**
- * `"512Mi"` → 512, `"1Gi"` → 1024, `"4G"` → 4000, `"2048"` → 2048.
- * Tolerates the formats k8s users already know. Throws on a value the
- * zod schema would normally reject — `resolveSandboxResources` is the
- * second line of defense.
- */
-export function parseMemoryMb(value: string): number {
-  const m = value.trim().match(/^(\d+(?:\.\d+)?)(Mi|Gi|G|M)?$/);
-  if (!m) throw new Error(`invalid memory value: ${value}`);
-  const n = Number(m[1]);
-  switch (m[2]) {
-    case undefined:
-    case 'Mi':
-      return Math.round(n);
-    case 'M':
-      return Math.round((n * 1_000_000) / (1024 * 1024));
-    case 'Gi':
-      return Math.round(n * 1024);
-    case 'G':
-      return Math.round((n * 1_000_000_000) / (1024 * 1024));
-    default:
-      throw new Error(`invalid memory unit: ${m[2]}`);
-  }
-}
-
-/** `"30m"` → 1_800_000, `"1h"` → 3_600_000, `"45s"` → 45_000, `"120"` → 120_000. */
-export function parseDurationMs(value: string): number {
-  const m = value.trim().match(/^(\d+(?:\.\d+)?)(s|m|h)?$/);
-  if (!m) throw new Error(`invalid duration value: ${value}`);
-  const n = Number(m[1]);
-  switch (m[2]) {
-    case undefined:
-    case 's':
-      return Math.round(n * 1000);
-    case 'm':
-      return Math.round(n * 60 * 1000);
-    case 'h':
-      return Math.round(n * 60 * 60 * 1000);
-    default:
-      throw new Error(`invalid duration unit: ${m[2]}`);
-  }
 }

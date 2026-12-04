@@ -10,13 +10,13 @@ Three compose files cover three ways of running Mergecrew:
 | ------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | `docker-compose.yml`      | Hacking on the code | Postgres 18 + pgvector, Redis, LocalStack. The apps run natively with `pnpm dev`.                                                                     | `process` (development only)          |
 | `docker-compose.full.yml` | A local trial       | Everything, with demo data, Ollama (optional profile) and MinIO. Images are built locally.                                                            | `process` with `NODE_ENV=development` |
-| `docker-compose.prod.yml` | One production host | web, api, orchestrator, runner, worker-cron, Redis, `docker-proxy`, plus one-shot `prepare-volumes` and `migrate`. Postgres usually runs on the host. | `docker` (a container per step)       |
+| `docker-compose.prod.yml` | One production host | web, api, orchestrator, runner, worker-cron, Redis, `docker-policy`, `docker-proxy`, plus one-shot `prepare-volumes` and `migrate`. Postgres usually runs on the host. | `docker` (a container per step)       |
 
 The production layout, with its networks, is drawn in the [architecture overview](../02-architecture/01-overview.md#component-map). In short:
 
 - Every service drops all capabilities, sets `no-new-privileges`, runs with a read-only root and has its own uid.
 - Redis requires a password and sits on an internal-only network that web doesn't join.
-- The runner reaches Docker only through `docker-proxy`, on another internal-only network. Sandbox containers have no network unless a project declares an egress allowlist.
+- The runner reaches Docker only through `docker-policy` and `docker-proxy`, on two more internal-only networks; `docker-policy` refuses any sandbox create or image pull outside the sandbox policy. Sandbox containers have no network unless a project declares an egress allowlist.
 - The runner holds no KMS key and no GitHub App key. It gets each step's secrets from the API ([ADR-0010](../adrs/0010-step-scoped-credentials.md)).
 
 External services are configured per org: LLM providers (Anthropic, OpenAI, Bedrock, Ollama; BYOK), the GitHub App and GitHub Actions, deploy adapters (Vercel and others), Linear, Slack and email.

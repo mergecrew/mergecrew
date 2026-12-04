@@ -111,10 +111,6 @@ const ALLOWLIST_UNDOCUMENTED = new Map([
 // (and not detectable automatically).
 const ALLOWLIST_UNREAD = new Map([
   [
-    'RUNNER_SANDBOX_MAX_PIDS',
-    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
-  ],
-  [
     'RUNNER_SANDBOX_MAX_TIMEOUT',
     'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
   ],
@@ -124,10 +120,6 @@ const ALLOWLIST_UNREAD = new Map([
   ],
   [
     'RUNNER_WORK_MIN_FREE_DISK',
-    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
-  ],
-  [
-    'RUNNER_SANDBOX_IMAGE_REGISTRIES',
     'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
   ],
 ]);

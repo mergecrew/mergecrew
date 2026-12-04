@@ -61,7 +61,7 @@ Names only; `.env.example` describes each one. `scripts/check-prod-env.sh` check
 An install from before the hardened compose file needs these steps once. Do them on the host before the first deploy of the new release; `scripts/deploy.sh` runs the preflight first and stops without touching the running stack if something is missing.
 
 1. **Database roles.** If `.env` has no `DATABASE_SYSTEM_URL`, follow [§ 4](#4-upgrading-an-existing-deployment-to-the-role-split).
-2. **Service uids.** Check that no host account uses uid or gid 10001–10004 ([§ 5](#5-docker-api-proxy-and-service-uids)). On the first `up`, `prepare-volumes` re-owns the existing data: Redis data to 10004, transcripts, `/var/mergecrew/work` and `/var/mergecrew/cache` to 10003, and `./secrets` to `root:10001` (`0750` / `0440`). A large workspace tree takes a few seconds.
+2. **Service uids.** Check that no host account uses uid or gid 10001–10005 ([§ 5](#5-docker-api-proxy-and-service-uids)). On the first `up`, `prepare-volumes` re-owns the existing data: Redis data to 10004, transcripts, `/var/mergecrew/work` and `/var/mergecrew/cache` to 10003, and `./secrets` to `root:10001` (`0750` / `0440`). A large workspace tree takes a few seconds.
 3. **Docker API proxy.** Add `DOCKER_GID` and remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` ([§ 5](#5-docker-api-proxy-and-service-uids)).
 4. **Redis password.** Add `REDIS_PASSWORD` and put it in `REDIS_URL` ([§ 3a](#3a-redis-password-and-network)). Recreate the whole stack in one `up -d` so every service picks up the new URL together.
 5. **Step credentials.** Add `MERGECREW_STEP_CREDENTIAL_KEY` ([§ 6](#6-step-credentials-runner-without-the-kms-or-github-app-key)). Deploy api, orchestrator and runner from the same release. Steps queued before the deploy fail with a clear message; retry those runs.
@@ -188,7 +188,7 @@ Deployments created before this layout ran system queries as the migrator, and e
 
 `docker-compose.prod.yml` hardens every container and keeps the Docker socket away from the runner:
 
-- **Docker API.** The runner reaches Docker only through the `docker-proxy` service (`wollomatic/socket-proxy`, pinned by digest), on the internal-only `docker-api` network that only the runner and the proxy join. Sandbox containers join none of the stack's networks ([ADR-0011](../adrs/0011-docker-api-proxy.md)). See [Docker socket security](37-runner-docker-sock-security.md) for what the proxy allows. The proxy runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
+- **Docker API.** The runner reaches Docker only through two proxies. `docker-policy` (built from this repo) is the runner's `DOCKER_HOST` on the internal-only `docker-api` network; it checks every sandbox container create and image pull against the sandbox policy ([ADR-0012](../adrs/0012-docker-policy-proxy.md)). It forwards to `docker-proxy` (`wollomatic/socket-proxy`, pinned by digest) on the internal-only `docker-upstream` network; that is the only service with the socket, and it allows only the API paths the driver uses ([ADR-0011](../adrs/0011-docker-api-proxy.md)). Sandbox containers join none of the stack's networks. See [Docker socket security](37-runner-docker-sock-security.md) for what each proxy allows. `docker-proxy` runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
 - **Container baseline.** Every service runs with:
   - `cap_drop: [ALL]`;
   - `no-new-privileges`;
@@ -201,6 +201,7 @@ Deployments created before this layout ran system queries as the migrator, and e
   | 10002 | web                                     |
   | 10003 | runner and its sandbox containers       |
   | 10004 | redis                                   |
+  | 10005 | docker-policy                           |
 
 - **`prepare-volumes`.** A one-shot service that runs before the others. It hands the data directories to these uids:
   - `redis_data`;
@@ -212,7 +213,7 @@ Deployments created before this layout ran system queries as the migrator, and e
 
 Upgrading an existing VM:
 
-1. Make sure no host account uses uid or gid 10001–10004 (`getent passwd 10001 10002 10003 10004`, same with `getent group`).
+1. Make sure no host account uses uid or gid 10001–10005 (`getent passwd 10001 10002 10003 10004 10005`, same with `getent group`).
 2. Add the Docker socket's group id to `.env`:
 
    ```sh
@@ -224,11 +225,11 @@ Upgrading an existing VM:
 5. Verify:
 
    ```sh
-   docker compose -f docker-compose.prod.yml ps                       # docker-proxy healthy, prepare-volumes exited 0
+   docker compose -f docker-compose.prod.yml ps                       # docker-policy and docker-proxy healthy, prepare-volumes exited 0
    docker inspect mergecrew-runner --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}'
    # 10003:10003 true [ALL]
    docker inspect mergecrew-runner --format '{{range .Mounts}}{{println .Source}}{{end}}' | grep -c docker.sock   # 0
-   docker exec mergecrew-runner docker version                         # works through the proxy
+   docker exec mergecrew-runner docker version                         # works through both proxies
    docker exec mergecrew-runner docker ps 2>&1 | tail -1               # refused: no container list
    docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused by the proxy
    docker exec mergecrew-runner docker start mergecrew-api 2>&1 | tail -1     # refused by the proxy

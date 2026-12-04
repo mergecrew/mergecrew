@@ -2,7 +2,7 @@
 
 How Mergecrew runs an agent step so that the code the agent writes and runs is kept away from the platform and from other tenants. The first part describes the system as it is. [Design background](#design-background) at the end records the options we weighed.
 
-Decisions behind this page: [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0006](../adrs/0006-trusted-org-gating.md) (trusted orgs), [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.md) (runner agent as a remote sandbox), [ADR-0010](../adrs/0010-step-scoped-credentials.md) (step-scoped credentials) and [ADR-0011](../adrs/0011-docker-api-proxy.md) (Docker API proxy).
+Decisions behind this page: [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0006](../adrs/0006-trusted-org-gating.md) (trusted orgs), [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.md) (runner agent as a remote sandbox), [ADR-0010](../adrs/0010-step-scoped-credentials.md) (step-scoped credentials) [ADR-0011](../adrs/0011-docker-api-proxy.md) (Docker API proxy) and [ADR-0012](../adrs/0012-docker-policy-proxy.md) (sandbox policy proxy).
 
 ## Where a step runs
 
@@ -49,7 +49,7 @@ sequenceDiagram
     participant Q as Redis (BullMQ)
     participant R as runner
     participant A as api
-    participant P as docker-proxy
+    participant P as docker-policy + docker-proxy
     participant S as sandbox container
 
     O->>O: bump the step's credential generation, sign step credential (step, org, project, generation, expiry)
@@ -61,7 +61,7 @@ sequenceDiagram
     R->>A: POST /v1/runner/steps/:id/installation-token
     A-->>R: token for the connected repo only, no actions or workflows
     R->>R: clone or update the workspace
-    R->>P: create + start sandbox (flags checked first)
+    R->>P: create + start sandbox (flags checked by the driver, then the body by docker-policy)
     P->>S: start: non-root, read-only, no capabilities, no network
     loop agent loop
         R->>R: model call
@@ -89,7 +89,7 @@ sequenceDiagram
 
 Before any Docker API call, `run-args-policy.ts` checks the full argument list against an allowlist of flags. It refuses privileged mode, added capabilities, devices, host namespaces, host or container networks and bind mounts outside the workspace and cache roots.
 
-**Docker API access.** In `docker-compose.prod.yml` the runner never mounts the Docker socket. It sets `DOCKER_HOST=tcp://docker-proxy:2375` and talks to a restricted API proxy on an internal network. The proxy allows only the calls the driver needs. Every per-container call must name a sandbox container, and the runner can't list containers. See [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) and [ADR-0011](../adrs/0011-docker-api-proxy.md).
+**Docker API access.** In `docker-compose.prod.yml` the runner never mounts the Docker socket. It sets `DOCKER_HOST=tcp://docker-policy:2375`. `docker-policy` checks every container create body and image pull against the sandbox policy (user, read-only root, capabilities, namespaces, mounts, network, runtime, resource ceilings, image registry), then forwards the request to `docker-proxy`, the only holder of the socket, which allows only the calls the driver needs. Every per-container call must name a sandbox container, and the runner can't list containers. See [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md), [ADR-0011](../adrs/0011-docker-api-proxy.md) and [ADR-0012](../adrs/0012-docker-policy-proxy.md).
 
 **Images.** The image comes from the project's `runner.image`, else `RUNNER_DEFAULT_IMAGE` (unset: `node:20-bookworm-slim`). Only images from `RUNNER_SANDBOX_IMAGE_REGISTRIES` start (default: official Docker Hub images and `ghcr.io/mergecrew/`). The driver checks the image's repository, whatever its tag or digest, before any Docker call, so a refused image is never pulled. Stock images, the image contract and the allowlist are in [runner images](../03-infrastructure/22-runner-images.md).
 

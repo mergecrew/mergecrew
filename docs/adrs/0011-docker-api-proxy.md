@@ -1,6 +1,6 @@
 # ADR-0011: Sandbox containers through a restricted Docker API proxy
 
-**Status:** Accepted — 2026-12-04.
+**Status:** Accepted — 2026-12-04. Amended by [ADR-0012](0012-docker-policy-proxy.md): the runner now reaches this proxy through `docker-policy`, and this proxy accepts connections from `docker-policy` only.
 
 ## Context
 
@@ -36,7 +36,7 @@ We will put a restricted Docker API proxy between the runner and the daemon, and
 
 - One more service and two new settings: `DOCKER_GID` is required, and `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` are gone. Existing installs re-own their data directories once on upgrade (`prepare-volumes` does it).
 - Devcontainer builds need `docker build`, which the proxy refuses. They stay off with this compose file.
-- The proxy filters by method, path and bind mounts. The driver checks the other container-create fields. Daemon-level enforcement of those fields (an authorization plugin, rootless Docker or gVisor) is planned, and [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) shows how to add it today.
+- The proxy filters by method, path and bind mounts. The other container-create fields and the image of a pull are checked by the driver, and, since [ADR-0012](0012-docker-policy-proxy.md), by a policy proxy in front of this one.
 
 ## Alternatives considered
 

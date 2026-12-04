@@ -1,9 +1,17 @@
 /**
- * The Docker API proxy's allowlist in docker-compose.prod.yml, evaluated
- * the way wollomatic/socket-proxy does: per HTTP method, each
+ * The Docker API proxies in docker-compose.prod.yml.
+ *
+ * The path allowlist of `docker-proxy` is evaluated the way
+ * wollomatic/socket-proxy does: per HTTP method, each
  * `-allow<METHOD>=<regex>` is compiled as `^<regex>$` and matched against
  * the request path only (never the query string). A method with no rule
  * gets 405, a path no rule matches gets 403.
+ *
+ * The wiring checks read the compose file as YAML: the runner reaches
+ * Docker only through `docker-policy`, `docker-policy` only through
+ * `docker-proxy`, and the two services enforcing the sandbox policy
+ * read the same settings. The body and query checks themselves are
+ * tested in apps/docker-policy-proxy.
  *
  * The real-daemon check of the same rules is described in
  * docs/03-infrastructure/37-runner-docker-sock-security.md.
@@ -12,6 +20,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { SANDBOX_NAME_PATTERN } from '../src/run-args-policy.js';
 
 /** docker-compose.prod.yml at the repo root, found from the working directory. */
 function composeFile(): string {
@@ -90,6 +100,9 @@ describe('Docker API proxy allowlist (docker-compose.prod.yml)', () => {
       ['GET', `${V}/exec/${EXEC_ID}/json`],
       ['GET', `${V}/containers/${SANDBOX}/json`],
       ['POST', `${V}/containers/${SANDBOX}/kill`],
+      ['POST', `${V}/containers/${SANDBOX}/attach?stream=1&stdout=1`],
+      ['POST', `${V}/containers/${SANDBOX}/wait`],
+      ['GET', `${V}/containers/${SANDBOX}/logs?follow=1&stdout=1`],
       ['DELETE', `${V}/containers/${SANDBOX}?force=1`],
       ['DELETE', `${V}/containers/${SANDBOX}`],
       ['POST', `${V}/images/create?fromImage=docker.io%2Flibrary%2Fnode&tag=22`],
@@ -167,10 +180,10 @@ describe('Docker API proxy allowlist (docker-compose.prod.yml)', () => {
     }
   });
 
-  it('cannot tell which image a pull names: the query string is invisible to it', () => {
-    // Both reach the daemon. The registry allowlist is the sandbox
-    // driver's job (imageAllowed, checked before any Docker call; see
-    // docker-driver.spec.ts and sandbox-limits.spec.ts).
+  it('leaves the image of a pull to docker-policy: the query string is invisible to it', () => {
+    // Both pass the path rules. docker-policy checks the registry first
+    // (apps/docker-policy-proxy), and the sandbox driver before any
+    // Docker call (imageAllowed).
     expect(verdict('POST', `${V}/images/create?fromImage=node&tag=22`)).toBe(200);
     expect(verdict('POST', `${V}/images/create?fromImage=evil.example.com%2Fx&tag=1`)).toBe(200);
   });
@@ -196,5 +209,116 @@ describe('Docker API proxy allowlist (docker-compose.prod.yml)', () => {
     ] as const) {
       expect([method, url, verdict(method, url)]).not.toEqual([method, url, 200]);
     }
+  });
+});
+
+// --- Wiring --------------------------------------------------------------
+
+type Service = {
+  user?: string;
+  read_only?: boolean;
+  cap_drop?: string[];
+  cap_add?: string[];
+  security_opt?: string[];
+  privileged?: boolean;
+  networks?: string[];
+  volumes?: string[];
+  command?: string[];
+  environment?: Record<string, string | null>;
+  healthcheck?: { test?: string[] };
+  depends_on?: Record<string, { condition: string }>;
+};
+const DOC = parse(readFileSync(COMPOSE, 'utf8'), { merge: true }) as {
+  services: Record<string, Service>;
+  networks: Record<string, { internal?: boolean } | null>;
+  'x-env-sandbox-policy': Record<string, string | null>;
+};
+const SERVICES = DOC.services;
+const members = (network: string) =>
+  Object.entries(SERVICES)
+    .filter(([, s]) => (s.networks ?? []).includes(network))
+    .map(([name]) => name)
+    .sort();
+
+describe('Docker API wiring (docker-compose.prod.yml)', () => {
+  it('the runner talks to docker-policy, docker-policy to docker-proxy, and only docker-proxy holds the socket', () => {
+    expect(SERVICES.runner!.environment!.DOCKER_HOST).toBe('tcp://docker-policy:2375');
+    expect(SERVICES['docker-policy']!.environment!.DOCKER_POLICY_UPSTREAM).toBe(
+      'tcp://docker-proxy:2375',
+    );
+    const withSocket = Object.entries(SERVICES)
+      .filter(([, s]) => (s.volumes ?? []).some((v) => v.includes('docker.sock')))
+      .map(([name]) => name);
+    expect(withSocket).toEqual(['docker-proxy']);
+  });
+
+  it('each hop is a private network with exactly its two members', () => {
+    expect(members('docker-api')).toEqual(['docker-policy', 'runner']);
+    expect(members('docker-upstream')).toEqual(['docker-policy', 'docker-proxy']);
+    expect(DOC.networks['docker-api']?.internal).toBe(true);
+    expect(DOC.networks['docker-upstream']?.internal).toBe(true);
+    expect(SERVICES['docker-proxy']!.networks).toEqual(['docker-upstream']);
+  });
+
+  it('each proxy accepts connections from its one client only', () => {
+    expect(SERVICES['docker-proxy']!.command).toContain('-allowfrom=docker-policy');
+    expect(SERVICES['docker-policy']!.environment!.DOCKER_POLICY_ALLOW_FROM).toBe('runner');
+  });
+
+  it('docker-policy runs hardened, as its own uid, with a healthcheck', () => {
+    const s = SERVICES['docker-policy']!;
+    expect(s.read_only).toBe(true);
+    expect(s.cap_drop).toEqual(['ALL']);
+    expect(s.cap_add).toBeUndefined();
+    expect(s.privileged).toBeUndefined();
+    expect(s.security_opt).toContain('no-new-privileges:true');
+    expect(s.user).toMatch(/^[1-9][0-9]+:[1-9][0-9]+$/);
+    const others = Object.entries(SERVICES)
+      .filter(([name]) => name !== 'docker-policy')
+      .map(([, svc]) => svc.user);
+    expect(others).not.toContain(s.user);
+    expect(s.volumes).toBeUndefined();
+    expect(s.healthcheck?.test?.join(' ')).toContain('/_policy/healthz');
+    expect(SERVICES.runner!.depends_on?.['docker-policy']?.condition).toBe('service_healthy');
+  });
+
+  it('sandboxes must run as the runner uid', () => {
+    expect(SERVICES['docker-policy']!.environment!.DOCKER_POLICY_SANDBOX_USER).toBe(
+      SERVICES.runner!.user,
+    );
+  });
+
+  it('the runner and docker-policy read the same sandbox settings', () => {
+    const shared = DOC['x-env-sandbox-policy'];
+    expect(Object.keys(shared).sort()).toEqual(
+      [
+        'RUNNER_CACHE_ROOT',
+        'RUNNER_DEFAULT_IMAGE',
+        'RUNNER_EGRESS_NETWORK',
+        'RUNNER_OCI_RUNTIME',
+        'RUNNER_SANDBOX_IMAGE_REGISTRIES',
+        'RUNNER_SANDBOX_MAX_CPU',
+        'RUNNER_SANDBOX_MAX_MEMORY',
+        'RUNNER_SANDBOX_MAX_PIDS',
+        'RUNNER_WORKSPACE_ROOT',
+      ].sort(),
+    );
+    for (const [key, value] of Object.entries(shared)) {
+      expect([key, SERVICES.runner!.environment![key]]).toEqual([key, value]);
+      expect([key, SERVICES['docker-policy']!.environment![key]]).toEqual([key, value]);
+    }
+  });
+
+  it('docker-proxy allows bind mounts from the same two trees docker-policy does', () => {
+    const shared = DOC['x-env-sandbox-policy'];
+    expect(SERVICES['docker-proxy']!.command).toContain(
+      `-allowbindmountfrom=${shared.RUNNER_WORKSPACE_ROOT},${shared.RUNNER_CACHE_ROOT}`,
+    );
+  });
+
+  it('the sandbox name in the path rules is the one docker-policy requires on create', () => {
+    const rule = RULES.get('DELETE')![0]!;
+    const inner = rule.replace('(/v1\\.[0-9]+)?/containers/', '');
+    expect(`^${inner}$`).toBe(SANDBOX_NAME_PATTERN.source);
   });
 });

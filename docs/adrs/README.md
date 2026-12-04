@@ -38,3 +38,4 @@ Keep each ADR short — one page is the goal, two is the limit. If you need more
 | 0009 | [BYO runner agent as a remote `SandboxDriver`](0009-byo-agent-as-remote-sandbox-driver.md)   | Accepted |
 | 0010 | [Step-scoped credentials for the runner](0010-step-scoped-credentials.md)                    | Accepted |
 | 0011 | [Sandbox containers through a restricted Docker API proxy](0011-docker-api-proxy.md)         | Accepted |
+| 0012 | [Sandbox create requests checked by a policy proxy](0012-docker-policy-proxy.md)             | Accepted |
