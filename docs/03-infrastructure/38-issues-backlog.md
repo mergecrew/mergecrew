@@ -66,21 +66,21 @@ task a run already picked up isn't affected.
 - **Budget profile from a label.** When one of the issue's labels names
   a budget profile of the project's lifecycle (`budgetProfiles:`), the
   title starts with that profile's tag, e.g. `[research] Find the roof
-  points`, so the run uses that profile. The first profile in the
+points`, so the run uses that profile. The first profile in the
   lifecycle's order wins when several match; `default` is never picked
   by a label. Adding or removing the label refreshes a still-queued task.
 
 ## Keeping the task in step with the issue
 
-| On the issue | Effect on its task |
-|---|---|
-| Edited | A still-queued task gets the new title and body; a changed "Depends on" line is applied. |
-| An issue it depends on is closed | Queued, once all its dependencies are closed. |
-| An issue it depends on is reopened | A still-queued task is cancelled until that issue closes again. |
-| Closed, deleted or transferred | A still-queued task is cancelled. |
-| Approval label removed (and nothing else qualifies it) | A still-queued task is cancelled. |
-| Assigned, or the in-progress label added by another run or project | A still-queued task is cancelled. |
-| Reopened, label added again, unassigned, or the other in-progress label removed, after the sync cancelled it | Queued again. |
+| On the issue                                                                                                          | Effect on its task                                                                       |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Edited                                                                                                                | A still-queued task gets the new title and body; a changed "Depends on" line is applied. |
+| An issue it depends on is closed                                                                                      | Queued, once all its dependencies are closed.                                            |
+| An issue it depends on is reopened                                                                                    | A still-queued task is cancelled until that issue closes again.                          |
+| Closed, deleted or transferred                                                                                        | A still-queued task is cancelled.                                                        |
+| Approval label removed (and nothing else qualifies it)                                                                | A still-queued task is cancelled.                                                        |
+| Assigned, or the in-progress label added by another run or project                                                    | A still-queued task is cancelled.                                                        |
+| Reopened, label added again, unassigned, or the other in-progress label removed, after the sync cancelled it          | Queued again.                                                                            |
 | Approval label added again by a maintainer after a run took the task, or after someone cancelled it on the Tasks page | Queued again (not while a run is still working on it, and not while the issue is taken). |
 
 A task a run already picked up is never changed or cancelled by the
