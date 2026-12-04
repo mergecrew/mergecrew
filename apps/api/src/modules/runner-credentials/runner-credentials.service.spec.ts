@@ -137,7 +137,7 @@ describe('RunnerCredentialsService', () => {
       ).rejects.toMatchObject({ status: 401 });
     });
 
-    it.each(['completed', 'failed', 'cancelled'])(
+    it.each(['done', 'completed', 'failed', 'cancelled'])(
       'refuses as soon as the step is %s',
       async (status) => {
         const { svc } = makeService({ step: stepRow({ status }) });
