@@ -93,9 +93,52 @@ describe('runNowEstimate', () => {
   });
 
   it('says when nothing bounds the spend', () => {
-    const e = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, next: 5 }, OPTIONS);
+    const none: RunNowOptions = { ...OPTIONS, budgetProfiles: [] };
+    const e = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, next: 5 }, none);
     // Only two tasks are queued.
     expect(e).toEqual({ runs: 2, perRunUsd: null, totalUsd: null, source: null });
     expect(runNowEstimateText(e, false)).toMatch(/no run cap: each agent's own budget applies/);
+  });
+
+  it("uses the default profile's run cap for untagged tasks and names it", () => {
+    const withDefault: RunNowOptions = {
+      ...OPTIONS,
+      budgetProfiles: [
+        { name: 'default', runUsd: 10, runTokens: null },
+        { name: 'research', runUsd: 4, runTokens: null },
+      ],
+    };
+    const e = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, mode: 'pick', picked: ['t1'] }, withDefault);
+    expect(e).toEqual({ runs: 1, perRunUsd: 10, totalUsd: 10, source: 'default-profile' });
+    expect(runNowEstimateText(e, false)).toBe("1 run · stops at $10.00 (the lifecycle's default budget profile).");
+
+    // An instruction with nothing queued becomes one untagged task.
+    const instr = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, instruction: 'Fix the footer' }, { ...withDefault, queued: [] });
+    expect(instr).toMatchObject({ runs: 1, perRunUsd: 10, source: 'default-profile' });
+
+    // A task's [tag] picks its own profile; the two runs' caps differ.
+    const both = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, next: 2 }, withDefault);
+    expect(both).toEqual({ runs: 2, perRunUsd: 10, totalUsd: 14, source: 'profiles', varies: true });
+    expect(runNowEstimateText(both, false)).toBe(
+      "2 runs, one after another · each stops at its run cap (up to $10.00) (each task's budget profile), $14.00 at most in total.",
+    );
+    // A $5 hard cap lowers the default run but not the $4 research run.
+    const mixed = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, next: 2, usdCap: '5' }, withDefault);
+    expect(mixed).toEqual({ runs: 2, perRunUsd: 5, totalUsd: 9, source: 'mixed', varies: true });
+
+    // A lower hard cap wins over the default profile.
+    const capped = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, mode: 'pick', picked: ['t1'], usdCap: '2' }, withDefault);
+    expect(capped).toEqual({ runs: 1, perRunUsd: 2, totalUsd: 2, source: 'cap' });
+  });
+
+  it("names a task's own [tag] profile, and says when only some runs are capped", () => {
+    const tagged = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, mode: 'pick', picked: ['t2'] }, OPTIONS);
+    expect(tagged).toEqual({ runs: 1, perRunUsd: 4, totalUsd: 4, source: 'task-tag' });
+    expect(runNowEstimateText(tagged, false)).toBe("1 run · stops at $4.00 (the task's budget profile).");
+
+    // OPTIONS' default profile has no run cap: the untagged task is unbounded.
+    const some = runNowEstimate({ ...EMPTY_RUN_NOW_FORM, next: 2 }, OPTIONS);
+    expect(some).toEqual({ runs: 2, perRunUsd: 4, totalUsd: null, source: 'task-tag', partial: true });
+    expect(runNowEstimateText(some, false)).toMatch(/some runs stop at up to \$4\.00 .* the others have no run cap/);
   });
 });

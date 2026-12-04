@@ -454,14 +454,17 @@ agents:
 skills: {}
 # Budget profiles: per-task budgets. A task picks one with a leading tag in
 # its intent body ("[research] Compare queue libraries"); untagged tasks use
-# "default" when it is defined, otherwise agent budgets apply unchanged.
-# Agent overrides apply to that run only ({ usd, tokens } caps the agent
-# per step and per run; or give { budget, runBudget }). "run" caps the whole
-# run: when it is hit the run stops as failed (run_budget_exhausted) and any
-# PR it opened is closed.
+# "default". Agent overrides apply to that run only ({ usd, tokens } caps
+# the agent per step and per run; or give { budget, runBudget }). "run" caps
+# the whole run: when it is hit the run stops as failed
+# (run_budget_exhausted) and any PR it opened is closed.
 #
-# budgetProfiles:
-#   default: {}
+# New projects start with a $10 cap per run. To let some tasks spend more,
+# raise it here or add a profile with a higher run cap and tag those tasks
+# with it. A hard cap set in the Run now dialog can only lower a run's cap.
+budgetProfiles:
+  default:
+    run: { usd: 10 }
 #   research:
 #     run: { usd: 4 }
 #     agents:
