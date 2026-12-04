@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 // avoid the `@/` alias so they resolve without extra config.
 export default defineConfig({
   test: {
-    include: ['test/**/*.test.ts'],
+    include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
     environment: 'node',
   },
 });

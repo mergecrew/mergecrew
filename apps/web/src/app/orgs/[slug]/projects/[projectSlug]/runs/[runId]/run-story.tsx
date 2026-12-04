@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { Card } from '@/components/ui';
+import { MarkdownView } from '@/components/markdown-view';
 import {
   humanDuration,
   plural,
@@ -540,9 +541,7 @@ function FullText({ label, text }: { label: string; text: string }) {
   return (
     <details className="mt-2">
       <summary className="cursor-pointer text-[13px] text-accent hover:opacity-80">{label}</summary>
-      <pre className="mt-2 max-h-[28rem] overflow-auto whitespace-pre-wrap break-words border border-hair-2 bg-paper p-3 font-sans text-[13px] leading-relaxed text-ink">
-        {text}
-      </pre>
+      <MarkdownView text={text} className="mt-2" />
     </details>
   );
 }

@@ -22,6 +22,7 @@ import { LiveTimeline, ReplayTimeline } from './live-timeline';
 import { ForceCancelButton } from './cancel-button';
 import { DiscoveryDirectionsPicker, type DiscoveryDirection } from './discovery-directions-picker';
 import { LocalTime } from '@/components/local-time';
+import { MarkdownView } from '@/components/markdown-view';
 import { TabStrip } from '@/components/tabs';
 import { buildRunStory, type StoryChangeset, type StoryIntent } from '@/lib/run-story';
 import { RunStoryView } from './run-story';
@@ -711,9 +712,7 @@ function AgentStepCard({ step }: { step: AgentStep }) {
             {step.output === null || step.output === undefined ? (
               <p className="text-sm italic text-muted">No output produced.</p>
             ) : typeof step.output === 'string' ? (
-              <pre className="whitespace-pre-wrap border border-hair-2 bg-bg-2 p-3 text-[13px] text-ink">
-                {step.output}
-              </pre>
+              <MarkdownView text={step.output} />
             ) : (
               <JsonBlock value={step.output} />
             )}
