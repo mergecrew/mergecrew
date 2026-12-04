@@ -40,6 +40,12 @@ export interface ProxyConfig {
 
 /** /dev/shm per sandbox; Docker's own default is 64 MiB. */
 export const MAX_SHM_BYTES = 64 * 1024 * 1024;
+/**
+ * Size of each tmpfs mount (the driver uses 512m for /tmp and the home
+ * directory). What a sandbox writes there is also charged to its memory
+ * limit.
+ */
+export const MAX_TMPFS_BYTES = 1024 * 1024 * 1024;
 /** Open files per sandbox process. */
 export const MAX_NOFILE = 65_536;
 
@@ -93,6 +99,7 @@ export function policyFromEnv(env: NodeJS.ProcessEnv): CreatePolicy {
     maxMemoryBytes: maxMemoryMb * 1024 * 1024,
     maxPids: sandboxMaxPidsFromEnv(env),
     maxShmBytes: MAX_SHM_BYTES,
+    maxTmpfsBytes: MAX_TMPFS_BYTES,
     maxNofile: MAX_NOFILE,
   };
 }

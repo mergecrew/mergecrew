@@ -69,6 +69,17 @@ describe('checkContainerCreate: allowed', () => {
     expect(() => checkContainerCreate(b, q(), policy)).not.toThrow();
   });
 
+  it("accepts the driver's 512m tmpfs mounts whatever the memory ceiling", () => {
+    const policy = policyFromEnv({
+      DOCKER_POLICY_SANDBOX_USER: '10003:10003',
+      RUNNER_OCI_RUNTIME: 'runc',
+      RUNNER_SANDBOX_MAX_MEMORY: '256Mi',
+    });
+    const b = good();
+    b.HostConfig.Memory = 256 * 1024 * 1024;
+    expect(() => checkContainerCreate(b, q(), policy)).not.toThrow();
+  });
+
   it('forwards a canonical query (name and platform only)', () => {
     const { query } = checkContainerCreate(good(), q({ platform: 'linux/amd64' }), POLICY);
     expect(query.toString()).toBe(`name=${NAME}&platform=linux%2Famd64`);
@@ -208,7 +219,7 @@ describe('checkContainerCreate: refused HostConfig fields', () => {
     ['Isolation', { Isolation: 'hyperv' }, /Isolation/],
     ['ContainerIDFile', { ContainerIDFile: '/tmp/x' }, /ContainerIDFile/],
     ['Tmpfs without a size', { Tmpfs: { '/tmp': 'rw' } }, /size=/],
-    ['Tmpfs over the ceiling', { Tmpfs: { '/tmp': 'size=64g' } }, /size=/],
+    ['Tmpfs over the ceiling', { Tmpfs: { '/tmp': 'size=2g' } }, /size=/],
     ['Tmpfs odd option', { Tmpfs: { '/tmp': 'size=1m,dev' } }, /option not allowed/],
     ['Dns not an IP', { Dns: ['dns.example.com'] }, /IP address/],
     ['DnsOptions', { DnsOptions: ['ndots:0'] }, /DnsOptions/],

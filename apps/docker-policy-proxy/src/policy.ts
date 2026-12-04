@@ -46,6 +46,7 @@ export interface CreatePolicy {
   maxMemoryBytes: number;
   maxPids: number;
   maxShmBytes: number;
+  maxTmpfsBytes: number;
   maxNofile: number;
 }
 
@@ -289,8 +290,8 @@ const tmpfs: Check = (v, field, ctx) => {
       if (!TMPFS_OPTION.test(o)) fail(f, `option not allowed: ${describe(o)}`);
       if (o.startsWith('size=')) size = sizeBytes(o);
     }
-    if (size === undefined || size <= 0 || size > policy.maxMemoryBytes) {
-      fail(f, `needs size= of at most ${policy.maxMemoryBytes} bytes`);
+    if (size === undefined || size <= 0 || size > policy.maxTmpfsBytes) {
+      fail(f, `needs size= of at most ${policy.maxTmpfsBytes} bytes`);
     }
   })(v, field, ctx);
 };
