@@ -11,11 +11,11 @@
     "test": "tsc -p tsconfig.test.json && vitest run"
   },
   "dependencies": {
-    "pino": "^10.3.1"
+    "pino": "^10.3.1",
+    "pino-pretty": "^11.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "pino-pretty": "^11.2.2",
     "tsx": "^4.22.3",
     "typescript": "^5.6.2",
     "vitest": "^4.1.12"
