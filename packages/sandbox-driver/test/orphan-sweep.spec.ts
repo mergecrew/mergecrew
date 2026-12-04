@@ -126,11 +126,20 @@ describe('classifyOrphan with a running-age bound', () => {
     expect(classifyOrphan(running, NOW, HOUR)).toEqual({ kind: 'skip', reason: 'not_finished' });
   });
   it('removes running sandboxes older than the bound', () => {
-    expect(classifyOrphan(running, NOW, HOUR, 6 * HOUR)).toEqual({ kind: 'remove', ageMs: 8 * HOUR, running: true });
+    expect(classifyOrphan(running, NOW, HOUR, 6 * HOUR)).toEqual({
+      kind: 'remove',
+      ageMs: 8 * HOUR,
+      running: true,
+    });
     expect(classifyOrphan(running, NOW, HOUR, 10 * HOUR)).toEqual({ kind: 'recent' });
-    expect(classifyOrphan({ ...running, createdAt: null }, NOW, HOUR, HOUR)).toEqual({ kind: 'skip', reason: 'unknown_age' });
+    expect(classifyOrphan({ ...running, createdAt: null }, NOW, HOUR, HOUR)).toEqual({
+      kind: 'skip',
+      reason: 'unknown_age',
+    });
   });
   it('never touches a non-sandbox container', () => {
-    expect(classifyOrphan({ ...running, name: 'mergecrew-api', labels: {} }, NOW, HOUR, HOUR).kind).toBe('skip');
+    expect(
+      classifyOrphan({ ...running, name: 'mergecrew-api', labels: {} }, NOW, HOUR, HOUR).kind,
+    ).toBe('skip');
   });
 });

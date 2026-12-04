@@ -23,7 +23,12 @@ vi.mock('execa', () => ({
   }),
 }));
 
-import { DockerDriver, CONTAINER_WORKSPACE, SANDBOX_UID, effectiveTimeoutMs } from '../src/docker-driver.js';
+import {
+  DockerDriver,
+  CONTAINER_WORKSPACE,
+  SANDBOX_UID,
+  effectiveTimeoutMs,
+} from '../src/docker-driver.js';
 import { parseImagePrefixes } from '../src/sandbox-limits.js';
 import { inspect2010, inspectCurrent, ZERO_TIME, type FixtureContainer } from './fixtures/docker-inspect.js';
 
@@ -491,15 +496,38 @@ describe('DockerDriver', () => {
       defaultImage: 'registry.internal/base:1',
       allowedImagePrefixes: parseImagePrefixes('docker.io/library/,ghcr.io/mergecrew/'),
     });
-    for (const image of ['localhost:5000/x', '10.0.0.5/x:1', 'evil.example.com/a/b', 'someuser/app', 'ghcr.io/mergecrew-x/y']) {
+    for (const image of [
+      'localhost:5000/x',
+      '10.0.0.5/x:1',
+      'evil.example.com/a/b',
+      'someuser/app',
+      'ghcr.io/mergecrew-x/y',
+    ]) {
       await expect(
-        d.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace, image }),
+        d.start({
+          runId: 'r',
+          projectId: 'p',
+          organizationId: 'o',
+          workspacePath: workspace,
+          image,
+        }),
       ).rejects.toThrow(/not from an allowed registry/);
     }
     expect(execaCalls).toHaveLength(0);
-    for (const image of ['node:22', 'python:3.13-slim', 'ghcr.io/mergecrew/runner-node:22', 'registry.internal/base:1']) {
+    for (const image of [
+      'node:22',
+      'python:3.13-slim',
+      'ghcr.io/mergecrew/runner-node:22',
+      'registry.internal/base:1',
+    ]) {
       execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
-      await d.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace, image });
+      await d.start({
+        runId: 'r',
+        projectId: 'p',
+        organizationId: 'o',
+        workspacePath: workspace,
+        image,
+      });
     }
     // No `image` → the operator default, always allowed.
     execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
@@ -509,7 +537,12 @@ describe('DockerDriver', () => {
   it('stops the sandbox when the workspace outgrows its disk limit', async () => {
     const d = new DockerDriver({ disk: { maxWorkspaceBytes: 64 * 1024 } });
     execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
-    const h = await d.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace });
+    const h = await d.start({
+      runId: 'r',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: workspace,
+    });
     await fs.writeFile(path.join(workspace, 'big.bin'), Buffer.alloc(512 * 1024, 1));
     execaCalls.length = 0;
     execaResponses.push({ exitCode: 0, stdout: 'ok' });
@@ -528,7 +561,12 @@ describe('DockerDriver', () => {
   it('stops the sandbox when free space on the workspace volume runs low', async () => {
     const d = new DockerDriver({ disk: { minFreeBytes: Number.MAX_SAFE_INTEGER } });
     execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
-    const h = await d.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace });
+    const h = await d.start({
+      runId: 'r',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: workspace,
+    });
     execaResponses.push({ exitCode: 0, stdout: '' });
     const r = await d.exec(h, { cmd: 'dd', args: [] });
     expect(r.exitCode).toBe(1);
@@ -720,11 +758,36 @@ describe('DockerDriver', () => {
 
     it('force-removes sandboxes still running past the running-age bound', async () => {
       const containers: FixtureContainer[] = [
-        { id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'running', created: '2026-05-31T12:00:00Z', finishedAt: ZERO_TIME, labels: LABELS },
-        { id: hex(2), name: 'mergecrew-run-2-bbbb2222', status: 'running', created: '2026-06-01T11:00:00Z', finishedAt: ZERO_TIME, labels: LABELS },
-        { id: hex(3), name: 'mergecrew-api', status: 'running', created: '2026-05-01T00:00:00Z', finishedAt: ZERO_TIME, labels: {} },
+        {
+          id: hex(1),
+          name: 'mergecrew-run-1-aaaa1111',
+          status: 'running',
+          created: '2026-05-31T12:00:00Z',
+          finishedAt: ZERO_TIME,
+          labels: LABELS,
+        },
+        {
+          id: hex(2),
+          name: 'mergecrew-run-2-bbbb2222',
+          status: 'running',
+          created: '2026-06-01T11:00:00Z',
+          finishedAt: ZERO_TIME,
+          labels: LABELS,
+        },
+        {
+          id: hex(3),
+          name: 'mergecrew-api',
+          status: 'running',
+          created: '2026-05-01T00:00:00Z',
+          finishedAt: ZERO_TIME,
+          labels: {},
+        },
       ];
-      scriptSweep(inspectCurrent(containers), containers.map((c) => c.name), [0]);
+      scriptSweep(
+        inspectCurrent(containers),
+        containers.map((c) => c.name),
+        [0],
+      );
       const result = await driver.purgeOrphans({ now, maxRunningAgeMs: 6 * 60 * 60 * 1000 });
       expect(result).toEqual({ candidates: 1, removed: 1, skippedRecent: 1 });
       expect(execaCalls.filter((c) => c.args[0] === 'rm').map((c) => c.args)).toEqual([

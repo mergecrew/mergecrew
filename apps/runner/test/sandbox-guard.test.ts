@@ -7,7 +7,13 @@ function fakeDriver() {
   const stopped: string[] = [];
   const driver: SandboxDriver = {
     name: 'fake',
-    start: vi.fn(async (_o: SandboxStartOpts): Promise<SandboxHandle> => ({ id: `sbx-${++n}`, driver: 'fake', workspacePath: '/w' })),
+    start: vi.fn(
+      async (_o: SandboxStartOpts): Promise<SandboxHandle> => ({
+        id: `sbx-${++n}`,
+        driver: 'fake',
+        workspacePath: '/w',
+      }),
+    ),
     exec: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false })),
     readFile: vi.fn(async () => Buffer.from('')),
     writeFile: vi.fn(async () => {}),

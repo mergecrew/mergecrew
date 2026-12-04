@@ -210,7 +210,12 @@ interface StepArgs {
 export async function runStep(args: StepArgs): Promise<StepOutcome> {
   const guard = guardSandboxes(args.driver, (handle, err) =>
     args.logger.warn(
-      { event: 'runner.sandbox_stop_failed', stepId: args.stepId, sandbox: handle.id, err: (err as Error)?.message ?? err },
+      {
+        event: 'runner.sandbox_stop_failed',
+        stepId: args.stepId,
+        sandbox: handle.id,
+        err: (err as Error)?.message ?? err,
+      },
       'sandbox stop failed after the step ended',
     ),
   );
@@ -220,7 +225,11 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     const leftover = guard.live();
     if (leftover.length > 0) {
       args.logger.warn(
-        { event: 'runner.sandbox_stopped_by_guard', stepId: args.stepId, sandboxes: leftover.map((h) => h.id) },
+        {
+          event: 'runner.sandbox_stopped_by_guard',
+          stepId: args.stepId,
+          sandboxes: leftover.map((h) => h.id),
+        },
         'stopping sandboxes the step left running',
       );
       await guard.stopAll();

@@ -69,12 +69,24 @@ export function sandboxPolicyFromEnv(env: NodeJS.ProcessEnv): SandboxPolicy {
   if (!Number.isInteger(maxPids) || maxPids < 16) {
     throw new Error(`RUNNER_SANDBOX_MAX_PIDS must be an integer of at least 16, got "${pidsRaw}"`);
   }
-  const maxTimeoutMs = duration(env, 'RUNNER_SANDBOX_MAX_TIMEOUT', SANDBOX_POLICY_DEFAULTS.maxTimeout);
-  const maxLifetimeMs = duration(env, 'RUNNER_SANDBOX_MAX_LIFETIME', SANDBOX_POLICY_DEFAULTS.maxLifetime);
+  const maxTimeoutMs = duration(
+    env,
+    'RUNNER_SANDBOX_MAX_TIMEOUT',
+    SANDBOX_POLICY_DEFAULTS.maxTimeout,
+  );
+  const maxLifetimeMs = duration(
+    env,
+    'RUNNER_SANDBOX_MAX_LIFETIME',
+    SANDBOX_POLICY_DEFAULTS.maxLifetime,
+  );
   if (maxLifetimeMs < maxTimeoutMs) {
     throw new Error('RUNNER_SANDBOX_MAX_LIFETIME must be at least RUNNER_SANDBOX_MAX_TIMEOUT');
   }
-  const registries = value(env, 'RUNNER_SANDBOX_IMAGE_REGISTRIES', SANDBOX_POLICY_DEFAULTS.imageRegistries);
+  const registries = value(
+    env,
+    'RUNNER_SANDBOX_IMAGE_REGISTRIES',
+    SANDBOX_POLICY_DEFAULTS.imageRegistries,
+  );
   const allowedImagePrefixes = parseImagePrefixes(registries);
   if (allowedImagePrefixes && allowedImagePrefixes.length === 0) {
     throw new Error('RUNNER_SANDBOX_IMAGE_REGISTRIES must list at least one registry, or `*`');

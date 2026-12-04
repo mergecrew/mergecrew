@@ -23,10 +23,18 @@ export interface ClampResult {
 }
 
 /** Lower each requested resource to its ceiling; unset requests get the ceiling for pids / timeout. */
-export function clampResources(resources: SandboxResources | undefined, limits: SandboxLimits): ClampResult {
+export function clampResources(
+  resources: SandboxResources | undefined,
+  limits: SandboxLimits,
+): ClampResult {
   const out: SandboxResources = { ...(resources ?? {}) };
   const clamped: string[] = [];
-  const cap = (field: keyof SandboxResources, max: number | undefined, label: string, fillUnset: boolean) => {
+  const cap = (
+    field: keyof SandboxResources,
+    max: number | undefined,
+    label: string,
+    fillUnset: boolean,
+  ) => {
     if (max === undefined || !(max > 0)) return;
     const v = out[field];
     if (v === undefined || !Number.isFinite(v) || v <= 0) {
@@ -54,7 +62,8 @@ export function clampResources(resources: SandboxResources | undefined, limits: 
 export function qualifyImageRef(ref: string): string {
   const slash = ref.indexOf('/');
   const first = slash === -1 ? '' : ref.slice(0, slash);
-  const hasRegistry = slash !== -1 && (first.includes('.') || first.includes(':') || first === 'localhost');
+  const hasRegistry =
+    slash !== -1 && (first.includes('.') || first.includes(':') || first === 'localhost');
   if (hasRegistry) return first.toLowerCase() + ref.slice(slash);
   return slash === -1 ? `docker.io/library/${ref}` : `docker.io/${ref}`;
 }
@@ -72,7 +81,9 @@ export function parseImagePrefixes(raw: string | undefined): string[] | null {
     .filter((s) => s.length > 0);
   if (items.includes('*')) return null;
   return items.map((p) => {
-    const q = p.includes('/') ? qualifyImageRef(p.replace(/\/+$/, '') + '/x').slice(0, -1) : `${p.toLowerCase()}/`;
+    const q = p.includes('/')
+      ? qualifyImageRef(p.replace(/\/+$/, '') + '/x').slice(0, -1)
+      : `${p.toLowerCase()}/`;
     return q;
   });
 }

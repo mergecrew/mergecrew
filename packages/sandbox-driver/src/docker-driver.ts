@@ -138,7 +138,11 @@ export class DockerDriver implements SandboxDriver {
   private readonly limits: SandboxLimits;
   private readonly allowedImagePrefixes: string[] | null;
   private readonly maxLifetimeMs: number;
-  private readonly disk: { minFreeBytes: number; maxWorkspaceBytes: number; checkIntervalMs: number };
+  private readonly disk: {
+    minFreeBytes: number;
+    maxWorkspaceBytes: number;
+    checkIntervalMs: number;
+  };
   private readonly logger?: DockerDriverOpts['logger'];
   /**
    * Environment for the docker CLI: only what it needs to reach the
@@ -166,7 +170,9 @@ export class DockerDriver implements SandboxDriver {
     this.limits = opts.limits ?? {};
     this.allowedImagePrefixes = opts.allowedImagePrefixes ?? null;
     this.maxLifetimeMs =
-      opts.maxLifetimeMs && opts.maxLifetimeMs > 0 ? opts.maxLifetimeMs : DEFAULT_SANDBOX_MAX_LIFETIME_MS;
+      opts.maxLifetimeMs && opts.maxLifetimeMs > 0
+        ? opts.maxLifetimeMs
+        : DEFAULT_SANDBOX_MAX_LIFETIME_MS;
     this.disk = {
       minFreeBytes: opts.disk?.minFreeBytes ?? 0,
       maxWorkspaceBytes: opts.disk?.maxWorkspaceBytes ?? 0,
@@ -196,7 +202,11 @@ export class DockerDriver implements SandboxDriver {
     await chownWorkspaceForSandbox(opts.workspacePath, this.logger).catch(() => {});
     const image = opts.image ?? this.defaultImage;
     assertValidImageRef(image);
-    if (opts.image && opts.image !== this.defaultImage && !imageAllowed(opts.image, this.allowedImagePrefixes)) {
+    if (
+      opts.image &&
+      opts.image !== this.defaultImage &&
+      !imageAllowed(opts.image, this.allowedImagePrefixes)
+    ) {
       throw new SandboxPolicyError(
         `image ${JSON.stringify(opts.image)} is not from an allowed registry (RUNNER_SANDBOX_IMAGE_REGISTRIES)`,
       );
@@ -259,7 +269,13 @@ export class DockerDriver implements SandboxDriver {
   async exec(handle: SandboxHandle, opts: ExecOpts): Promise<ExecResult> {
     const state = this.sandboxes.get(handle.id);
     if (state?.stoppedReason) {
-      return { exitCode: 1, stdout: '', stderr: state.stoppedReason, timedOut: false, signal: null };
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: state.stoppedReason,
+        timedOut: false,
+        signal: null,
+      };
     }
     const args = ['exec'];
     if (opts.env) {
@@ -298,19 +314,21 @@ export class DockerDriver implements SandboxDriver {
       signal: opts.signal,
       stdout: 'pipe',
       stderr: 'pipe',
-    }).finally(() => watcher.stop()).catch((err: any) => {
-      // execa throws on signal/timeout when `reject: true`. With reject:false
-      // it returns the result instead, but be defensive in case the docker
-      // CLI itself fails to launch.
-      return {
-        exitCode: 1,
-        stdout: '',
-        stderr: String(err?.message ?? err),
-        timedOut: false,
-        signal: null,
-        failed: true,
-      } as any;
-    });
+    })
+      .finally(() => watcher.stop())
+      .catch((err: any) => {
+        // execa throws on signal/timeout when `reject: true`. With reject:false
+        // it returns the result instead, but be defensive in case the docker
+        // CLI itself fails to launch.
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: String(err?.message ?? err),
+          timedOut: false,
+          signal: null,
+          failed: true,
+        } as any;
+      });
     const exitCode = result.exitCode ?? (result.failed ? 1 : 0);
     // OOM detection (#565 dogfood gate). Exit code 137 = SIGKILL,
     // which on a cgroup-limited container almost always means the
@@ -403,7 +421,10 @@ export class DockerDriver implements SandboxDriver {
     const max = this.disk.maxWorkspaceBytes;
     if (!host || !(max > 0)) return undefined;
     try {
-      const { stdout } = await execFileAsync('du', ['-sk', '-x', host], { timeout: 60_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } });
+      const { stdout } = await execFileAsync('du', ['-sk', '-x', host], {
+        timeout: 60_000,
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      });
       const kib = Number(String(stdout).trim().split(/\s+/)[0]);
       if (Number.isFinite(kib) && kib * 1024 > max) {
         return `sandbox stopped: the workspace grew to ${formatBytes(kib * 1024)}, over the ${formatBytes(max)} limit`;
@@ -418,7 +439,12 @@ export class DockerDriver implements SandboxDriver {
     const state = this.sandboxes.get(handle.id) ?? {};
     state.stoppedReason = reason;
     this.sandboxes.set(handle.id, state);
-    this.logger?.warn(reason, { event: 'sandbox.disk_limit', driver: 'docker', sandbox: handle.id, cmd });
+    this.logger?.warn(reason, {
+      event: 'sandbox.disk_limit',
+      driver: 'docker',
+      sandbox: handle.id,
+      cmd,
+    });
     await execa(this.bin, ['kill', handle.id], this.cli()).catch(() => undefined);
   }
 
@@ -468,17 +494,19 @@ export class DockerDriver implements SandboxDriver {
    * Called once from the runner's main.ts after the driver promise
    * resolves and before the BullMQ worker starts consuming.
    */
-  async purgeOrphans(opts: {
-    maxAgeMs?: number;
-    /**
-     * Also remove sandbox containers still running after this long
-     * (default: the lifetime bound plus 15 minutes). They outlived
-     * any step, so their supervisor is gone.
-     */
-    maxRunningAgeMs?: number;
-    maxRemovals?: number;
-    now?: () => number;
-  } = {}): Promise<{ candidates: number; removed: number; skippedRecent: number }> {
+  async purgeOrphans(
+    opts: {
+      maxAgeMs?: number;
+      /**
+       * Also remove sandbox containers still running after this long
+       * (default: the lifetime bound plus 15 minutes). They outlived
+       * any step, so their supervisor is gone.
+       */
+      maxRunningAgeMs?: number;
+      maxRemovals?: number;
+      now?: () => number;
+    } = {},
+  ): Promise<{ candidates: number; removed: number; skippedRecent: number }> {
     const maxAgeMs = opts.maxAgeMs ?? 60 * 60 * 1000;
     const maxRunningAgeMs = opts.maxRunningAgeMs ?? this.maxLifetimeMs + 15 * 60 * 1000;
     const maxRemovals = opts.maxRemovals ?? 100;
@@ -578,7 +606,11 @@ export class DockerDriver implements SandboxDriver {
       // Plain `rm` for finished containers (a container restarted in the
       // meantime makes it fail instead of being killed); `rm -f` only for
       // the ones past the running-age bound.
-      const rm = await execa(this.bin, c.running ? ['rm', '-f', c.name] : ['rm', c.name], this.cli());
+      const rm = await execa(
+        this.bin,
+        c.running ? ['rm', '-f', c.name] : ['rm', c.name],
+        this.cli(),
+      );
       if (rm.exitCode === 0) {
         removed += 1;
       } else {
@@ -717,8 +749,13 @@ export function dockerCliEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /** Smallest positive of the two timeouts, or 0 (none). */
-export function effectiveTimeoutMs(callMs: number | undefined, sandboxMs: number | undefined): number {
-  const vals = [callMs, sandboxMs].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+export function effectiveTimeoutMs(
+  callMs: number | undefined,
+  sandboxMs: number | undefined,
+): number {
+  const vals = [callMs, sandboxMs].filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+  );
   return vals.length > 0 ? Math.min(...vals) : 0;
 }
 

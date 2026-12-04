@@ -39,8 +39,8 @@ The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, neve
 | Network is `none` or the operator's egress network, never `host` / `container:`                                            | no                                                                   | **yes**                                                               |
 | Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | no                                                                   | **yes**                                                               |
 | Image reference is a plain image reference (no leading `-`, no spaces)                                                     | no                                                                   | **yes**                                                               |
-| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`) | no | **yes** |
-| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk) | no | **yes** (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`) |
+| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`)                                                    | no                                                                   | **yes**                                                               |
+| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                               | no                                                                   | **yes** (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)         |
 
 The proxy does not read the privileged, capability, device or namespace fields of a container create; the driver checks those on every request it makes. For limits on those fields that the daemon itself enforces, regardless of the client, add one of:
 

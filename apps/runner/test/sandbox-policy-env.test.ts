@@ -33,7 +33,10 @@ describe('sandboxPolicyFromEnv', () => {
     [{ RUNNER_SANDBOX_MAX_PIDS: '4' }, /RUNNER_SANDBOX_MAX_PIDS/],
     [{ RUNNER_SANDBOX_MAX_TIMEOUT: 'forever' }, /RUNNER_SANDBOX_MAX_TIMEOUT/],
     [{ RUNNER_SANDBOX_MAX_LIFETIME: '0' }, /RUNNER_SANDBOX_MAX_LIFETIME/],
-    [{ RUNNER_SANDBOX_MAX_TIMEOUT: '3h', RUNNER_SANDBOX_MAX_LIFETIME: '1h' }, /at least RUNNER_SANDBOX_MAX_TIMEOUT/],
+    [
+      { RUNNER_SANDBOX_MAX_TIMEOUT: '3h', RUNNER_SANDBOX_MAX_LIFETIME: '1h' },
+      /at least RUNNER_SANDBOX_MAX_TIMEOUT/,
+    ],
     [{ RUNNER_SANDBOX_MAX_DISK: '10TB' }, /RUNNER_SANDBOX_MAX_DISK/],
     [{ RUNNER_SANDBOX_IMAGE_REGISTRIES: ' , ' }, /at least one registry/],
   ])('rejects %j', (env, msg) => {

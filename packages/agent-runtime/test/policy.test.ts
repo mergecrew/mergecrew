@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PolicyEngine, minimatch, normalizeRel, touchesDeploySensitivePaths } from '../src/policy.js';
+import {
+  PolicyEngine,
+  minimatch,
+  normalizeRel,
+  touchesDeploySensitivePaths,
+} from '../src/policy.js';
 import { READ_ONLY_KIND_NETWORK_PROBES } from '../src/loop.js';
 
 const base = { agentDoNotTouch: [], projectSensitivePatterns: [], projectHardBlocked: ['**/.env*'] };
@@ -248,12 +253,20 @@ describe('paths are judged where the write lands (`..` resolved)', () => {
 
   it('hard blocks and review rules apply after resolving `..`', () => {
     const policy = new PolicyEngine(base);
-    expect(policy.check('repo.write_file', { path: 'src/../.env' })).toMatchObject({ ok: false, hard: true });
-    expect(policy.check('repo.edit_file', { path: 'src/../.github/workflows/x.yml' })).toMatchObject({
+    expect(policy.check('repo.write_file', { path: 'src/../.env' })).toMatchObject({
+      ok: false,
+      hard: true,
+    });
+    expect(
+      policy.check('repo.edit_file', { path: 'src/../.github/workflows/x.yml' }),
+    ).toMatchObject({
       ok: false,
       reason: 'sensitive_path',
     });
-    expect(policy.check('repo.write_file', { path: 'src/../.git/config' })).toMatchObject({ ok: false, hard: true });
+    expect(policy.check('repo.write_file', { path: 'src/../.git/config' })).toMatchObject({
+      ok: false,
+      hard: true,
+    });
   });
 
   it('do-not-touch applies after resolving `..`', () => {
@@ -273,7 +286,9 @@ describe('paths are judged where the write lands (`..` resolved)', () => {
 
   it('the commit gate resolves staged and declared paths too', async () => {
     const policy = new PolicyEngine({ ...base, agentWritablePaths: ['docs/**'] });
-    expect(policy.check('repo.git.commit', { message: 'x', paths: ['docs/../src/a.ts'] })).toMatchObject({
+    expect(
+      policy.check('repo.git.commit', { message: 'x', paths: ['docs/../src/a.ts'] }),
+    ).toMatchObject({
       ok: false,
       refuse: true,
     });
