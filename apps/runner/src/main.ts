@@ -24,6 +24,7 @@ import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
 import { imageVariantError } from './image-variant.js';
+import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -44,6 +45,18 @@ if (imageError) {
   if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${imageError}\n`);
   process.exit(1);
 }
+
+// Sandbox CPU / memory ceilings (#899). Validated here so a typo in
+// RUNNER_SANDBOX_MAX_* stops the runner at boot instead of failing every step.
+let sandboxLimits: SandboxLimits;
+try {
+  sandboxLimits = sandboxLimitsFromEnv(process.env);
+} catch (err: any) {
+  logger.fatal({ event: 'runner.sandbox_limits_invalid' }, err.message);
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${err.message}\n`);
+  process.exit(1);
+}
+logger.info({ event: 'runner.sandbox_limits', ...sandboxLimits }, 'sandbox resource ceilings');
 
 const url = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const conn = new IORedis(url, { maxRetriesPerRequest: null });

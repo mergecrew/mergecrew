@@ -131,13 +131,13 @@ The daily budget is checked at *step entry*. The monthly limit is also checked b
 
 **Likely cause.** One of:
 - The orchestrator stopped consuming. Check `mergecrew_orchestrator_tick_age_seconds` — anything above the configured staleness threshold means the sweeper is wedged.
-- Redis ran out of memory and is evicting keys (BullMQ jobs get silently dropped). Check `redis-cli info memory` and the eviction policy.
+- Redis ran out of memory. With the shipped `noeviction` policy new enqueues fail with `OOM command not allowed` in the service logs; with an evicting policy BullMQ jobs get silently dropped. Check `redis-cli info memory` and `redis-cli config get maxmemory-policy`.
 - The runner pool is too small for the offered load. Each runner consumes one `runner.step` job at a time; the orchestrator dispatches concurrently up to the org concurrency cap.
 - A specific job keeps poisoning the worker (BullMQ retries it forever by default). Check the queue's `failed` state and look at the failed jobs' `failedReason`.
 
 **Recovery.**
 1. **Wedged orchestrator:** restart it. The heartbeat sweeper resumes from where it left off (the DB rows are the source of truth, not the queue). Look at the orchestrator logs in the minute before the restart to find the trigger.
-2. **Redis OOM:** raise `maxmemory`, switch to `allkeys-lfu` eviction *only* if you're OK losing in-flight jobs (you usually aren't — see [03-credit-and-rate-handling.md](03-credit-and-rate-handling.md) for the cost-tracking risk).
+2. **Redis OOM:** raise `REDIS_MAXMEMORY` (and `REDIS_MEM_LIMIT`, which must stay above it) in `.env` and recreate the redis container. Keep `maxmemory-policy noeviction`: BullMQ requires it, and any evicting policy (`allkeys-lru`, `allkeys-lfu`, ...) drops job and lock keys, losing in-flight runs (see [03-credit-and-rate-handling.md](03-credit-and-rate-handling.md) for the cost-tracking risk).
 3. **Runner pool too small:** scale up the runner replica count. The orchestrator's `ORG_CONCURRENCY_CAP` is the upper bound — set it as wide as the runner pool can handle.
 4. **Poison job:** purge it from BullMQ's `failed` state. Filter to a specific job with `redis-cli LRANGE bull:runner.step:failed 0 -1` and use BullMQ's job-removal pattern; in extreme cases, `redis-cli DEL bull:runner.step:failed` drops them all.
 
