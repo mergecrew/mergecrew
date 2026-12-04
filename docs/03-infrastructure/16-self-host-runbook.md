@@ -378,7 +378,7 @@ chmod 600 .env
 ./scripts/check-prod-env.sh
 ```
 
-Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 6b](19-vm-deploy.md#6b-environment-layout)).
+Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 2](19-vm-deploy.md#2-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 3](19-vm-deploy.md#3-environment-layout)).
 
 > **Trust is by org id.** Create your org first, then copy its `organizations.id` into `MERGECREW_OWNER_ORG_ID` and restart the API + orchestrator. Creating or renaming an org to any slug grants nothing.
 

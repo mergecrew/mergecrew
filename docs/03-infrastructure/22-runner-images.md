@@ -2,7 +2,7 @@
 
 The runner has two distinct sets of Docker images:
 
-1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built and pushed by `.github/workflows/deploy-vm.yml` / `deploy-services.yml`. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
+1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built on the host by `scripts/deploy.sh` for the [single-VM deploy](19-vm-deploy.md), or built and pushed by `deploy-services.yml` for ECS. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
 2. **Workspace images** (`infra/images/runner-*/`) — the *per-run* containers the docker `SandboxDriver` (#557) launches for each agent step. The rest of this doc is about those.
 
 When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its agent's shell commands (`build.*`, `repo.git.*`) inside one of these images. The supervisor process never executes user-derived shell.
@@ -203,7 +203,7 @@ Build it locally:
 docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
 ```
 
-With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. For pull-based deploys ([VM deploy](19-vm-deploy.md)), the image must also be published: set the repository variable `RUNNER_IMAGE_VARIANT=slim` so `deploy-vm.yml` builds and pushes the `-slim` tags too. Set the repository variable first; if the VM asks for a `-slim` tag that was never pushed, `docker compose pull` fails and the deploy stops before restarting anything. Unset both to go back to the full image.
+With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. `scripts/deploy.sh` builds that target on the host ([VM deploy](19-vm-deploy.md)). Unset it to go back to the full image.
 
 ## Refs
 
