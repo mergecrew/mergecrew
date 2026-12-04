@@ -23,6 +23,16 @@
  * that another run or project put on it. mergecrew adds that label when
  * a run claims the issue's task, so other tools and agents can skip it.
  *
+ * An approved issue still waits while an issue it depends on is open:
+ * any line of its body that says "Depends on" and names issues of the
+ * same repo (`#12`, or the issue's URL). It is queued once all of them
+ * are closed, so a maintainer can approve a whole planned sequence up
+ * front and mergecrew works through it in order.
+ *
+ * An issue label that names one of the lifecycle's budget profiles
+ * (`research`) tags the task (`[research] …`), so the run uses that
+ * profile.
+ *
  * Settings live on the project's tracker config (`tracker_targets.config`):
  * `approvalLabel`, `proposedLabel`, `inProgressLabel`,
  * `autoQueueMaintainerIssues`, `maxIssuesPerRun`.
@@ -54,12 +64,15 @@ export const CANCEL_REASON_ISSUE_CLOSED = 'issue_closed';
 export const CANCEL_REASON_ISSUE_NOT_APPROVED = 'issue_not_approved';
 /** Someone else took the issue: it was assigned, or another run or project labelled it in progress. */
 export const CANCEL_REASON_ISSUE_CLAIMED = 'issue_claimed';
+/** An issue it depends on was (re)opened: the task waits until that one is closed again. */
+export const CANCEL_REASON_ISSUE_WAITING = 'issue_waiting';
 export const CANCEL_REASON_USER = 'user';
 /** Cancellations the issue sync made, which the sync may undo when the issue qualifies again. */
 const SYNC_CANCEL_REASONS = new Set([
   CANCEL_REASON_ISSUE_CLOSED,
   CANCEL_REASON_ISSUE_NOT_APPROVED,
   CANCEL_REASON_ISSUE_CLAIMED,
+  CANCEL_REASON_ISSUE_WAITING,
 ]);
 
 export interface IssueIntakeSettings {
@@ -111,7 +124,9 @@ export function issueSourceKey(repoFullName: string, number: number): string {
   return `github:issue:${repoFullName.trim().toLowerCase()}#${number}`;
 }
 
-export function parseIssueSourceKey(key: string | null | undefined): { repoFullName: string; number: number } | null {
+export function parseIssueSourceKey(
+  key: string | null | undefined,
+): { repoFullName: string; number: number } | null {
   const m = SOURCE_KEY_RE.exec(key ?? '');
   if (!m) return null;
   const number = Number(m[2]);
@@ -130,20 +145,98 @@ export interface IssueContent {
   title: string;
   body?: string | null;
   html_url?: string | null;
+  labels?: Array<string | { name?: string | null }> | null;
+}
+
+function labelList(labels: IssueContent['labels']): string[] {
+  return (labels ?? [])
+    .map((l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim())
+    .filter(Boolean);
+}
+
+/**
+ * The budget profile an issue's labels pick: the first of the
+ * lifecycle's profiles (in declaration order) that one of the labels
+ * names, case-insensitively. `default` is never picked by a label: an
+ * untagged task already uses it. Null when none matches.
+ */
+export function issueBudgetProfile(
+  labels: IssueContent['labels'],
+  budgetProfiles: readonly string[],
+): string | null {
+  const have = new Set(labelList(labels).map((l) => l.toLowerCase()));
+  for (const p of budgetProfiles) {
+    const name = p.trim().toLowerCase();
+    if (name && name !== 'default' && /^[a-z0-9][a-z0-9_-]*$/.test(name) && have.has(name))
+      return name;
+  }
+  return null;
 }
 
 /**
  * The task body for an issue: its title on the first line, then its body
  * (HTML comments from issue templates dropped) and a line naming the
- * issue, capped like a task typed on the Tasks page.
+ * issue, capped like a task typed on the Tasks page. When a label names
+ * one of `budgetProfiles`, the title starts with that profile's tag
+ * (`[research] …`) so the run uses it.
  */
-export function issueTaskBody(issue: IssueContent): string {
-  const title = (issue.title ?? '').replace(/\s+/g, ' ').trim().slice(0, TASK_TITLE_MAX) || `Issue #${issue.number}`;
+export function issueTaskBody(
+  issue: IssueContent,
+  opts: { budgetProfiles?: readonly string[] } = {},
+): string {
+  const profile = issueBudgetProfile(issue.labels, opts.budgetProfiles ?? []);
+  const tag = profile ? `[${profile}] ` : '';
+  const title =
+    `${tag}${(issue.title ?? '').replace(/\s+/g, ' ').trim()}`.slice(0, TASK_TITLE_MAX).trim() ||
+    `Issue #${issue.number}`;
   const source = `From GitHub issue #${issue.number}${issue.html_url ? `: ${issue.html_url}` : ''}`;
   const room = TASK_DESCRIPTION_MAX - source.length - 2;
-  let text = (issue.body ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n/g, '\n').trim();
+  let text = (issue.body ?? '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\r\n/g, '\n')
+    .trim();
   if (text.length > room) text = `${text.slice(0, Math.max(0, room - 1)).trimEnd()}…`;
   return composeTaskBody({ title, description: text ? `${text}\n\n${source}` : source });
+}
+
+// ─── Dependencies ────────────────────────────────────────────────────────
+
+/** The longest "Depends on" list read from one issue. */
+export const MAX_ISSUE_DEPENDENCIES = 50;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Issues of `repoFullName` that an issue says it depends on: the `#12`
+ * references and same-repo issue URLs on every line containing
+ * "Depends on" (any case, markdown emphasis allowed). Other repos'
+ * references, the issue itself and anything after the cap are ignored.
+ * Sorted, unique.
+ */
+export function issueDependencies(
+  body: string | null | undefined,
+  repoFullName: string,
+  self?: number,
+): number[] {
+  const out = new Set<number>();
+  const urlRe = new RegExp(
+    `https?://github\\.com/${escapeRegExp(repoFullName.trim())}/issues/(\\d+)`,
+    'gi',
+  );
+  for (const line of (body ?? '').split(/\r?\n/)) {
+    if (!/depends\s+on/i.test(line)) continue;
+    // Same-repo URLs first, then strip every URL so `other/repo#3` style
+    // links and other repos' URLs don't contribute bare numbers.
+    for (const m of line.matchAll(urlRe)) out.add(Number(m[1]));
+    const bare = line.replace(/https?:\/\/\S+/gi, ' ');
+    for (const m of bare.matchAll(/(^|[^\w/#])#(\d+)\b/g)) out.add(Number(m[2]));
+  }
+  return [...out]
+    .filter((n) => Number.isSafeInteger(n) && n > 0 && n !== self)
+    .sort((a, b) => a - b)
+    .slice(0, MAX_ISSUE_DEPENDENCIES);
 }
 
 // ─── Trust decision ──────────────────────────────────────────────────────
@@ -163,8 +256,16 @@ export type IssueQueueVerdict =
   | { queue: true; via: 'approval_label' | 'maintainer_opened' }
   | {
       queue: false;
-      reason: 'pull_request' | 'closed' | 'claimed' | 'app_proposed' | 'auto_queue_off' | 'not_approved';
-    };
+      reason:
+        | 'pull_request'
+        | 'closed'
+        | 'claimed'
+        | 'app_proposed'
+        | 'auto_queue_off'
+        | 'not_approved';
+    }
+  /** Approved, but an issue it depends on is still open. */
+  | { queue: false; reason: 'waiting'; openDependencies: number[] };
 
 // ─── Claims ─────────────────────────────────────────────────────────────
 
@@ -183,7 +284,9 @@ export const HELD_LABEL_STATES: ReadonlySet<string> = new Set(['checked', 'added
 
 function hasLabel(labels: IssueLike['labels'], name: string): boolean {
   const want = name.trim().toLowerCase();
-  return (labels ?? []).some((l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim().toLowerCase() === want);
+  return (labels ?? []).some(
+    (l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim().toLowerCase() === want,
+  );
 }
 
 /**
@@ -219,14 +322,39 @@ function isBot(user: GitHubActor | null | undefined): boolean {
 export async function issueQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
-  settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> & Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
-  opts: { labeledBy?: GitHubActor | null; heldHere?: boolean } = {},
+  settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
+  opts: {
+    labeledBy?: GitHubActor | null;
+    heldHere?: boolean;
+    /**
+     * The issue's dependencies that are still open. Only called when the
+     * issue would otherwise be queued, so unapproved issues cost no
+     * lookups. Omitted: dependencies aren't checked.
+     */
+    openDependencies?: () => Promise<number[]>;
+  } = {},
+): Promise<IssueQueueVerdict> {
+  const verdict = await baseQueueVerdict(gate, issue, settings, opts);
+  if (!verdict.queue || !opts.openDependencies) return verdict;
+  const open = await opts.openDependencies();
+  return open.length > 0 ? { queue: false, reason: 'waiting', openDependencies: open } : verdict;
+}
+
+async function baseQueueVerdict(
+  gate: GitHubTrustGate,
+  issue: IssueLike,
+  settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
+  opts: { labeledBy?: GitHubActor | null; heldHere?: boolean },
 ): Promise<IssueQueueVerdict> {
   if (issue.pull_request) return { queue: false, reason: 'pull_request' };
   if ((issue.state ?? 'open') !== 'open') return { queue: false, reason: 'closed' };
   // Someone else took it (assigned, or labelled in progress by another
   // run or project): never queue it, so two agents don't work one ticket.
-  if (issueClaimedElsewhere(issue, inProgressLabelOrDefault(settings.inProgressLabel), opts.heldHere)) {
+  if (
+    issueClaimedElsewhere(issue, inProgressLabelOrDefault(settings.inProgressLabel), opts.heldHere)
+  ) {
     return { queue: false, reason: 'claimed' };
   }
 
@@ -306,17 +434,25 @@ export function planIssueTask(input: {
           ? CANCEL_REASON_ISSUE_CLOSED
           : verdict.reason === 'claimed'
             ? CANCEL_REASON_ISSUE_CLAIMED
-            : CANCEL_REASON_ISSUE_NOT_APPROVED,
+            : verdict.reason === 'waiting'
+              ? CANCEL_REASON_ISSUE_WAITING
+              : CANCEL_REASON_ISSUE_NOT_APPROVED,
     };
   }
   if (queued.length > 0) {
     const current = queued[0]!;
-    return current.body === body ? { kind: 'none', reason: 'up_to_date' } : { kind: 'update_body', id: current.id };
+    return current.body === body
+      ? { kind: 'none', reason: 'up_to_date' }
+      : { kind: 'update_body', id: current.id };
   }
   const latest = [...existing].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
   if (!latest) return { kind: 'create' };
-  if (latest.status === INTENT_STATUS_PICKED_UP && latest.runActive) return { kind: 'none', reason: 'run_active' };
-  if (latest.status === INTENT_STATUS_CANCELLED && SYNC_CANCEL_REASONS.has(latest.cancelReason ?? '')) {
+  if (latest.status === INTENT_STATUS_PICKED_UP && latest.runActive)
+    return { kind: 'none', reason: 'run_active' };
+  if (
+    latest.status === INTENT_STATUS_CANCELLED &&
+    SYNC_CANCEL_REASONS.has(latest.cancelReason ?? '')
+  ) {
     return { kind: 'create' };
   }
   if (trigger === 'explicit') return { kind: 'create' };
@@ -329,7 +465,10 @@ export function planIssueTask(input: {
  * Issue numbers a PR on `repoFullName` should close: the tasks the run
  * worked on that came from issues on that same repo. Sorted, unique.
  */
-export function issuesClosedByRun(sourceKeys: Array<string | null | undefined>, repoFullName: string): number[] {
+export function issuesClosedByRun(
+  sourceKeys: Array<string | null | undefined>,
+  repoFullName: string,
+): number[] {
   const repo = repoFullName.trim().toLowerCase();
   const out = new Set<number>();
   for (const key of sourceKeys) {
@@ -345,7 +484,8 @@ export function issuesClosedByRun(sourceKeys: Array<string | null | undefined>, 
  */
 export function withClosingKeywords(body: string, issueNumbers: number[]): string {
   const missing = issueNumbers.filter(
-    (n) => !new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#${n}\\b`, 'i').test(body),
+    (n) =>
+      !new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#${n}\\b`, 'i').test(body),
   );
   if (missing.length === 0) return body;
   const lines = missing.map((n) => `Closes #${n}`).join('\n');
@@ -371,7 +511,8 @@ function titleTokens(title: string): Set<string> {
 export function issueTitleSimilarity(a: string, b: string): number {
   const ta = titleTokens(a);
   const tb = titleTokens(b);
-  if (ta.size === 0 || tb.size === 0) return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0;
+  if (ta.size === 0 || tb.size === 0)
+    return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0;
   let shared = 0;
   for (const w of ta) if (tb.has(w)) shared++;
   return shared / (ta.size + tb.size - shared);
@@ -400,7 +541,8 @@ export function findSimilarIssue<T extends { title: string }>(
 
 // ─── Backlog files ──────────────────────────────────────────────────────
 
-const BACKLOG_FILE_RE = /(?:^|\/)(?:backlog|todos?|roadmap|follow[-_]?ups?)(?:[-_. ][^/]*)?(?:\.(?:md|mdx|markdown|txt|rst|org))?$/i;
+const BACKLOG_FILE_RE =
+  /(?:^|\/)(?:backlog|todos?|roadmap|follow[-_]?ups?)(?:[-_. ][^/]*)?(?:\.(?:md|mdx|markdown|txt|rst|org))?$/i;
 
 /**
  * Changed paths that look like backlog / TODO / roadmap files. With a
@@ -411,7 +553,11 @@ const BACKLOG_FILE_RE = /(?:^|\/)(?:backlog|todos?|roadmap|follow[-_]?ups?)(?:[-
 export function backlogFileEdits(paths: string[]): string[] {
   return paths.filter((p) => {
     const name = p.split('/').pop() ?? '';
-    if (/\.(?:[cm]?[jt]sx?|py|rb|go|java|kt|cs|rs|php|swift|vue|svelte|json|ya?ml|css|scss|html?)$/i.test(name)) {
+    if (
+      /\.(?:[cm]?[jt]sx?|py|rb|go|java|kt|cs|rs|php|swift|vue|svelte|json|ya?ml|css|scss|html?)$/i.test(
+        name,
+      )
+    ) {
       return false;
     }
     return BACKLOG_FILE_RE.test(p);

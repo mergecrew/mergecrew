@@ -41,6 +41,21 @@ queued, whatever its other labels. The in-progress label only counts
 as taken when someone else put it there: the label one of this
 project's own runs added doesn't block that project.
 
+### Dependencies
+
+An approved issue **waits while an issue it depends on is open**. Its
+dependencies are the `#12` references and same-repo issue links on any
+line of its body that contains "Depends on" (any case, so
+`**Depends on:** #12, #14` works). References to other repos are
+ignored. Once every dependency is closed, the issue is queued; if one is
+reopened while the task is still queued, the task is cancelled
+(`issue_waiting`) and comes back when it closes again.
+
+So a maintainer can approve a whole planned sequence at once: each
+issue is queued as the ones before it are closed (usually when a PR
+that closes them merges), and nobody has to move labels by hand. A
+task a run already picked up isn't affected.
+
 ## The task
 
 - Its text is the issue's title (first line) and body, with HTML
@@ -48,16 +63,24 @@ project's own runs added doesn't block that project.
 - Its source is `github:issue:<owner>/<repo>#<number>`. The issue's
   number and link are shown on the Tasks page.
 - There is at most one queued task per issue.
+- **Budget profile from a label.** When one of the issue's labels names
+  a budget profile of the project's lifecycle (`budgetProfiles:`), the
+  title starts with that profile's tag, e.g. `[research] Find the roof
+points`, so the run uses that profile. The first profile in the
+  lifecycle's order wins when several match; `default` is never picked
+  by a label. Adding or removing the label refreshes a still-queued task.
 
 ## Keeping the task in step with the issue
 
-| On the issue | Effect on its task |
-|---|---|
-| Edited | A still-queued task gets the new title and body. |
-| Closed, deleted or transferred | A still-queued task is cancelled. |
-| Approval label removed (and nothing else qualifies it) | A still-queued task is cancelled. |
-| Assigned, or the in-progress label added by another run or project | A still-queued task is cancelled. |
-| Reopened, label added again, unassigned, or the other in-progress label removed, after the sync cancelled it | Queued again. |
+| On the issue                                                                                                          | Effect on its task                                                                       |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Edited                                                                                                                | A still-queued task gets the new title and body; a changed "Depends on" line is applied. |
+| An issue it depends on is closed                                                                                      | Queued, once all its dependencies are closed.                                            |
+| An issue it depends on is reopened                                                                                    | A still-queued task is cancelled until that issue closes again.                          |
+| Closed, deleted or transferred                                                                                        | A still-queued task is cancelled.                                                        |
+| Approval label removed (and nothing else qualifies it)                                                                | A still-queued task is cancelled.                                                        |
+| Assigned, or the in-progress label added by another run or project                                                    | A still-queued task is cancelled.                                                        |
+| Reopened, label added again, unassigned, or the other in-progress label removed, after the sync cancelled it          | Queued again.                                                                            |
 | Approval label added again by a maintainer after a run took the task, or after someone cancelled it on the Tasks page | Queued again (not while a run is still working on it, and not while the issue is taken). |
 
 A task a run already picked up is never changed or cancelled by the
@@ -179,7 +202,9 @@ follow-ups go to the tracker instead:
 - **Webhook.** The GitHub App's `issues` events (opened, edited, closed,
   reopened, labeled, unlabeled, assigned, unassigned, deleted,
   transferred) are handled by the orchestrator. Label events for labels
-  other than the approval and in-progress labels are ignored. An event
+  other than the approval and in-progress labels and the lifecycle's
+  budget profile names are ignored. Closing, reopening or deleting an
+  issue also re-checks the approved issues that depend on it. An event
   that can't change anything (no approval label, auto-queue off, no
   queued task for the issue) makes no GitHub call. Otherwise the issue
   is re-read from GitHub before acting on it, since webhooks can arrive
@@ -190,7 +215,12 @@ follow-ups go to the tracker instead:
   (`WORKER_CRON_ISSUE_RECONCILE_MIN`). Each job makes a single GitHub
   list call for issues updated since the previous pass (24 hours back
   the first time) and applies the same rules, catching missed
-  webhooks. No LLM calls.
+  webhooks. It then lists the open issues (up to 10 pages) and
+  re-checks, oldest first and at most 25 per pass, approved issues that
+  didn't change themselves: ones whose dependencies closed, queued
+  ones waiting on a reopened dependency, and approved ones that never
+  got a task (for example, labelled before the approval label was set
+  to that name). No LLM calls.
 
 Both paths use an installation token scoped to the connected repo with
 `issues: write` and `metadata: read`, minted through the org ↔
