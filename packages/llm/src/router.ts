@@ -1,4 +1,5 @@
 import {
+  ProviderKind,
   ProviderUnavailableError,
   type ModelCapability,
   type ProviderRef,
@@ -18,6 +19,15 @@ export interface ResolveRequest {
    * upgrade a specific agent's needs without changing the call sites.
    */
   agentKind?: string;
+}
+
+/**
+ * The router override for an agent's `model:` setting. `capability:…`
+ * values describe needs rather than a model, so they don't pin one.
+ */
+export function agentModelOverride(model: string | undefined): ProviderRef | undefined {
+  if (!model || model.startsWith('capability:')) return undefined;
+  return model as ProviderRef;
 }
 
 export interface Resolved {
@@ -56,13 +66,35 @@ export class CapabilityRouter {
     return perAgent ? mergeCapabilities(req.capability, perAgent) : req.capability;
   }
 
+  /**
+   * A ref is `<providerId>/<modelId>` (what profiles store) or
+   * `<providerKind>/<modelId>` (what an agent's `model:` in the lifecycle
+   * YAML holds, e.g. `bedrock/global.amazon.ergo-1.0`). A kind ref
+   * resolves to the first provider of that kind that declares the model
+   * and passes the capability and breaker checks.
+   */
   private tryCandidate(ref: string, need: ModelCapability): Resolved | null {
     const slash = ref.indexOf('/');
     if (slash < 0) return null;
-    const providerId = ref.slice(0, slash);
+    const head = ref.slice(0, slash);
     const modelId = ref.slice(slash + 1);
 
-    if (!this.registry.has(providerId)) return null;
+    if (this.registry.has(head)) return this.tryProvider(head, modelId, need, ref);
+    if (!ProviderKind.safeParse(head).success) return null;
+    for (const cfg of this.registry.list()) {
+      if (cfg.kind !== head) continue;
+      const r = this.tryProvider(cfg.id, modelId, need, `${cfg.id}/${modelId}`);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  private tryProvider(
+    providerId: string,
+    modelId: string,
+    need: ModelCapability,
+    ref: string,
+  ): Resolved | null {
     if (!this.registry.modelIds(providerId).includes(modelId)) return null;
     if (!this.satisfies(this.registry.capabilities(providerId, modelId), need)) return null;
 

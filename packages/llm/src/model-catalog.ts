@@ -10,7 +10,7 @@
  *   - OpenAI: https://developers.openai.com/api/docs/models
  */
 
-export const MODEL_CATALOG_REVIEWED = '2026-12-03';
+export const MODEL_CATALOG_REVIEWED = '2026-12-04';
 
 /**
  * - `adaptive-only`: adaptive thinking (or provider-managed reasoning)
@@ -203,6 +203,25 @@ const OPENAI: Record<string, ModelSpec> = {
   'gpt-6-luna': gpt6(true),
 };
 
+/**
+ * Amazon models on Bedrock, by base model ID (no inference-profile prefix).
+ * Ergo 1.0: text in, reasoning always on (effort `none` is a 400), served
+ * only through the `global.` and `us.` inference profiles.
+ * https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+ */
+const AMAZON: Record<string, ModelSpec> = {
+  'amazon.ergo-1.0': {
+    contextWindow: 1_048_576,
+    maxOutputTokens: 131_072,
+    thinking: 'adaptive-only',
+    thinkingCanBeDisabled: false,
+    samplingParams: false,
+    vision: false,
+  },
+};
+
+const BEDROCK_PROFILE_PREFIX = /^(?:global|us|us-gov|eu|apac|jp|au|ca)\./;
+
 const BEDROCK_PREFIX = /^(?:(?:global|us|us-gov|eu|apac|jp|au|ca)\.)?anthropic\./;
 
 /** The first-party family ID for a Claude model ID (alias, dated, Bedrock or Vertex form). */
@@ -220,6 +239,7 @@ export function modelSpec(providerKind: string, modelId: string): ModelSpec | un
     return CLAUDE[claudeFamilyId(modelId)];
   }
   if (providerKind === 'openai') return OPENAI[modelId.replace(/-\d{4}-\d{2}-\d{2}$/, '')];
+  if (providerKind === 'bedrock') return AMAZON[modelId.replace(BEDROCK_PROFILE_PREFIX, '')];
   return undefined;
 }
 

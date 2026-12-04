@@ -121,7 +121,7 @@ Each provider is a thin LangChain `BaseChatModel` constructor in `packages/llm/s
 switch (cfg.kind) {
   case 'anthropic':  return new ChatAnthropic({ apiKey, model, temperature, maxTokens, thinking? });
   case 'openai':     return new ChatOpenAI({ apiKey, model, temperature, maxTokens });
-  case 'bedrock':    return new ChatBedrockConverse({ region, model, temperature, maxTokens });
+  case 'bedrock':    return new ChatBedrockConverse({ client: buildBedrockClient(cfg), model, temperature?, maxTokens });
   case 'ollama':     return new ChatOllama({ baseUrl, model, temperature, numPredict });
 }
 ```
@@ -130,13 +130,15 @@ Tool specs are passed to LangChain in OpenAI-flavored shape (`{ type: 'function'
 
 The runner builds a fresh `ProviderRegistry` per agent step, so BYOK keys are not retained across requests (`packages/llm/src/registry.ts:9-13`).
 
+A Bedrock provider authenticates with either a Bedrock API key (sent as a bearer token) or an AWS access key pair, always with its own region. `buildBedrockClient()` builds the AWS SDK client itself, with the auth scheme and both identities pinned, so neither LangChain nor the SDK can substitute credentials or tokens from the process environment.
+
 ## Capability requirements & routing
 
-Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` (e.g., `anthropic/claude-sonnet-5-5`).
+Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` written as `<providerKind>/<modelId>` (e.g., `anthropic/claude-sonnet-5-5`, `bedrock/global.amazon.ergo-1.0`). That is how a project runs different agents on different models, such as the coder on Ergo and the reviewer on Sonnet.
 
-`CapabilityRouter.resolve()` (`packages/llm/src/router.ts:28-41`) walks `[override, ...profile.preferenceOrder]`, accepts the first candidate where:
+`CapabilityRouter.resolve()` (`packages/llm/src/router.ts`) walks `[override, ...profile.preferenceOrder]`. Profile entries name a provider by id (`<providerId>/<modelId>`); an override names it by kind and resolves to the first provider of that kind that declares the model. If none qualifies, the agent falls back to the profile's order. It accepts the first candidate where:
 
-- the provider id is registered;
+- the provider is registered;
 - the model id is in the provider's allowed list;
 - the model's declared capabilities satisfy the request (`satisfies()` checks `tools`, `parallelTools`, `vision`, `embedding`, `thinking`, `promptCache`, `responseJsonSchema`, `lowLatency`, `longContext` ≥);
 - the circuit breaker is not open for `${providerId}/${modelId}`.

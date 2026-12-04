@@ -9,12 +9,12 @@ import {
   withAgentOutputFormat,
   type AgentDefinition,
   type ModelCapability,
-  type ProviderRef,
   type StepOutcome,
   type ToolSpec,
 } from '@mergecrew/domain';
 import {
   CapabilityRouter,
+  agentModelOverride,
   type LlmProfile,
   type Usage,
   DEFAULT_RETRY_AFTER_MS,
@@ -291,10 +291,7 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
         capability: need,
         profile: ctx.llmProfile,
         agentKind: ctx.agent.kind,
-        override:
-          agent.model && agent.model.startsWith('capability:')
-            ? undefined
-            : (agent.model as ProviderRef | undefined),
+        override: agentModelOverride(agent.model),
       });
     } catch (e: any) {
       return { outcome: { kind: 'failed', reason: `no provider available: ${e?.message ?? e}` } };

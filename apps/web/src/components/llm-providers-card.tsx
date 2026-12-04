@@ -312,9 +312,13 @@ interface FormValues {
   awsRegion: string;
 }
 
-/** AWS fields to send, or null when the form left them blank (keep current). */
-function awsFieldsOf(v: FormValues): AwsCredentialFields | null {
+/**
+ * AWS fields to send, or null when the form left them blank (keep current).
+ * A Bedrock API key travels as `apiKey`; it only needs the region here.
+ */
+function awsFieldsOf(v: FormValues): Partial<AwsCredentialFields> | null {
   if (v.kind !== 'bedrock') return null;
+  if (v.apiKey) return { awsRegion: v.awsRegion };
   if (!v.awsAccessKeyId && !v.awsSecretAccessKey) return null;
   return {
     awsAccessKeyId: v.awsAccessKeyId,
@@ -344,12 +348,18 @@ function ProviderForm({
   const [awsAccessKeyId, setAwsAccessKeyId] = useState('');
   const [awsSecretAccessKey, setAwsSecretAccessKey] = useState('');
   const [awsRegion, setAwsRegion] = useState('us-east-1');
+  const [bedrockAuth, setBedrockAuth] = useState<'apiKey' | 'awsKeys'>('apiKey');
+  const bedrockApiKey = kind === 'bedrock' && bedrockAuth === 'apiKey';
 
-  // Bedrock: on create all three AWS fields are required; on edit they are
-  // optional as a set (blank = keep the stored credentials).
-  const awsPartial = awsAccessKeyId.trim() !== '' || awsSecretAccessKey.trim() !== '';
+  // Bedrock: on create a region plus either an API key or both AWS keys
+  // are required; on edit they are optional as a set (blank = keep the
+  // stored credentials).
+  const awsPartial = bedrockApiKey
+    ? apiKey.trim() !== ''
+    : awsAccessKeyId.trim() !== '' || awsSecretAccessKey.trim() !== '';
   const awsComplete =
-    awsAccessKeyId.trim() !== '' && awsSecretAccessKey.trim() !== '' && awsRegion.trim() !== '';
+    awsRegion.trim() !== '' &&
+    (bedrockApiKey ? apiKey.trim() !== '' : awsAccessKeyId.trim() !== '' && awsSecretAccessKey.trim() !== '');
   const awsOk = kind !== 'bedrock' || awsComplete || (mode === 'edit' && !awsPartial);
   const endpointOk = kind !== 'ollama' || endpoint.trim() !== '';
 
@@ -361,11 +371,11 @@ function ProviderForm({
     onSubmit({
       kind,
       label: label.trim(),
-      apiKey: kind === 'bedrock' ? '' : apiKey,
+      apiKey: kind === 'bedrock' && !bedrockApiKey ? '' : apiKey.trim(),
       endpoint: endpoint.trim(),
       models,
-      awsAccessKeyId: awsAccessKeyId.trim(),
-      awsSecretAccessKey: awsSecretAccessKey.trim(),
+      awsAccessKeyId: bedrockApiKey ? '' : awsAccessKeyId.trim(),
+      awsSecretAccessKey: bedrockApiKey ? '' : awsSecretAccessKey.trim(),
       awsRegion: awsRegion.trim(),
     });
   };
@@ -416,6 +426,54 @@ function ProviderForm({
       )}
       {kind === 'bedrock' && (
         <div className="space-y-3">
+          <fieldset className="flex flex-wrap gap-4 text-sm">
+            <legend className="sr-only">Bedrock authentication</legend>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="radio"
+                name="bedrock-auth"
+                checked={bedrockAuth === 'apiKey'}
+                onChange={() => setBedrockAuth('apiKey')}
+              />
+              Bedrock API key
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="radio"
+                name="bedrock-auth"
+                checked={bedrockAuth === 'awsKeys'}
+                onChange={() => setBedrockAuth('awsKeys')}
+              />
+              AWS access keys
+            </label>
+          </fieldset>
+          {bedrockApiKey ? (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="block text-sm sm:col-span-2">
+                <span className="block text-zinc-600 dark:text-zinc-400">Bedrock API key</span>
+                <input
+                  type="password"
+                  className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="ABSK…"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="block text-sm">
+                <span className="block text-zinc-600 dark:text-zinc-400">AWS region</span>
+                <input
+                  className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
+                  value={awsRegion}
+                  onChange={(e) => setAwsRegion(e.target.value)}
+                  placeholder="us-east-1"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+          ) : (
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="block text-sm">
               <span className="block text-zinc-600 dark:text-zinc-400">AWS access key ID</span>
@@ -451,9 +509,16 @@ function ProviderForm({
               />
             </label>
           </div>
+          )}
           <p className="text-xs text-zinc-500">
-            Model calls are authorised by and billed to this AWS account. Use an IAM user scoped to{' '}
-            <code>bedrock:InvokeModel*</code>.
+            Model calls are authorised by and billed to this AWS account.{' '}
+            {bedrockApiKey ? (
+              'Create a Bedrock API key in the Bedrock console.'
+            ) : (
+              <>
+                Use an IAM user scoped to <code>bedrock:InvokeModel*</code>.
+              </>
+            )}
             {mode === 'edit' && ' Leave the key fields empty to keep the stored credentials.'}
           </p>
         </div>

@@ -579,11 +579,23 @@ MERGECREW_EMAIL_FROM=noreply@yourdomain.com
 
 Switching providers mid-project is safe — runs are stateless across the provider boundary, and prompts are stored alongside the model invocations, not in the agent code.
 
-1. Settings → LLM providers → add the new provider (Anthropic / OpenAI / Bedrock) with its API key.
+1. Settings → LLM providers → add the new provider (Anthropic / OpenAI / Bedrock) with its API key. Bedrock takes a Bedrock API key or an AWS access key pair, plus a region.
 2. Settings → LLM profiles. Either edit the active profile to put the new provider at the top of the preference order, OR create a new profile and set it as the project default in project settings.
 3. The next run picks up the new provider. No data migration is needed.
 
 **Watch for:** cost tracking needs a price for the model. The built-in price list (`packages/db/src/model-prices.ts`, written to `model_price_table` by the seed) covers the current Anthropic, OpenAI and Bedrock models; dated IDs and Bedrock geo profiles resolve to those rows. A model with no price is charged at the provider's highest listed rate and the run timeline shows `MODEL_PRICE_MISSING`; add a `model_price_table` row (new `effective_at`, never edit an old one) to price it exactly. It is picked up within five minutes.
+
+**Different models per agent.** To run some agents on another model, for example the coder on Amazon Ergo and the reviewer on Claude Sonnet 5.5, set `model:` on those agents in the lifecycle YAML as `<providerKind>/<modelId>`:
+
+```yaml
+agents:
+  coder:
+    model: bedrock/global.amazon.ergo-1.0
+  reviewer:
+    model: bedrock/global.anthropic.claude-sonnet-5-5   # or anthropic/claude-sonnet-5-5
+```
+
+The model must be in that provider's model list (Settings → LLM providers). An agent whose model no provider declares falls back to the profile's preference order. So does a step that needs a feature the model lacks, such as vision on Ergo.
 
 ### Restart a worker without losing in-flight runs
 <a id="safe-restart"></a>

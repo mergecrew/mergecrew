@@ -56,6 +56,7 @@ import {
   CapabilityRouter,
   CircuitBreaker,
   ProviderRegistry,
+  agentModelOverride,
   chat as chatLlm,
   estimateUsd,
   priceFor,
@@ -1127,7 +1128,12 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           requireVision?: boolean;
         }) => {
           const need = req.requireVision ? { vision: true as const } : {};
-          const resolved = router.resolve({ capability: need, profile, agentKind: agentDef.kind });
+          const resolved = router.resolve({
+            capability: need,
+            profile,
+            agentKind: agentDef.kind,
+            override: agentModelOverride(agentDef.model),
+          });
           const r = await chatLlm({
             registry,
             providerId: resolved.providerId,

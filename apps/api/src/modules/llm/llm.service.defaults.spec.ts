@@ -26,6 +26,7 @@ describe('LLM provider defaults (#884)', () => {
     expect(defaultModelsForKind('bedrock')).toEqual([
       'global.anthropic.claude-sonnet-5-5',
       'global.anthropic.claude-haiku-5-5',
+      'global.amazon.ergo-1.0',
     ]);
     expect(defaultProbeModel('bedrock')).toBe('global.anthropic.claude-haiku-5-5');
   });
