@@ -40,13 +40,19 @@ describe('GitHubProvider with a delegated token minter', () => {
         throw new Error('not bound');
       },
     });
-    await expect(p.getInstallationToken('42', { repoFullName: 'acme/app' })).rejects.toThrow(/not bound/);
+    await expect(p.getInstallationToken('42', { repoFullName: 'acme/app' })).rejects.toThrow(
+      /not bound/,
+    );
     expect(mint).not.toHaveBeenCalled();
   });
 
   it('needs a private key or a minter', () => {
     expect(() =>
-      createBoundGitHubProvider({ appId: 'x', privateKey: '', authorizeInstallation: async () => {} }),
+      createBoundGitHubProvider({
+        appId: 'x',
+        privateKey: '',
+        authorizeInstallation: async () => {},
+      }),
     ).toThrow(/private key or mintInstallationToken/);
   });
 });

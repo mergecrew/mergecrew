@@ -32,7 +32,12 @@ export function usesBrokeredSecrets(env: NodeJS.ProcessEnv = process.env): boole
 
 /** Base URL of the API for runner → API calls. Prefers the in-cluster address. */
 export function credentialApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
-  const url = (env.MERGECREW_INTERNAL_API_URL ?? env.MERGECREW_API_BASE_URL ?? env.API_BASE_URL ?? '').trim();
+  const url = (
+    env.MERGECREW_INTERNAL_API_URL ??
+    env.MERGECREW_API_BASE_URL ??
+    env.API_BASE_URL ??
+    ''
+  ).trim();
   return url ? url.replace(/\/+$/, '') : null;
 }
 
@@ -45,13 +50,16 @@ export function stepCredentialClient(opts: {
 }): StepCredentialClient {
   const doFetch = opts.fetchImpl ?? fetch;
   const call = async <T>(path: string, body: unknown): Promise<T> => {
-    const res = await doFetch(`${opts.baseUrl}/v1/runner/steps/${encodeURIComponent(opts.stepId)}/${path}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${opts.credential}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body ?? {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
-    });
+    const res = await doFetch(
+      `${opts.baseUrl}/v1/runner/steps/${encodeURIComponent(opts.stepId)}/${path}`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${opts.credential}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+        redirect: 'error',
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+      },
+    );
     if (!res.ok) {
       let code = '';
       try {
@@ -60,7 +68,9 @@ export function stepCredentialClient(opts: {
       } catch {
         // no JSON body
       }
-      throw new Error(`credential request ${path} failed: HTTP ${res.status}${code ? ` ${code}` : ''}`);
+      throw new Error(
+        `credential request ${path} failed: HTTP ${res.status}${code ? ` ${code}` : ''}`,
+      );
     }
     return (await res.json()) as T;
   };

@@ -88,7 +88,9 @@ export class SandboxOpsController {
     // step (valid only for this step while it is pending or running).
     // Fallback: the deployment-wide internal token, for supervisors that
     // predate step credentials.
-    const presented = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const presented = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
     if (presented.startsWith(STEP_CREDENTIAL_PREFIX)) {
       await this.credentials.authorize(authHeader, stepId);
     } else {

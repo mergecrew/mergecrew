@@ -131,17 +131,17 @@ export class GitHubProvider implements VcsProvider {
     if (!cfg.privateKey && !cfg.mintInstallationToken) {
       throw new Error('GitHubProvider: a private key or mintInstallationToken is required');
     }
-    this.auth = !cfg.privateKey ? null : createAppAuth({
-      appId: cfg.appId,
-      privateKey: cfg.privateKey,
-      clientId: cfg.clientId,
-      clientSecret: cfg.clientSecret,
-      // auth-app honors `request.baseUrl` for the token-fetch endpoint;
-      // setting it here keeps GHES auth flowing through the right host.
-      ...(cfg.baseUrl
-        ? { request: { baseUrl: apiUrl } as any }
-        : {}),
-    });
+    this.auth = !cfg.privateKey
+      ? null
+      : createAppAuth({
+          appId: cfg.appId,
+          privateKey: cfg.privateKey,
+          clientId: cfg.clientId,
+          clientSecret: cfg.clientSecret,
+          // auth-app honors `request.baseUrl` for the token-fetch endpoint;
+          // setting it here keeps GHES auth flowing through the right host.
+          ...(cfg.baseUrl ? { request: { baseUrl: apiUrl } as any } : {}),
+        });
   }
 
   // ─── tokens ─────────────────────────────────────────────────────────────

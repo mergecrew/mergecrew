@@ -295,7 +295,8 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
   }
   // Without KMS_MASTER_KEY here, the API decrypts the token for this step.
   const githubToken = usesBrokeredSecrets()
-    ? (await stepCredentialClientFor(data.stepId, data.stepCredential)?.secrets())?.githubActionsToken
+    ? (await stepCredentialClientFor(data.stepId, data.stepCredential)?.secrets())
+        ?.githubActionsToken
     : undefined;
   if (
     !profile.githubRepoFullName ||

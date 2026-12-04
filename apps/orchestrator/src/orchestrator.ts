@@ -1,7 +1,13 @@
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
-import { ORG_SPEND_LIMIT_REACHED, mintStepCredential, orgSpendLimitStatus, spendLimitReachedMessage, withTenant } from '@mergecrew/db';
+import {
+  ORG_SPEND_LIMIT_REACHED,
+  mintStepCredential,
+  orgSpendLimitStatus,
+  spendLimitReachedMessage,
+  withTenant,
+} from '@mergecrew/db';
 import { RUN_CANCEL_CHANNEL, type Eventlog, type RunCancelMessage } from '@mergecrew/eventlog';
 import type { GraphDefinition, MergecrewConfig } from '@mergecrew/domain';
 import {
@@ -171,11 +177,15 @@ export class Orchestrator {
         { organizationId: args.organizationId, kind, queue: 'runner.step.instance' },
         'runner.profile_dispatch',
       );
-      await this.runnerInstance.add('step', { ...payload, stepCredential }, {
-        removeOnComplete: 1000,
-        removeOnFail: 1000,
-        attempts: 1,
-      });
+      await this.runnerInstance.add(
+        'step',
+        { ...payload, stepCredential },
+        {
+          removeOnComplete: 1000,
+          removeOnFail: 1000,
+          attempts: 1,
+        },
+      );
       return;
     }
 

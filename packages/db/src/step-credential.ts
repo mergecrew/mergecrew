@@ -44,7 +44,8 @@ export class StepCredentialError extends Error {
 export function stepCredentialKey(env: NodeJS.ProcessEnv = process.env): Buffer | null {
   const raw = env[STEP_CREDENTIAL_KEY_ENV]?.trim();
   if (!raw) return null;
-  if (raw.length < 32) throw new StepCredentialError(`${STEP_CREDENTIAL_KEY_ENV} must be at least 32 characters`);
+  if (raw.length < 32)
+    throw new StepCredentialError(`${STEP_CREDENTIAL_KEY_ENV} must be at least 32 characters`);
   return Buffer.from(raw, 'utf8');
 }
 
@@ -59,7 +60,12 @@ function mac(key: Buffer, body: string): Buffer {
 export function signStepCredential(claims: StepCredentialClaims, key: Buffer): string {
   const body = b64url(
     Buffer.from(
-      JSON.stringify({ s: claims.stepId, o: claims.organizationId, p: claims.projectId, e: claims.expiresAt }),
+      JSON.stringify({
+        s: claims.stepId,
+        o: claims.organizationId,
+        p: claims.projectId,
+        e: claims.expiresAt,
+      }),
       'utf8',
     ),
   );
@@ -67,11 +73,17 @@ export function signStepCredential(claims: StepCredentialClaims, key: Buffer): s
 }
 
 /** Verify signature and expiry. Throws StepCredentialError. */
-export function verifyStepCredential(token: string, key: Buffer, now: number = Date.now()): StepCredentialClaims {
-  if (!token.startsWith(STEP_CREDENTIAL_PREFIX)) throw new StepCredentialError('not a step credential');
+export function verifyStepCredential(
+  token: string,
+  key: Buffer,
+  now: number = Date.now(),
+): StepCredentialClaims {
+  if (!token.startsWith(STEP_CREDENTIAL_PREFIX))
+    throw new StepCredentialError('not a step credential');
   const rest = token.slice(STEP_CREDENTIAL_PREFIX.length);
   const dot = rest.indexOf('.');
-  if (dot <= 0 || dot !== rest.lastIndexOf('.')) throw new StepCredentialError('malformed step credential');
+  if (dot <= 0 || dot !== rest.lastIndexOf('.'))
+    throw new StepCredentialError('malformed step credential');
   const body = rest.slice(0, dot);
   const sig = Buffer.from(rest.slice(dot + 1), 'base64url');
   const expected = mac(key, body);
@@ -90,7 +102,12 @@ export function verifyStepCredential(token: string, key: Buffer, now: number = D
     projectId: String(parsed?.p ?? ''),
     expiresAt: Number(parsed?.e),
   };
-  if (!claims.stepId || !claims.organizationId || !claims.projectId || !Number.isFinite(claims.expiresAt)) {
+  if (
+    !claims.stepId ||
+    !claims.organizationId ||
+    !claims.projectId ||
+    !Number.isFinite(claims.expiresAt)
+  ) {
     throw new StepCredentialError('malformed step credential');
   }
   if (claims.expiresAt <= now) throw new StepCredentialError('step credential expired');

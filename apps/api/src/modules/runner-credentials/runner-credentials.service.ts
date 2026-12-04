@@ -1,4 +1,9 @@
-import { ForbiddenException, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import {
   STEP_CREDENTIAL_PREFIX,
@@ -60,8 +65,11 @@ export class RunnerCredentialsService {
 
   /** Verify the bearer credential and that it names this step, which is still pending or running. */
   async authorize(authHeader: string | undefined, stepId: string): Promise<StepCredentialClaims> {
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
-    if (!token.startsWith(STEP_CREDENTIAL_PREFIX)) throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+    const token = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+    if (!token.startsWith(STEP_CREDENTIAL_PREFIX))
+      throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
     const key = stepCredentialKey();
     if (!key) {
       throw new ServiceUnavailableException({
@@ -101,20 +109,28 @@ export class RunnerCredentialsService {
 
   async stepSecrets(claims: StepCredentialClaims): Promise<StepSecrets> {
     const { organizationId, projectId, stepId } = claims;
-    const [providers, secrets, profile] = await this.prisma.withTenant(organizationId, async (tx) => [
-      await tx.llmProvider.findMany({ where: { organizationId }, select: { id: true, credentialCiphertext: true } }),
-      await tx.projectSecret.findMany({
-        where: { projectId, name: { in: [...RUNNER_PROJECT_SECRET_NAMES] } },
-        select: { name: true, ciphertext: true },
-      }),
-      await tx.runnerProfile.findUnique({
-        where: { organizationId },
-        select: { kind: true, githubTokenCiphertext: true },
-      }),
-    ] as const);
+    const [providers, secrets, profile] = await this.prisma.withTenant(
+      organizationId,
+      async (tx) =>
+        [
+          await tx.llmProvider.findMany({
+            where: { organizationId },
+            select: { id: true, credentialCiphertext: true },
+          }),
+          await tx.projectSecret.findMany({
+            where: { projectId, name: { in: [...RUNNER_PROJECT_SECRET_NAMES] } },
+            select: { name: true, ciphertext: true },
+          }),
+          await tx.runnerProfile.findUnique({
+            where: { organizationId },
+            select: { kind: true, githubTokenCiphertext: true },
+          }),
+        ] as const,
+    );
     const out: StepSecrets = { llmProviders: {}, projectSecrets: {} };
     for (const p of providers) {
-      if (p.credentialCiphertext) out.llmProviders[p.id] = this.crypto.decrypt(p.credentialCiphertext);
+      if (p.credentialCiphertext)
+        out.llmProviders[p.id] = this.crypto.decrypt(p.credentialCiphertext);
     }
     for (const s of secrets) out.projectSecrets[s.name] = this.crypto.decrypt(s.ciphertext);
     if (profile?.kind === 'github_actions' && profile.githubTokenCiphertext) {
@@ -136,11 +152,17 @@ export class RunnerCredentialsService {
    * Mint a GitHub installation token for the step's connected repository
    * only, with an explicit, bounded permission set.
    */
-  async installationToken(claims: StepCredentialClaims, input: InstallationTokenInput): Promise<{ token: string }> {
+  async installationToken(
+    claims: StepCredentialClaims,
+    input: InstallationTokenInput,
+  ): Promise<{ token: string }> {
     const { organizationId, projectId, stepId } = claims;
     const creds = getGitHubAppCredentials();
     if (!creds) {
-      throw new ServiceUnavailableException({ code: 'GITHUB_APP_UNCONFIGURED', message: 'GitHub App is not configured' });
+      throw new ServiceUnavailableException({
+        code: 'GITHUB_APP_UNCONFIGURED',
+        message: 'GitHub App is not configured',
+      });
     }
     const repo = await this.prisma.withTenant(organizationId, (tx) =>
       tx.connectedRepo.findFirst({
@@ -148,13 +170,23 @@ export class RunnerCredentialsService {
         select: { installationId: true, repoId: true, repoFullName: true, vcsProvider: true },
       }),
     );
-    if (!repo || (repo.vcsProvider && repo.vcsProvider !== 'github') || repo.installationId !== input.installationId) {
-      throw new ForbiddenException({ code: 'REPO_NOT_CONNECTED', message: 'installation is not the project’s connected repository' });
+    if (
+      !repo ||
+      (repo.vcsProvider && repo.vcsProvider !== 'github') ||
+      repo.installationId !== input.installationId
+    ) {
+      throw new ForbiddenException({
+        code: 'REPO_NOT_CONNECTED',
+        message: 'installation is not the project’s connected repository',
+      });
     }
     const repoName = repo.repoFullName.split('/')[1]?.toLowerCase();
     const byId =
-      input.repositoryIds?.length === 1 && repo.repoId != null && String(input.repositoryIds[0]) === String(repo.repoId);
-    const byName = input.repositoryNames?.length === 1 && input.repositoryNames[0]!.toLowerCase() === repoName;
+      input.repositoryIds?.length === 1 &&
+      repo.repoId != null &&
+      String(input.repositoryIds[0]) === String(repo.repoId);
+    const byName =
+      input.repositoryNames?.length === 1 && input.repositoryNames[0]!.toLowerCase() === repoName;
     if (!byId && !byName) {
       throw new ForbiddenException({
         code: 'REPO_SCOPE_REQUIRED',
@@ -164,11 +196,17 @@ export class RunnerCredentialsService {
     const permissions = input.permissions ?? {};
     const entries = Object.entries(permissions);
     if (entries.length === 0) {
-      throw new ForbiddenException({ code: 'PERMISSIONS_REQUIRED', message: 'explicit token permissions are required' });
+      throw new ForbiddenException({
+        code: 'PERMISSIONS_REQUIRED',
+        message: 'explicit token permissions are required',
+      });
     }
     for (const [name, level] of entries) {
       if (!RUNNER_TOKEN_PERMISSIONS.has(name) || (level !== 'read' && level !== 'write')) {
-        throw new ForbiddenException({ code: 'PERMISSION_NOT_ALLOWED', message: `permission not allowed: ${name}` });
+        throw new ForbiddenException({
+          code: 'PERMISSION_NOT_ALLOWED',
+          message: `permission not allowed: ${name}`,
+        });
       }
     }
     const provider = githubProviderForOrg(this.prisma, organizationId, creds);

@@ -166,7 +166,11 @@ import { maybeRunMiseInstall } from './mise-install.js';
 import { maybeBuildDevcontainer } from './devcontainer-build.js';
 import { maybeRunSetup } from './setup-script.js';
 import { guardSandboxes } from './sandbox-guard.js';
-import { stepCredentialClientFor, usesBrokeredSecrets, type StepSecrets } from './step-credentials.js';
+import {
+  stepCredentialClientFor,
+  usesBrokeredSecrets,
+  type StepSecrets,
+} from './step-credentials.js';
 import { resolveCacheMounts } from './cache-mounts.js';
 
 interface StepArgs {
@@ -378,7 +382,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // closed instead of using this host's ambient AWS credentials.
   const registry = new ProviderRegistry(
     llmProviders.map((p) => ({
-      ...providerConfigFromRow(p, brokered ? () => brokered!.llmProviders[p.id] ?? '' : decryptDevOnly),
+      ...providerConfigFromRow(
+        p,
+        brokered ? () => brokered!.llmProviders[p.id] ?? '' : decryptDevOnly,
+      ),
       capabilityOverrides: undefined,
     })),
   );
@@ -852,7 +859,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       }),
     );
     const storedToken = brokered
-      ? brokered.projectSecrets[TRACKER_TOKEN_SECRET] ?? null
+      ? (brokered.projectSecrets[TRACKER_TOKEN_SECRET] ?? null)
       : tokenRow
         ? decryptDevOnly(tokenRow.ciphertext)
         : null;
