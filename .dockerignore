@@ -43,3 +43,11 @@ docker-compose.override.yml
 docs
 sdks
 infra/terraform
+# Infra definitions no service image build reads (the runner workspace
+# images under infra/images build from their own directory).
+infra/aws
+infra/helm
+infra/k8s
+infra/images
+infra/vercel
+infra/dogfood

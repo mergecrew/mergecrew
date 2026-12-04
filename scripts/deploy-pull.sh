@@ -17,13 +17,19 @@ export MERGECREW_TAG="$TAG"
 
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
+# shellcheck source=lib/deploy-disk.sh
+. ./scripts/lib/deploy-disk.sh
+# Room for one new set of images next to the running ones (they stay
+# referenced until their containers are recreated).
+MIN_FREE_GB="${DEPLOY_MIN_FREE_GB:-5}"
+
 # Abort before touching images or containers when the database role
 # split is not configured (DATABASE_SYSTEM_URL missing, migrator URL
 # reused for runtime, ...). The running stack is left as is.
 ./scripts/check-prod-env.sh
 
-# Prune BEFORE pulling. Each deploy lands 5 images of ~500MB-1GB
-# each (api/orchestrator/runner/worker-cron/web). Without pruning
+# Prune BEFORE pulling. Each deploy lands six images (api, its migrate
+# variant, orchestrator, runner, worker-cron, web). Without pruning
 # first, accumulated dangling images + BuildKit cache from prior
 # deploys can fill the VM's disk and the pull step explodes with
 # "no space left on device" mid-extract — exactly what happened on
@@ -36,8 +42,15 @@ docker image prune -af >/dev/null || true
 # silently grow to multiple GB.
 docker builder prune -af >/dev/null || true
 
+# Abort before pulling anything when the prune didn't leave enough
+# room: a pull that runs out of space mid-extract fails half way.
+require_free_disk "$MIN_FREE_GB" "before pulling images"
+
 echo "==> Pulling tag: $TAG"
 $COMPOSE pull api orchestrator runner worker-cron web
+# The migrate one-shot has its own image (the api Dockerfile's
+# `migrate` target, tag <tag>-migrate).
+$COMPOSE --profile migrate pull migrate
 
 echo "==> Running prisma migrations"
 $COMPOSE --profile migrate run --rm migrate

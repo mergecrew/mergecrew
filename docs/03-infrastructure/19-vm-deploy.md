@@ -219,6 +219,7 @@ This works even with `VM_DEPLOY_ENABLED` unset, thanks to the `workflow_dispatch
 ```sh
 docker compose -f docker-compose.prod.yml ps
 # All five services should show ghcr.io/<org>/<svc>:<sha> as the image, Up.
+# (migrate is a one-shot under its own profile and doesn't stay up.)
 ```
 
 Once you've confirmed a clean deploy, set `VM_DEPLOY_ENABLED=true` so future merges to `main` ship automatically.
@@ -233,17 +234,22 @@ export MERGECREW_TAG="$TAG"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
 ./scripts/check-prod-env.sh          # role split + compose config; aborts before any change
+docker image prune -af; docker builder prune -af
+require_free_disk "${DEPLOY_MIN_FREE_GB:-5}"   # aborts before pulling when disk is low
 $COMPOSE pull api orchestrator runner worker-cron web
+$COMPOSE --profile migrate pull migrate
 $COMPOSE --profile migrate run --rm migrate
 $COMPOSE up -d --wait --wait-timeout "${DEPLOY_WAIT_TIMEOUT:-180}"
-docker image prune -f >/dev/null
+docker image prune -af >/dev/null
 ```
 
 The compose file's image references are `ghcr.io/mergecrew/<svc>:${MERGECREW_TAG:-latest}`, so exporting `MERGECREW_TAG` pins the pull + restart to that exact tag.
 
-`migrate` is a one-shot service under the `migrate` compose profile — same image as `api`, runs `prisma migrate deploy`, exits. Profiles mean it doesn't run when the regular `up -d` brings the stack up; it only runs when explicitly invoked with `--profile migrate`. Running it before `up -d` guarantees the schema is current before the app processes touch it. It is the only service that receives `DATABASE_MIGRATE_URL`: `prisma.config.ts` prefers that URL, and the compose file also sets the container's `DATABASE_URL` to it, so migrations always run as `mergecrew_migrator` and never as the runtime app role (#895).
+**Disk.** After pruning, the script checks the free space on Docker's data directory and stops, with the running stack untouched, when it is below `DEPLOY_MIN_FREE_GB` (default 5 GB; `0` disables the check). The new images need room next to the old ones until the containers are recreated. `scripts/deploy.sh` (build on the VM) does the same check with a 10 GB default, and caps the BuildKit cache at `DEPLOY_BUILD_CACHE_MAX` (default `5gb`) before and after building. Both variables are read from the shell, not from `.env`.
 
-`docker image prune -f` reclaims layers from the previous deploy. The pinned `:latest` and `:<sha>` tags keep the current and just-prior images.
+`migrate` is a one-shot service under the `migrate` compose profile. Its image is the api Dockerfile's `migrate` target (`ghcr.io/mergecrew/api:<tag>-migrate`): the Prisma CLI, the schema and the migrations, which the api image itself leaves out. It runs `prisma migrate deploy` and exits. Profiles mean it doesn't run when the regular `up -d` brings the stack up; it only runs when explicitly invoked with `--profile migrate`. Running it before `up -d` guarantees the schema is current before the app processes touch it. It is the only service that receives `DATABASE_MIGRATE_URL`: `prisma.config.ts` prefers that URL, and the compose file also sets the container's `DATABASE_URL` to it, so migrations always run as `mergecrew_migrator` and never as the runtime app role (#895).
+
+The final `docker image prune -af` reclaims the previous deploy's images once no container uses them.
 
 ## Operations
 

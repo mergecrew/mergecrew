@@ -1,8 +1,9 @@
 name: Deploy to VM (GHCR)
 
-# Build all five service images, push them to GHCR tagged with the commit SHA
-# and `latest`, then SSH into the production VM and run scripts/deploy-pull.sh
-# to roll forward. Replaces the manual SSH + `./scripts/deploy.sh` workflow.
+# Build the service images (plus the api's migrate variant), push them to
+# GHCR tagged with the commit SHA and `latest`, then SSH into the production
+# VM and run scripts/deploy-pull.sh to roll forward. Replaces the manual
+# SSH + `./scripts/deploy.sh` workflow.
 
 on:
   push:
@@ -13,6 +14,7 @@ on:
       - 'infra/docker/**'
       - 'docker-compose.prod.yml'
       - 'scripts/deploy-pull.sh'
+      - 'scripts/lib/deploy-disk.sh'
       - 'pnpm-lock.yaml'
       - '.github/workflows/deploy-vm.yml'
   workflow_dispatch:
@@ -54,7 +56,10 @@ jobs:
         # runner:<tag>-slim) is only built when the repo variable
         # RUNNER_IMAGE_VARIANT is `slim`; the VM selects it with the same
         # setting in its .env. See docs/03-infrastructure/22-runner-images.md.
-        service: ${{ fromJSON(vars.RUNNER_IMAGE_VARIANT == 'slim' && '["api","orchestrator","runner","runner-slim","worker-cron","web"]' || '["api","orchestrator","runner","worker-cron","web"]') }}
+        # `migrate` (the api Dockerfile's `migrate` target, pushed as
+        # api:<tag>-migrate) carries the Prisma CLI for the migrate
+        # one-shot; the api image leaves it out.
+        service: ${{ fromJSON(vars.RUNNER_IMAGE_VARIANT == 'slim' && '["api","migrate","orchestrator","runner","runner-slim","worker-cron","web"]' || '["api","migrate","orchestrator","runner","worker-cron","web"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +75,8 @@ jobs:
           # under the runner image with a `-slim` tag suffix.
           if [ "$SERVICE" = runner-slim ]; then
             { echo "image=runner"; echo "dockerfile=runner"; echo "target=runtime-slim"; echo "suffix=-slim"; } >> "$GITHUB_OUTPUT"
+          elif [ "$SERVICE" = migrate ]; then
+            { echo "image=api"; echo "dockerfile=api"; echo "target=migrate"; echo "suffix=-migrate"; } >> "$GITHUB_OUTPUT"
           else
             { echo "image=$SERVICE"; echo "dockerfile=$SERVICE"; echo "target="; echo "suffix="; } >> "$GITHUB_OUTPUT"
           fi

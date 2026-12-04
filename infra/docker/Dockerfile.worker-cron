@@ -45,6 +45,13 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
     pnpm install --frozen-lockfile=false --prod --filter "@mergecrew/worker-cron..."
+# Packages this image never loads (#929), with everything reachable only
+# through them; see infra/docker/prune-prod-deps.mjs:
+#  - the Prisma CLI and TypeScript (only the migrate one-shot, which
+#    uses the api image, runs the CLI);
+#  - React, an optional peer of @langchain/langgraph-sdk's React hooks.
+RUN --mount=type=bind,source=infra/docker/prune-prod-deps.mjs,target=/tmp/prune-prod-deps.mjs \
+    node /tmp/prune-prod-deps.mjs /repo --entry apps/worker-cron --drop prisma --drop typescript --drop react --drop react-dom
 # Drop files nothing reads at runtime (~330 MB of this tree):
 #  - source maps and TypeScript declarations (the typescript package
 #    keeps its lib/*.d.ts, which its compiler API needs if loaded);

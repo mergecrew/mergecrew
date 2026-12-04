@@ -108,11 +108,14 @@ services:
       timeout: 3s
       retries: 6
 
+  # The api Dockerfile's `migrate` target: the Prisma CLI plus the
+  # schema and migrations, kept out of the api image itself (#929).
   migrate:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.api
-    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:-latest}
+      target: migrate
+    image: ghcr.io/mergecrew/api:${MERGECREW_TAG:-latest}-migrate
     profiles: [migrate]
     logging: *logging
     # The only service that receives the migrator credentials (#895).
@@ -136,7 +139,7 @@ services:
     # migrate service.
     command:
       [
-        "/app/apps/api/node_modules/.bin/prisma",
+        "/app/packages/db/node_modules/.bin/prisma",
         "migrate",
         "deploy",
         "--config",
