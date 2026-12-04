@@ -1,11 +1,16 @@
 version: 2
+# Every ecosystem waits 7 days after a release before proposing it (supply-
+# chain hygiene; zizmor's dependabot-cooldown audit). Security updates are
+# not delayed.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
     groups:
       langchain:
         patterns:
@@ -31,4 +36,69 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  # Third-party images in the compose files (Postgres, Redis, MinIO, ...).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      compose-images:
+        patterns:
+          - '*'
+
+  # Dockerfiles. Dependabot only tracks literal `FROM image:tag` lines; base
+  # images selected through an ARG (`FROM node:${NODE_VERSION}`, the runner
+  # stack images) are not parsed, so bump those ARG defaults by hand together
+  # with .nvmrc.
+  - package-ecosystem: docker
+    directories:
+      - /infra/docker
+      - /infra/images/*
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      docker-images:
+        patterns:
+          - '*'
+
+  # Python SDK (sdks/python/pyproject.toml).
+  - package-ecosystem: pip
+    directory: /sdks/python
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      python-sdk:
+        patterns:
+          - '*'
+
+  # Terraform providers and modules (AWS deploy, Fargate runner).
+  - package-ecosystem: terraform
+    directories:
+      - /infra/aws
+      - /infra/terraform/*
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      terraform:
+        patterns:
+          - '*'
