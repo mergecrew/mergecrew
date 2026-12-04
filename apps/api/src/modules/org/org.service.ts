@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
-import { ForbiddenError, NotFoundError, ValidationError, type OrgRole } from '@mergecrew/domain';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+  normalizeSlug,
+  slugProblem,
+  type OrgRole,
+} from '@mergecrew/domain';
 import {
   DEFAULT_MONTHLY_SPEND_LIMIT_USD,
   DEMO_PROJECT_SLUG,
@@ -67,6 +75,18 @@ export interface LandingTarget {
   reason: 'last_visit' | 'recent_activity' | 'first_org' | 'no_orgs';
 }
 
+function orgSlugTaken(slug: string): ConflictError {
+  return new ConflictError(`The organization slug "${slug}" is already taken. Pick another slug.`, {
+    field: 'slug',
+    slug,
+  });
+}
+
+/** Prisma's unique-constraint violation. */
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'P2002';
+}
+
 @Injectable()
 export class OrgService {
   private readonly logger = new Logger(OrgService.name);
@@ -103,20 +123,31 @@ export class OrgService {
     slug: string,
     opts: { includeDemo?: boolean } = {},
   ) {
-    const slugged = slug.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    if (!trimmedName) throw new ValidationError('Enter an organization name.', { field: 'name' });
+    const slugged = normalizeSlug(typeof slug === 'string' ? slug : '');
+    const problem = slugProblem('org', slugged);
+    if (problem) throw new ValidationError(problem, { field: 'slug', slug: slugged });
     const existing = await this.prisma.withSystem((tx) =>
-      tx.organization.findUnique({ where: { slug: slugged } }),
+      tx.organization.findUnique({ where: { slug: slugged }, select: { id: true } }),
     );
-    if (existing) throw new NotFoundError(`slug taken: ${slugged}`);
+    if (existing) throw orgSlugTaken(slugged);
     // Safe by default (#888): a new org starts with the default monthly
     // spend limit stored on the row, so Settings shows it from day one
     // and every project in the org is covered. Admins can raise, lower
     // or deliberately turn it off.
-    const org = await this.prisma.withSystem((tx) =>
-      tx.organization.create({
-        data: { name, slug: slugged, monthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD },
-      }),
-    );
+    let org;
+    try {
+      org = await this.prisma.withSystem((tx) =>
+        tx.organization.create({
+          data: { name: trimmedName, slug: slugged, monthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD },
+        }),
+      );
+    } catch (err) {
+      // Lost a race with another create for the same slug.
+      if (isUniqueViolation(err)) throw orgSlugTaken(slugged);
+      throw err;
+    }
     await this.prisma.withSystem((tx) =>
       tx.membership.create({ data: { organizationId: org.id, userId, role: 'owner' } }),
     );

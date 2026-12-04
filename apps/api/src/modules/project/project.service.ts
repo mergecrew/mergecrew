@@ -15,6 +15,9 @@ import {
   DEFAULT_IN_PROGRESS_LABEL,
   usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
+  ConflictError,
+  normalizeSlug,
+  slugProblem,
   type AutoPromoteRule as AutoPromoteRuleType,
 } from '@mergecrew/domain';
 import { GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-tracker';
@@ -24,12 +27,19 @@ import { CryptoService } from '../../common/crypto.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
-import { isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
+import { DEMO_PROJECT_SLUG, isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { projectRunReadiness } from '../../common/run-readiness.js';
 import { scheduleTimezone } from './schedule-timezone.js';
 
 const PAUSE_REASON_MAX = 500;
+
+function projectSlugTaken(slug: string): ConflictError {
+  return new ConflictError(
+    `The project slug "${slug}" is already used in this organization. Pick another slug.`,
+    { field: 'slug', slug },
+  );
+}
 
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const SUPPORTED_TRACKERS = ['github-issues', 'linear'] as const;
@@ -98,16 +108,43 @@ export class ProjectService {
 
   async create(input: { name: string; slug: string }) {
     const t = this.tenant.require();
-    const slug = input.slug.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-    const project = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.project.create({
-        data: {
-          organizationId: t.organizationId,
-          slug,
-          name: input.name,
-        },
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name) throw new ValidationError('Enter a project name.', { field: 'name' });
+    const slug = normalizeSlug(typeof input?.slug === 'string' ? input.slug : '');
+    const problem = slugProblem('project', slug);
+    if (problem) throw new ValidationError(problem, { field: 'slug', slug });
+    // The demo project's slug is kept for the demo, so it can still be
+    // added to this org later.
+    if (slug === DEMO_PROJECT_SLUG) {
+      throw new ValidationError(`"${slug}" is reserved for the demo project. Pick another project slug.`, {
+        field: 'slug',
+        slug,
+      });
+    }
+    // Slugs are unique per org, deleted projects included.
+    const existing = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.project.findFirst({
+        where: { organizationId: t.organizationId, slug },
+        select: { id: true },
       }),
     );
+    if (existing) throw projectSlugTaken(slug);
+    let project;
+    try {
+      project = await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.project.create({
+          data: {
+            organizationId: t.organizationId,
+            slug,
+            name,
+          },
+        }),
+      );
+    } catch (err) {
+      // Lost a race with another create for the same slug.
+      if ((err as { code?: unknown } | null)?.code === 'P2002') throw projectSlugTaken(slug);
+      throw err;
+    }
 
     // Seed an initial Lifecycle. If the org has a default template, use it;
     // otherwise fall back to the built-in default config. v1 always carries

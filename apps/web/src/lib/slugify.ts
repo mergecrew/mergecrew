@@ -1,16 +1,14 @@
 /**
- * Kebab-case slugifier used for both the auto-derive-from-name path
- * and the direct slug-input path. Strips accents (so "Cafés" → "cafes"),
- * collapses any non-alphanumeric run to a single dash, trims leading
- * and trailing dashes, lowercases, and caps at 60 chars so the slug
- * fits comfortably in URLs and DB columns.
+ * Slug helpers for the create-org and create-project forms. The rules
+ * live in `@mergecrew/domain/slugs` so the forms and the API agree:
+ *
+ * - `slugify` fully normalizes (from a name, and on blur or submit);
+ * - `slugifyDraft` is for each keystroke in a slug field and keeps a
+ *   trailing dash, so "acme-billing" can be typed;
+ * - `slugProblem` says why a slug can't be used (malformed, reserved).
  */
-export function slugify(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-}
+export {
+  normalizeSlug as slugify,
+  normalizeSlugDraft as slugifyDraft,
+  slugProblem,
+} from '@mergecrew/domain/slugs';

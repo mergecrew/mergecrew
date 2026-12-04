@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { Bot, Mail, Settings as SettingsIcon, Workflow } from 'lucide-react';
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
@@ -13,6 +12,7 @@ import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
 import { SpendLimitBanner, type SpendLimitState } from '@/components/spend-limit-banner';
 import { RunNowDialog } from '@/components/run-now-dialog';
+import { RunNowForm } from '@/components/run-now-button';
 import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
 import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
@@ -599,58 +599,6 @@ function NavTile({
         <div className="mt-[2px] text-[12.5px] text-muted">{sub}</div>
       </div>
     </Link>
-  );
-}
-
-async function runNowAction(formData: FormData) {
-  'use server';
-  const slug = String(formData.get('orgSlug') ?? '');
-  const projectSlug = String(formData.get('projectSlug') ?? '');
-  const session = await requireSession();
-  const result = await api<{ runId?: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/runs`, {
-    method: 'POST',
-    body: '{}',
-    session,
-  });
-  // Server-side redirect to the live run-detail page so the operator
-  // sees the SSE timeline streaming immediately (#407, V2.aj). The
-  // API pre-creates the DailyRun row and returns its id, so the
-  // target URL is valid before the orchestrator picks the run up.
-  if (result?.runId) {
-    redirect(`/orgs/${slug}/projects/${projectSlug}/runs/${result.runId}`);
-  }
-}
-
-function RunNowForm({
-  orgSlug,
-  projectSlug,
-  disabled = false,
-  disabledReason,
-}: {
-  orgSlug: string;
-  projectSlug: string;
-  disabled?: boolean;
-  disabledReason?: string;
-}) {
-  return (
-    <form action={runNowAction} className="flex flex-col items-end gap-1">
-      <input type="hidden" name="orgSlug" value={orgSlug} />
-      <input type="hidden" name="projectSlug" value={projectSlug} />
-      <button
-        className="inline-flex items-center justify-center gap-2 border border-accent bg-accent px-[14px] py-[9px] text-[13.5px] font-medium leading-none text-paper transition-[transform,background-color] duration-100 hover:-translate-y-[1px] hover:border-accent-deep hover:bg-accent-deep active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
-        type="submit"
-        disabled={disabled}
-        title={disabled ? disabledReason : undefined}
-        aria-disabled={disabled}
-      >
-        Run now
-      </button>
-      {disabled && disabledReason && (
-        <p className="max-w-[16rem] text-right text-[11.5px] text-muted">
-          {disabledReason}
-        </p>
-      )}
-    </form>
   );
 }
 

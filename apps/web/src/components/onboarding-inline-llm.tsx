@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { FormError } from './form-error';
+import type { ActionResult } from '@/lib/action-result';
 
 type Kind = 'anthropic' | 'openai' | 'bedrock' | 'ollama';
 
@@ -13,9 +15,9 @@ type Kind = 'anthropic' | 'openai' | 'bedrock' | 'ollama';
  * Ollama is the no-key path — the endpoint URL is the credential.
  * Bedrock takes the tenant's own AWS access key ID + secret + region
  * (stored encrypted; never the deployment's credentials). Other kinds
- * require a non-empty API key; the action drops the submit silently
- * when required input is missing, and the form prevents submit when the
- * required inputs are blank.
+ * require a non-empty API key; the form prevents submit when the
+ * required inputs are blank, and any failure the action reports (a
+ * rejected key, an unreachable endpoint) shows under the form.
  *
  * The Ollama endpoint is only pre-filled with the compose sidecar
  * address in development builds — on a hosted deployment that address
@@ -28,7 +30,7 @@ export function InlineLlmStep({
   action,
 }: {
   orgSlug: string;
-  action: (formData: FormData) => Promise<void>;
+  action: (formData: FormData) => Promise<ActionResult>;
 }) {
   const [kind, setKind] = useState<Kind>('anthropic');
   const [apiKey, setApiKey] = useState('');
@@ -36,6 +38,7 @@ export function InlineLlmStep({
   const [awsAccessKeyId, setAwsAccessKeyId] = useState('');
   const [awsSecretAccessKey, setAwsSecretAccessKey] = useState('');
   const [awsRegion, setAwsRegion] = useState('us-east-1');
+  const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const requiresKey = kind === 'anthropic' || kind === 'openai';
   const canSubmit =
@@ -54,8 +57,10 @@ export function InlineLlmStep({
     <form
       action={(fd) => {
         fd.set('slug', orgSlug);
+        setError(null);
         startTransition(async () => {
-          await action(fd);
+          const r = await action(fd);
+          if (!r.ok) setError(r.error);
         });
       }}
       className="space-y-3 rounded-md border border-zinc-200 bg-white/60 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/40"
@@ -167,6 +172,8 @@ export function InlineLlmStep({
           />
         </div>
       )}
+
+      <FormError message={error} />
 
       <div className="flex items-center justify-end gap-2">
         <button

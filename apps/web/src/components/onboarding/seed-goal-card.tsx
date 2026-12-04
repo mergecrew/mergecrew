@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import { Button, Card } from '@/components/ui';
+import { FormError } from '@/components/form-error';
+import type { SeedGoalFailure } from '@/app/orgs/[slug]/onboarding/actions';
 
 /**
  * Seed-goal capture, shown as the final wizard card once the five
@@ -14,7 +16,9 @@ import { Button, Card } from '@/components/ui';
  *
  * "Save and run" fires both the intent POST and the manual run POST,
  * then the server action redirects to the run-detail page so the
- * operator watches the timeline stream as it boots. "Skip" sends them
+ * operator watches the timeline stream as it boots. If the run can't
+ * start, the reason shows inline; the saved task is kept, so "Try the
+ * run again" doesn't queue it twice. "Skip" sends them
  * to the project page; without an intent the planner (#492) falls
  * into discovery mode and proposes three candidate directions
  * instead.
@@ -26,20 +30,33 @@ export function SeedGoalCard({
 }: {
   orgSlug: string;
   projectSlug: string;
-  action: (formData: FormData) => Promise<void>;
+  action: (formData: FormData) => Promise<SeedGoalFailure>;
 }) {
   const [goal, setGoal] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [intentId, setIntentId] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const canSubmit = goal.trim().length > 0;
+  const canSubmit = intentId !== null || goal.trim().length > 0;
 
   return (
     <Card className="border-emerald-200 bg-emerald-50/50 dark:border-emerald-700/40 dark:bg-emerald-950/30">
       <form
-        action={(fd) => startTransition(() => action(fd))}
+        action={(fd) => {
+          setError(null);
+          startTransition(async () => {
+            // On success the action redirects; only failures come back.
+            const r = await action(fd);
+            if (r && !r.ok) {
+              setError(r.error);
+              if (r.intentId) setIntentId(r.intentId);
+            }
+          });
+        }}
         className="space-y-3"
       >
         <input type="hidden" name="orgSlug" value={orgSlug} />
         <input type="hidden" name="projectSlug" value={projectSlug} />
+        {intentId && <input type="hidden" name="intentId" value={intentId} />}
         <div className="space-y-1">
           <div className="font-medium">What should mergecrew work on first?</div>
           <p className="text-sm text-zinc-700 dark:text-zinc-200">
@@ -55,6 +72,7 @@ export function SeedGoalCard({
             required
             rows={4}
             value={goal}
+            readOnly={intentId !== null}
             onChange={(e) => setGoal(e.target.value)}
             placeholder="e.g. add a /healthz endpoint and a smoke test that hits it"
             className="mt-1 w-full rounded border px-2 py-1.5 text-sm dark:bg-zinc-900 dark:border-zinc-700"
@@ -67,6 +85,7 @@ export function SeedGoalCard({
             body&rdquo;.
           </span>
         </label>
+        <FormError message={error} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
             href={`/orgs/${orgSlug}/projects/${projectSlug}`}
@@ -75,7 +94,7 @@ export function SeedGoalCard({
             Skip — let the planner explore on its own →
           </Link>
           <Button variant="primary" type="submit" disabled={pending || !canSubmit}>
-            {pending ? 'Saving…' : 'Save and run'}
+            {pending ? 'Saving…' : intentId ? 'Try the run again' : 'Save and run'}
           </Button>
         </div>
       </form>

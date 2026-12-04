@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
+import { actionFailure, type ActionResult } from '@/lib/action-result';
 
 export async function updateProjectAction(
   slug: string,
@@ -47,25 +48,35 @@ export async function connectRepoAction(
      */
     basePrBranch?: string | null;
   },
-) {
+): Promise<ActionResult> {
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/connect-repo`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects/${projectSlug}/connect-repo`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't connect the repository. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/projects/${projectSlug}/settings`);
   revalidatePath(`/orgs/${slug}/onboarding`);
+  return { ok: true };
 }
 
-export async function disconnectRepoAction(slug: string, projectSlug: string) {
+export async function disconnectRepoAction(slug: string, projectSlug: string): Promise<ActionResult> {
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/connect-repo`, {
-    method: 'DELETE',
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects/${projectSlug}/connect-repo`, {
+      method: 'DELETE',
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't disconnect the repository. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/projects/${projectSlug}/settings`);
   revalidatePath(`/orgs/${slug}/onboarding`);
+  return { ok: true };
 }
 
 /**
@@ -89,29 +100,39 @@ export async function upsertDeployTargetAction(
     adapterId: string;
     config: Record<string, unknown>;
   },
-) {
+): Promise<ActionResult> {
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't save the deploy target. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/projects/${projectSlug}/settings`);
   revalidatePath(`/orgs/${slug}/onboarding`);
+  return { ok: true };
 }
 
 export async function deleteDeployTargetAction(
   slug: string,
   projectSlug: string,
   kind: 'dev' | 'staging' | 'prod',
-) {
+): Promise<ActionResult> {
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets/${kind}`, {
-    method: 'DELETE',
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets/${kind}`, {
+      method: 'DELETE',
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't remove the deploy target. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/projects/${projectSlug}/settings`);
   revalidatePath(`/orgs/${slug}/onboarding`);
+  return { ok: true };
 }
 
 export type PromotionStrategyKind =
@@ -135,15 +156,20 @@ export async function upsertPromotionStrategyAction(
   slug: string,
   projectSlug: string,
   input: PromotionStrategyInput,
-) {
+): Promise<ActionResult> {
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects/${projectSlug}/promotion-strategy`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects/${projectSlug}/promotion-strategy`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't save the promotion strategy. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/projects/${projectSlug}/settings`);
   revalidatePath(`/orgs/${slug}/onboarding`);
+  return { ok: true };
 }
 
 export interface PromoteRunSnapshot {

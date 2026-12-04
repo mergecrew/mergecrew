@@ -8,6 +8,8 @@ import { Card, Button } from '@/components/ui';
 import { publicBaseUrl } from '@/lib/public-url';
 import { safeReturnTo } from '@/lib/return-to';
 import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
+import { ActionForm } from '@/components/action-form';
+import { actionFailure, type ActionState } from '@/lib/action-result';
 import {
   RunnerKindPicker,
   KIND_LABEL,
@@ -48,11 +50,11 @@ function parseCsvList(v: string): string[] {
     .filter(Boolean);
 }
 
-async function updateProfileAction(formData: FormData) {
+async function updateProfileAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   'use server';
   const slug = String(formData.get('slug') ?? '');
   const kind = String(formData.get('kind') ?? '') as ProfileKind;
-  if (!kind) return;
+  if (!kind) return { ok: false, error: 'Pick a runner profile.' };
   const body: Record<string, unknown> = { kind };
   for (const field of [
     'awsRoleArn',
@@ -71,11 +73,15 @@ async function updateProfileAction(formData: FormData) {
   const sgRaw = String(formData.get('fargateSecurityGroups') ?? '').trim();
   if (sgRaw) body['fargateSecurityGroups'] = parseCsvList(sgRaw);
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/runner-profile`, {
-    method: 'PATCH',
-    body: JSON.stringify(body),
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/runner-profile`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't save the runner profile. Try again in a moment.");
+  }
   revalidatePath(`/orgs/${slug}/settings/runner`);
   // Came from the setup wizard: once a substrate is picked the
   // wizard step is complete, so send the operator straight back to it.
@@ -86,6 +92,7 @@ async function updateProfileAction(formData: FormData) {
     revalidatePath(`/orgs/${slug}/onboarding`);
     redirect(returnTo);
   }
+  return { ok: true };
 }
 
 async function updateConcurrencyCapAction(formData: FormData) {
@@ -255,7 +262,7 @@ export default async function RunnerProfilePage({
       {canEdit && (
         <Card>
           <h2 className="font-medium">Change profile</h2>
-          <form action={updateProfileAction} className="mt-3 space-y-3 text-sm">
+          <ActionForm action={updateProfileAction} className="mt-3 space-y-3 text-sm">
             {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
             <RunnerKindPicker
               slug={slug}
@@ -263,7 +270,7 @@ export default async function RunnerProfilePage({
               publicBaseUrl={apiUrl}
               trustPolicySnippet={trustPolicySnippet(profile.awsExternalId ?? '')}
             />
-          </form>
+          </ActionForm>
         </Card>
       )}
 

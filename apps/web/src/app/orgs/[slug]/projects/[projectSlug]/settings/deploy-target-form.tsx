@@ -120,25 +120,22 @@ function KindRow({
   const onSave = () => {
     setError(null);
     startTransition(async () => {
-      try {
-        await upsertDeployTargetAction(slug, projectSlug, { kind, adapterId, config });
-        setEditing(false);
-      } catch (e: any) {
-        setError(String(e?.message ?? e));
-      }
+      const r = await upsertDeployTargetAction(slug, projectSlug, { kind, adapterId, config });
+      if (r.ok) setEditing(false);
+      else setError(r.error);
     });
   };
 
   const onDelete = () => {
     setError(null);
     startTransition(async () => {
-      try {
-        await deleteDeployTargetAction(slug, projectSlug, kind);
-        setConfig(defaultConfigFor(adapterId));
-        setEditing(true);
-      } catch (e: any) {
-        setError(String(e?.message ?? e));
+      const r = await deleteDeployTargetAction(slug, projectSlug, kind);
+      if (!r.ok) {
+        setError(r.error);
+        return;
       }
+      setConfig(defaultConfigFor(adapterId));
+      setEditing(true);
     });
   };
 
@@ -232,7 +229,7 @@ function KindRow({
           </div>
 
           {error && (
-            <div className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
+            <div role="alert" className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
               {error}
             </div>
           )}
