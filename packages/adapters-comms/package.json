@@ -14,7 +14,7 @@
     "@mergecrew/db": "workspace:*",
     "@mergecrew/domain": "workspace:*",
     "@prisma/client": "^7.10.1",
-    "nodemailer": "^10.1.4"
+    "nodemailer": "^10.6.1"
   },
   "devDependencies": {
     "typescript": "^5.6.2",
