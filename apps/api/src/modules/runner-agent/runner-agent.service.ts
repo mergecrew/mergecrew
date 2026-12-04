@@ -1,5 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { BlockingRedisPoolExhaustedError } from '../../common/blocking-redis-pool.js';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
@@ -94,6 +101,29 @@ export type AgentStepOutcome =
   | { kind: 'completed'; output?: unknown; toolCallsMade?: number; totalTokens?: number }
   | { kind: 'failed'; reason: string }
   | { kind: 'cancelled' };
+
+/** Pool scope shared by every runner-agent long-poll for one org. */
+export function longPollScope(organizationId: string): string {
+  return `org:${organizationId}`;
+}
+
+/**
+ * Maps an exhausted blocking-connection pool to 429, so the agent backs
+ * off instead of the request failing with a 500.
+ */
+export async function blockingOrTooMany<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof BlockingRedisPoolExhaustedError) {
+      throw new HttpException(
+        { code: 'TOO_MANY_LONG_POLLS', message: err.message },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    throw err;
+  }
+}
 
 @Injectable()
 export class RunnerAgentService {
@@ -258,7 +288,10 @@ export class RunnerAgentService {
    * No new step state to manage; matches the project-level pause's
    * forward-looking semantics.
    *
-   * Uses raw Redis BRPOP — see `agentQueueKey` for the rationale.
+   * Uses raw Redis BRPOP — see `agentQueueKey` for the rationale. The
+   * BRPOP runs on a dedicated connection (`withBlockingConnection`), never
+   * the shared one, and the number of concurrent long-polls per org is
+   * capped; over the cap the call answers 429 so the agent backs off.
    */
   async pollNextJob(
     organizationId: string,
@@ -277,9 +310,12 @@ export class RunnerAgentService {
       await new Promise((resolve) => setTimeout(resolve, timeoutSec * 1000));
       return null;
     }
-    const redis = this.queues.connectionHandle();
     const key = agentQueueKey(organizationId);
-    const result = await redis.brpop(key, timeoutSec);
+    const result = await blockingOrTooMany(() =>
+      this.queues.withBlockingConnection(longPollScope(organizationId), (redis) =>
+        redis.brpop(key, timeoutSec),
+      ),
+    );
     if (!result) return null;
     // ioredis returns [key, value]; defensive parsing below covers a
     // malformed payload (e.g. an orchestrator writing the wrong shape)

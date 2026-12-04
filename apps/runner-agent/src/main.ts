@@ -241,7 +241,11 @@ async function pollNext(
     throw new Error('poll: 401 unauthorized');
   }
   if (!res.ok) {
-    log.warn({ status: res.status }, 'poll: unexpected status');
+    // 429 means this org already has the maximum number of long-polls
+    // open; any other status is unexpected. Either way back off rather
+    // than re-polling at once.
+    log.warn({ status: res.status }, 'poll: unexpected status, backing off');
+    await sleep(POLL_BACKOFF_MS);
     return null;
   }
   const body = (await res.json()) as { kind: 'idle' } | ({ kind: 'job' } & PolledJob);

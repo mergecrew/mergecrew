@@ -92,7 +92,11 @@ export class SandboxOpsController {
   ) {
     const identity = await this.resolveAgentBearer(authHeader);
     await this.ops.assertStepBelongsToOrg(body.stepId, identity.organizationId);
-    const opEnv = await this.ops.pollNextOp(body.stepId, body.timeoutSec ?? 30);
+    const opEnv = await this.ops.pollNextOp(
+      identity.organizationId,
+      body.stepId,
+      body.timeoutSec ?? 30,
+    );
     if (!opEnv) return { kind: 'idle' as const };
     return { kind: 'op' as const, ...opEnv };
   }
