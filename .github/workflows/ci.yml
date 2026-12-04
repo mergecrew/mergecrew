@@ -40,6 +40,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # On pull requests HEAD is the merge commit; its first parent is the
+          # base branch, which the changed-lines Prettier check diffs against.
+          fetch-depth: 2
       # Three self-hosted runners share one host. Install pnpm and its content
       # store under the per-runner RUNNER_TEMP so concurrent jobs can't clobber
       # a shared install (action default is ~/setup-pnpm) or race the store.
@@ -49,11 +52,18 @@ jobs:
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
       # No setup-node `cache: pnpm`: it resolves the store via a shared host
       # path that races across the co-located runners. The per-runner store
       # below sits on the same volume as the workspace, so linking is fast.
-      - run: pnpm install --frozen-lockfile=false --store-dir "$RUNNER_TEMP/pnpm-store"
+      - run: pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/pnpm-store"
+      - name: Lint (errors fail; warnings are the backlog)
+        run: pnpm lint
+      - name: Prettier on changed lines
+        # Whole-repo `prettier --check .` waits for the coordinated reformat
+        # (CONTRIBUTING.md § Lint and formatting).
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-format-changed.mjs HEAD^1
       - name: Bootstrap Postgres roles + extensions
         # Run psql from a container so the step doesn't depend on the runner
         # image shipping postgresql-client. --network host reaches the service
@@ -87,19 +97,10 @@ jobs:
             echo "::error::packages/sdk-ts/src/generated.ts is stale. Run 'pnpm --filter @mergecrew/sdk generate' and commit the result."
             exit 1
           }
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - name: Python SDK tests
-        working-directory: sdks/python
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pytest
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.16.0
+          version: v4.3.2
       - name: helm lint
         run: helm lint infra/helm/mergecrew
       - name: helm template (renders without error)
@@ -112,3 +113,29 @@ jobs:
             --set image.web.tag=v0.0.0 \
             > /tmp/helm-render.yaml
           test -s /tmp/helm-render.yaml
+
+  # Python SDK (#916): the oldest supported, a middle and the newest
+  # Python. requires-python in sdks/python/pyproject.toml is the floor.
+  python-sdk:
+    name: python-sdk (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.13', '3.15']
+    defaults:
+      run:
+        working-directory: sdks/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Test
+        run: pytest

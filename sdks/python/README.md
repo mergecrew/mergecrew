@@ -10,6 +10,8 @@ A thin httpx-based wrapper that mirrors the canonical surface of `@mergecrew/sdk
 pip install mergecrew
 ```
 
+Requires Python 3.11 or newer. CI tests 3.11, 3.13 and 3.15.
+
 ## Quick start
 
 ```python

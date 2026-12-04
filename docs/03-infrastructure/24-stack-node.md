@@ -1,6 +1,6 @@
 # Stack cookbook: Node
 
-Default workspace image: [`ghcr.io/mergecrew/runner-node:20`](22-runner-images.md).
+Default workspace image: [`ghcr.io/mergecrew/runner-node:26`](22-runner-images.md).
 
 ## Detection signals
 
@@ -53,7 +53,7 @@ nodejs 20.10.0
 # mergecrew.yaml
 version: 1
 runner:
-  image: ghcr.io/mergecrew/runner-node:20
+  image: ghcr.io/mergecrew/runner-node:26
   resources: { cpu: 4, memory: 8Gi }
 build:
   commands:

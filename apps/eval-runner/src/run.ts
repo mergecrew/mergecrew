@@ -4,6 +4,7 @@
  * subprocess management or duplicate logic.
  */
 
+import { createDecipheriv } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { withSystem, withTenant } from '@mergecrew/db';
 import {
@@ -41,7 +42,6 @@ export interface RunEvalsResult {
 }
 
 function decryptDevOnly(blob: Uint8Array): string {
-  const crypto = require('node:crypto');
   const v = process.env.KMS_MASTER_KEY ?? '';
   const buf = Buffer.from(v.replace(/^base64:/, ''), 'base64');
   if (buf.length !== 32) return '';
@@ -53,10 +53,10 @@ function decryptDevOnly(blob: Uint8Array): string {
   const iv = blob.subarray(pos, pos + 12); pos += 12;
   const tag = blob.subarray(pos, pos + 16); pos += 16;
   const ct = blob.subarray(pos);
-  const wrap = crypto.createDecipheriv('aes-256-gcm', buf, wrapIv);
+  const wrap = createDecipheriv('aes-256-gcm', buf, wrapIv);
   wrap.setAuthTag(wrapTag);
   const dataKey = Buffer.concat([wrap.update(wrapped), wrap.final()]);
-  const dec = crypto.createDecipheriv('aes-256-gcm', dataKey, iv);
+  const dec = createDecipheriv('aes-256-gcm', dataKey, iv);
   dec.setAuthTag(tag);
   return Buffer.concat([dec.update(ct), dec.final()]).toString('utf8');
 }

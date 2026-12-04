@@ -191,7 +191,7 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
    ```sh
    RUNNER_SANDBOX=docker
    # optional:
-   RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:20
+   RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26
    RUNNER_OCI_RUNTIME=runsc           # gVisor; default 'runc' is fine for most
    RUNNER_DOCKER_BIN=podman           # for rootless/podman setups
    RUNNER_DOCKER_GID=988              # override the entrypoint's socket-GID stat (rare)
@@ -378,7 +378,7 @@ chmod 600 .env
 ./scripts/check-prod-env.sh
 ```
 
-Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 6b](19-vm-deploy.md#6b-environment-layout)).
+Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 2](19-vm-deploy.md#2-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 3](19-vm-deploy.md#3-environment-layout)).
 
 > **Trust is by org id.** Create your org first, then copy its `organizations.id` into `MERGECREW_OWNER_ORG_ID` and restart the API + orchestrator. Creating or renaming an org to any slug grants nothing.
 

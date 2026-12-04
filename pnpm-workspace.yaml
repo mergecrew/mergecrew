@@ -1,6 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
+# pnpm 11 reads only registry/auth settings from .npmrc; everything else lives
+# here. The default isolated linker is what the Dockerfiles expect (they copy
+# node_modules/.pnpm and the per-package symlinks), so state it explicitly.
+nodeLinker: isolated
 allowBuilds:
   '@nestjs/core': false
   '@prisma/client': true

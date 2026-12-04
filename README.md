@@ -187,7 +187,7 @@ pnpm compose:full     # or: docker compose -f docker-compose.full.yml up
 
 Open <http://localhost:3000>. Auto-login signs you in as `demo@mergecrew.local`. The bundled demo project ships in **demo mode** (`MERGECREW_DEMO_MODE=1`), so you can click **Run now** immediately — the agent loop returns a canned plan/diff/verdict instead of calling an LLM, and an amber banner makes the mode unambiguous. Set `MERGECREW_DEMO_MODE=0` and add an LLM provider in the org settings once you want real runs. Stop with `pnpm compose:full:down`; wipe state with `docker compose -f docker-compose.full.yml down -v`.
 
-This path uses dev-mode defaults (zero JWT secret, no OAuth, no TLS) and is for local trials only. Production self-host uses `docker-compose.prod.yml` — see [docs/03-infrastructure](docs/03-infrastructure). For an automated single-VM deploy via GitHub Container Registry, see [docs/03-infrastructure/19-vm-deploy.md](docs/03-infrastructure/19-vm-deploy.md).
+This path uses dev-mode defaults (zero JWT secret, no OAuth, no TLS) and is for local trials only. Production self-host uses `docker-compose.prod.yml` — see [docs/03-infrastructure](docs/03-infrastructure). For a single-VM deploy (manual, with `scripts/deploy.sh` on the host), see [docs/03-infrastructure/19-vm-deploy.md](docs/03-infrastructure/19-vm-deploy.md).
 
 ### Hacking on the code (recommended for contributors)
 
@@ -195,15 +195,15 @@ You'll be running everything locally with **Docker for Postgres/Redis**, **Homeb
 
 ### 1. Prereqs
 
-| Tool | Purpose | Install |
-|---|---|---|
-| Node 22+ (LTS) | runtime | `nvm install --lts && nvm alias default lts/*` |
-| pnpm 9+ | package manager | `npm install -g pnpm@9.12.0` |
-| Docker | Postgres + Redis | Docker Desktop |
-| Homebrew | macOS package manager (used for Ollama) | https://brew.sh |
-| Ollama (optional but recommended) | local LLM, no API keys | `brew install ollama` |
+| Tool                              | Purpose                                 | Install                                        |
+| --------------------------------- | --------------------------------------- | ---------------------------------------------- |
+| Node 26+ (LTS)                    | runtime                                 | `nvm install --lts && nvm alias default lts/*` |
+| pnpm 11                           | package manager                         | `npm install -g pnpm@11`                       |
+| Docker                            | Postgres + Redis                        | Docker Desktop                                 |
+| Homebrew                          | macOS package manager (used for Ollama) | https://brew.sh                                |
+| Ollama (optional but recommended) | local LLM, no API keys                  | `brew install ollama`                          |
 
-The repo's `package.json` pins `pnpm@9.12.0` via `packageManager`, so Corepack will use that exact version automatically.
+The repo's `package.json` pins the exact pnpm version via `packageManager`; pnpm 11 switches to it automatically. Node 25+ no longer ships Corepack, so install pnpm with npm.
 
 ### 2. Clone and install
 
