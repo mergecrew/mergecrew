@@ -199,14 +199,11 @@ describe('followDeploy', () => {
   });
 
   it('keeps polling through status errors', async () => {
-    const getStatus = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('boom'))
-      .mockResolvedValueOnce({
-        kind: 'failed',
-        reason: 'failure',
-        finishedAt: '2026-01-01T00:00:00Z',
-      });
+    const getStatus = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({
+      kind: 'failed',
+      reason: 'failure',
+      finishedAt: '2026-01-01T00:00:00Z',
+    });
     const onError = vi.fn();
     const s = await followDeploy({ getStatus }, handle, {
       timeoutMs: 60_000,
