@@ -9,6 +9,7 @@ import type {
   SandboxDriver,
   SandboxHandle,
   SandboxStartOpts,
+  SandboxLogger,
 } from './types.js';
 import { classifySensitiveKey } from './env.js';
 import { chownWorkspaceForSandbox } from './workspace-prep.js';
@@ -55,11 +56,7 @@ export interface DockerDriverOpts {
    * RUNNER_DNS_RESOLVER.
    */
   dnsResolver?: string;
-  logger?: {
-    info: (m: string, meta?: any) => void;
-    warn: (m: string, meta?: any) => void;
-    error: (m: string, meta?: any) => void;
-  };
+  logger?: SandboxLogger;
 }
 
 /**
@@ -133,7 +130,7 @@ export class DockerDriver implements SandboxDriver {
     }
     const containerId = result.stdout.toString().trim();
     this.workspaces.set(containerId, opts.workspacePath);
-    this.logger?.info('sandbox started', {
+    this.logger?.info({
       event: 'sandbox.cold_start',
       driver: 'docker',
       runId: opts.runId,
@@ -143,7 +140,7 @@ export class DockerDriver implements SandboxDriver {
       image,
       ociRuntime: this.ociRuntime,
       durationMs,
-    });
+    }, 'sandbox started');
 
     return {
       id: containerId,
@@ -164,8 +161,8 @@ export class DockerDriver implements SandboxDriver {
         const prefix = classifySensitiveKey(k);
         if (prefix) {
           this.logger?.warn(
-            'sandbox env contains a sensitive prefix — verify this is project-scoped, not supervisor-scope',
             { key: k, prefix, sandbox: handle.id },
+            'sandbox env contains a sensitive prefix — verify this is project-scoped, not supervisor-scope',
           );
         }
         args.push('-e', `${k}=${v}`);
@@ -223,14 +220,14 @@ export class DockerDriver implements SandboxDriver {
         // Inspect failed (container already removed, daemon hiccup) —
         // suspect signal is the best we can do; report as null.
       }
-      this.logger?.warn('sandbox OOM suspected', {
+      this.logger?.warn({
         event: 'sandbox.oom_suspected',
         driver: 'docker',
         containerId: handle.id,
         exitCode,
         containerOomKilled,
         cmd: opts.cmd,
-      });
+      }, 'sandbox OOM suspected');
     }
     return {
       exitCode,
@@ -296,13 +293,13 @@ export class DockerDriver implements SandboxDriver {
     const empty = { candidates: 0, removed: 0, skippedRecent: 0 };
     const failed = (step: string, stderr: unknown, extra: Record<string, unknown> = {}) => {
       this.logger?.warn(
-        `orphan sweep: ${step} failed; finished sandbox containers were NOT cleaned up and will accumulate until a later sweep succeeds`,
         {
           event: 'runner.orphan_sweep_failed',
           step,
           stderr: String(stderr ?? '').trim().slice(0, 500),
           ...extra,
         },
+        `orphan sweep: ${step} failed; finished sandbox containers were NOT cleaned up and will accumulate until a later sweep succeeds`,
       );
     };
 
@@ -360,10 +357,10 @@ export class DockerDriver implements SandboxDriver {
       else if (verdict.reason === 'unknown_age') skippedUnknownAge += 1;
     }
     if (skippedUnknownAge > 0) {
-      this.logger?.warn('orphan sweep: kept sandbox containers whose finish time could not be read', {
+      this.logger?.warn({
         event: 'runner.orphan_sweep_unknown_age',
         count: skippedUnknownAge,
-      });
+      }, 'orphan sweep: kept sandbox containers whose finish time could not be read');
     }
 
     const toRemove = eligible.slice(0, maxRemovals);
@@ -373,21 +370,21 @@ export class DockerDriver implements SandboxDriver {
       if (rm.exitCode === 0) {
         removed += 1;
       } else {
-        this.logger?.warn('orphan sweep: docker rm failed', {
+        this.logger?.warn({
           event: 'runner.orphan_rm_failed',
           name: c.name,
           stderr: String(rm.stderr ?? '').trim().slice(0, 500),
-        });
+        }, 'orphan sweep: docker rm failed');
       }
     }
-    this.logger?.info('orphan sweep complete', {
+    this.logger?.info({
       event: 'runner.orphan_sweep',
       candidates: eligible.length,
       removed,
       skippedRecent,
       skippedUnknownAge: skippedUnknownAge || undefined,
       cappedAt: toRemove.length < eligible.length ? maxRemovals : undefined,
-    });
+    }, 'orphan sweep complete');
     return { candidates: eligible.length, removed, skippedRecent };
   }
 

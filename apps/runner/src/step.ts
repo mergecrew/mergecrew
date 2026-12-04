@@ -60,6 +60,7 @@ import {
   estimateUsd,
   priceFor,
   promptTokens,
+  normalizePreferenceOrder,
   providerConfigFromRow,
   type LlmProfile,
 } from '@mergecrew/llm';
@@ -330,7 +331,9 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     ? {
         id: profiles[0].id,
         name: profiles[0].name,
-        preferenceOrder: profiles[0].preferenceOrder as string[],
+        // Rows written by older bootstrap scripts hold { providerId, modelId }
+        // objects; the router only reads "<providerId>/<modelId>" strings.
+        preferenceOrder: normalizePreferenceOrder(profiles[0].preferenceOrder),
         capabilityRouting: profiles[0].capabilityRouting as Record<string, ModelCapability>,
       }
     : { id: 'default', name: 'default', preferenceOrder: [], capabilityRouting: {} };

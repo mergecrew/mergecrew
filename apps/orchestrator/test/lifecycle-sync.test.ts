@@ -10,6 +10,9 @@ import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { lifecycleFromRepoYaml, syncLifecycleFromRepo } from '../src/lifecycle-sync.js';
 import { agentDefinitionFor } from '../src/orchestrator.js';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true });
 
 const CUSTOM_YAML = `version: 1
 lifecycle:
@@ -51,6 +54,7 @@ const PREFIX = `lc-sync-${Date.now()}`;
 const orgs: string[] = [];
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const id of orgs) {
     await prisma.lifecycle.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.connectedRepo.deleteMany({ where: { organizationId: id } }).catch(() => {});
@@ -87,7 +91,7 @@ async function seed(slug: string) {
   return { organizationId: org.id, projectId: project.id };
 }
 
-describe('syncLifecycleFromRepo', () => {
+env.describe('syncLifecycleFromRepo', () => {
   it('stores the repo file as written', async () => {
     const s = await seed('as-written');
     const out = await syncLifecycleFromRepo({

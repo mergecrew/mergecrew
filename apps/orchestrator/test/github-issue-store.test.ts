@@ -3,9 +3,12 @@
  * one queued task per issue (partial unique index), and updates / cancels
  * that only touch still-queued rows.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { buildClientForUrl } from '@mergecrew/db';
 import { prismaIssueTaskStore } from '../src/github-issue-sync.js';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true });
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
 const PREFIX = `issue-store-test-${Date.now()}`;
@@ -13,6 +16,7 @@ let orgId = '';
 let projectId = '';
 
 beforeAll(async () => {
+  if (!env.ready) return;
   const org = await prisma.organization.create({ data: { slug: PREFIX, name: 'Issue store' } });
   const project = await prisma.project.create({ data: { organizationId: org.id, slug: 'p', name: 'P' } });
   orgId = org.id;
@@ -20,11 +24,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   await prisma.organization.deleteMany({ where: { slug: PREFIX } });
   await prisma.$disconnect();
 });
 
-describe('prismaIssueTaskStore', () => {
+env.describe('prismaIssueTaskStore', () => {
   it('keeps one queued task per issue, and only touches queued rows', async () => {
     const store = prismaIssueTaskStore(orgId);
     const sourceKey = 'github:issue:acme/widgets#1';

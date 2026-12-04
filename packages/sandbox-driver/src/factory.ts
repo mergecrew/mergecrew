@@ -1,4 +1,4 @@
-import type { SandboxDriver } from './types.js';
+import type { SandboxDriver, SandboxLogger } from './types.js';
 import { ProcessDriver } from './process-driver.js';
 import { DockerDriver } from './docker-driver.js';
 import { K8sDriver } from './k8s-driver.js';
@@ -43,11 +43,7 @@ export interface SandboxFactoryOpts {
   fargateSecurityGroups?: string;
   /** Default image for Fargate sandboxes. From RUNNER_FARGATE_DEFAULT_IMAGE. */
   fargateDefaultImage?: string;
-  logger?: {
-    info: (msg: string, meta?: any) => void;
-    warn: (msg: string, meta?: any) => void;
-    error: (msg: string, meta?: any) => void;
-  };
+  logger?: SandboxLogger;
 }
 
 /** The sandbox mode used when RUNNER_SANDBOX is unset or empty. */
@@ -77,8 +73,8 @@ export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Pr
     }
     const api = await buildK8sApiClient({ kubeConfigLoader: opts.k8sAuth ?? 'default' });
     opts.logger?.info(
-      `sandbox driver: kubernetes (ns=${opts.k8sNamespace})`,
       { event: 'runner.sandbox_mode', mode: 'kubernetes' },
+      `sandbox driver: kubernetes (ns=${opts.k8sNamespace})`,
     );
     return new K8sDriver({
       api,
@@ -95,8 +91,8 @@ export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Pr
     }
     const api = await buildFargateApiClient({ region: opts.fargateRegion });
     opts.logger?.info(
-      `sandbox driver: fargate (cluster=${opts.fargateCluster})`,
       { event: 'runner.sandbox_mode', mode: 'fargate' },
+      `sandbox driver: fargate (cluster=${opts.fargateCluster})`,
     );
     return new FargateDriver({
       api,
@@ -134,6 +130,7 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
         // posture choice the operator should not miss in a busy log
         // stream. Suppressing it requires explicitly switching modes.
         opts.logger.warn(
+          { event: 'runner.sandbox_mode', mode: 'process' },
           [
             '',
             '┌───────────────────────────────────────────────────────────────────┐',
@@ -149,14 +146,13 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
             '└───────────────────────────────────────────────────────────────────┘',
             '',
           ].join('\n'),
-          { event: 'runner.sandbox_mode', mode: 'process' },
         );
       }
       return new ProcessDriver({ logger: opts.logger });
     case 'docker':
       opts.logger?.info(
-        'sandbox driver: docker (per-run container isolation enabled)',
         { event: 'runner.sandbox_mode', mode: 'docker' },
+        'sandbox driver: docker (per-run container isolation enabled)',
       );
       return new DockerDriver({
         defaultImage: opts.defaultImage,

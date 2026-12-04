@@ -7,7 +7,7 @@
 #   default        — full app stack on its own (assumes an LLM key is set or
 #                    that you point an existing profile at an external host)
 #   with-ollama    — also brings up Ollama on http://ollama:11434 and pre-pulls
-#                    a small model (llama3.2:3b). Slower first-run, but means
+#                    a small tool-capable model (qwen3:4b). Slower first-run, but means
 #                    zero outside API keys are needed for evaluation.
 #
 # Usage:
@@ -347,7 +347,7 @@ services:
       - '127.0.0.1:3000:3000'
     depends_on: [api]
 
-  # OSS-only LLM path. Slow on first run (model pull is ~2GB) so off by
+  # OSS-only LLM path. Slow on first run (model pull is ~2.5GB) so off by
   # default. Operators with their own Anthropic/OpenAI key don't need this.
   # Pinned by tag + digest (#893); ollama-pull below uses the same image.
   # Bump both together (`docker buildx imagetools inspect ollama/ollama:<tag>`
@@ -368,16 +368,18 @@ services:
       retries: 10
       start_period: 30s
 
-  # One-shot: pulls a small chat model so the seeded LLM profile points
-  # at something real. llama3.2:3b is a 2GB download — runs once, then
-  # cached in the named volume across compose restarts.
+  # One-shot: pulls the default local model (DEFAULT_OLLAMA_MODEL in
+  # packages/llm/src/ollama-defaults.ts) so an Ollama provider pointed at
+  # http://ollama:11434 finds it. qwen3:4b is tool-capable (agents bind
+  # tools) and a ~2.5GB download — runs once, then cached in the named
+  # volume across compose restarts.
   ollama-pull:
     profiles: ['with-ollama']
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     container_name: mergecrew-ollama-pull
     entrypoint: >
       /bin/sh -c "
-      OLLAMA_HOST=http://ollama:11434 ollama pull llama3.2:3b &&
+      OLLAMA_HOST=http://ollama:11434 ollama pull qwen3:4b &&
       echo 'ollama-pull: model ready'
       "
     networks: [internal]

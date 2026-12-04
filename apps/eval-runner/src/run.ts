@@ -19,6 +19,7 @@ import {
   chat,
   estimateUsd,
   priceFor,
+  normalizePreferenceOrder,
   providerConfigFromRow,
   type ProviderConfig,
 } from '@mergecrew/llm';
@@ -137,7 +138,7 @@ interface RunForProfileInput {
 
 export async function runFixturesForProfile(input: RunForProfileInput): Promise<RunEvalsResult> {
   const { organizationId, configs, registry, profileRow, fixtureIds, source, log } = input;
-  const pref = (profileRow.preferenceOrder as string[]) ?? [];
+  const pref = normalizePreferenceOrder(profileRow.preferenceOrder);
   const firstPref = pref[0];
   if (!firstPref || !firstPref.includes('/')) {
     throw new Error(`profile ${profileRow.id} has no usable preferenceOrder`);

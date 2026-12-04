@@ -77,7 +77,7 @@ Out of the box no provider is registered. The zero-cost path is local Ollama:
 ```bash
 brew install ollama
 brew services start ollama
-ollama pull qwen3:0.6b      # small, supports tool use
+ollama pull qwen3:4b        # small, supports tool use
 ```
 
 Hosted providers (Anthropic, OpenAI, Bedrock) work via BYOK — register them through the API per the README. Credentials are envelope-encrypted at rest with `KMS_MASTER_KEY` from `.env`.

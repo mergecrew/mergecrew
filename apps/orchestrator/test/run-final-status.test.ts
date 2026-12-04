@@ -10,19 +10,22 @@
  * fast-profile project, like careful-flow.test.ts does for careful.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `final-status-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 
 interface RecordedEvent {
   type: string;
@@ -36,11 +39,11 @@ const eventlog = {
   },
 } as unknown as Eventlog;
 
-const orchestrator = new Orchestrator({
+const orchestrator = env.when(() => new Orchestrator({
   connection: conn,
   eventlog,
   logger: pino({ level: 'silent' }),
-});
+}));
 
 const AGENTS = {
   builder: { kind: 'Coder' },
@@ -126,6 +129,7 @@ async function cleanupOrg(organizationId: string) {
 const seeds: Seed[] = [];
 
 beforeAll(async () => {
+  if (!env.ready) return;
   for (const name of ['runner.step.instance', 'runner.step'] as const) {
     const q = new Queue(name, { connection: conn });
     await q.obliterate({ force: true }).catch(() => {});
@@ -134,6 +138,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) await cleanupOrg(s.organizationId).catch(() => {});
   await prisma.$disconnect();
   await conn.quit();
@@ -141,7 +146,7 @@ afterAll(async () => {
 
 const ONE_WORKFLOW = [{ id: 'wf', agents: ['builder', 'checker'], out: [] }];
 
-describe('run final status', () => {
+env.describe('run final status', () => {
   it('is done when every step succeeded', async () => {
     const seed = await seedRun('ok', ONE_WORKFLOW);
     seeds.push(seed);

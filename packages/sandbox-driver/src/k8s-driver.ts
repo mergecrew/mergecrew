@@ -34,6 +34,7 @@ import type {
   SandboxDriver,
   SandboxHandle,
   SandboxStartOpts,
+  SandboxLogger,
 } from './types.js';
 import { CONTAINER_WORKSPACE, SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
 
@@ -121,11 +122,7 @@ export interface K8sDriverOpts {
    * run and surface it here; today the field is recorded for telemetry.
    */
   workspaceStorageClass?: string;
-  logger?: {
-    info: (m: string, meta?: any) => void;
-    warn: (m: string, meta?: any) => void;
-    error: (m: string, meta?: any) => void;
-  };
+  logger?: SandboxLogger;
 }
 
 interface SandboxRecord {
@@ -188,12 +185,12 @@ export class K8sDriver implements SandboxDriver {
     }
 
     this.records.set(id, { jobName, podName, namespace: this.namespace, policyName });
-    this.logger?.info('k8s sandbox started', {
+    this.logger?.info({
       runId: opts.runId,
       jobName,
       podName,
       namespace: this.namespace,
-    });
+    }, 'k8s sandbox started');
 
     return { id, driver: this.name, workspacePath: CONTAINER_WORKSPACE };
   }

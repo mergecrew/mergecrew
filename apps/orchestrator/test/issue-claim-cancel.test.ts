@@ -9,7 +9,7 @@
  *     the run's task with a reason the issue sync owns.
  */
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
@@ -17,13 +17,16 @@ import { buildClientForUrl } from '@mergecrew/db';
 import { RUN_CANCEL_CHANNEL, type Eventlog } from '@mergecrew/eventlog';
 import { Orchestrator } from '../src/orchestrator.js';
 import { prismaRunCommentStore } from '../src/issue-run-comments.js';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const PREFIX = `issue-claim-cancel-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
-const runDue = new Queue('run.due', { connection: conn });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
+const runDue = env.when(() => new Queue('run.due', { connection: conn }));
 
 const recorded: Array<{ type: string; dailyRunId?: string; payload?: Record<string, unknown> }> = [];
 const eventlog = {
@@ -38,7 +41,7 @@ const pubsub = {
   },
 };
 
-const orchestrator = new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }), pubsub });
+const orchestrator = env.when(() => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }), pubsub }));
 
 const orgIds: string[] = [];
 
@@ -100,6 +103,7 @@ const issueTask = (s: Seed, n: number, extra: Record<string, unknown> = {}) =>
   });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const id of orgIds) {
     await prisma.changeset.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.intentInboxItem.deleteMany({ where: { organizationId: id } }).catch(() => {});
@@ -116,7 +120,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('system cancel for an issue that is not available', () => {
+env.describe('system cancel for an issue that is not available', () => {
   it('ends the run with the reason, aborts its step, and only once', async () => {
     const s = await seed('cancel');
     const args = { organizationId: s.organizationId, projectId: s.projectId, runId: s.runId, reason: 'issue_claimed' as const };
@@ -167,7 +171,7 @@ describe('system cancel for an issue that is not available', () => {
   });
 });
 
-describe('prismaRunCommentStore (claim label)', () => {
+env.describe('prismaRunCommentStore (claim label)', () => {
   it("finds the run's issue tasks, records the label, and hands a task back to the sync", async () => {
     const s = await seed('store');
     const store = prismaRunCommentStore(s.organizationId);

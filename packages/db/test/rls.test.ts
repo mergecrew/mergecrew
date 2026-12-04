@@ -54,6 +54,9 @@ const systemClient = new PrismaClient({
   adapter: new PrismaPg(systemUrl()),
 });
 let systemRoleExists = false;
+// Needs Postgres; reported as skipped without DATABASE_URL (#903), like
+// run-task-backfill.test.ts.
+const hasDb = Boolean(process.env.DATABASE_URL);
 
 const ORG_A_SLUG = `rls-test-a-${Date.now()}`;
 const ORG_B_SLUG = `rls-test-b-${Date.now()}`;
@@ -63,6 +66,7 @@ let projectAId = '';
 let projectBId = '';
 
 beforeAll(async () => {
+  if (!hasDb) return;
   const orgA = await migratorClient.organization.create({
     data: { slug: ORG_A_SLUG, name: 'RLS Test A' },
   });
@@ -87,6 +91,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!hasDb) return;
   // Eval tables have no FK to organizations, so clean them up explicitly.
   const orgIds = [orgAId, orgBId].filter(Boolean);
   if (orgIds.length) {
@@ -112,7 +117,7 @@ async function withAppTenant<T>(orgId: string, fn: (tx: any) => Promise<T>): Pro
   });
 }
 
-describe('RLS: cross-tenant isolation (V1.0 exit criterion)', () => {
+describe.skipIf(!hasDb)('RLS: cross-tenant isolation (V1.0 exit criterion)', () => {
   it('migrator role sees both orgs (sanity — RLS is bypassed for the migrator)', async () => {
     const orgs = await migratorClient.organization.findMany({
       where: { slug: { in: [ORG_A_SLUG, ORG_B_SLUG] } },
@@ -319,7 +324,7 @@ describe('RLS: cross-tenant isolation (V1.0 exit criterion)', () => {
   });
 });
 
-describe('mergecrew_system role (DATABASE_SYSTEM_URL)', () => {
+describe.skipIf(!hasDb)('mergecrew_system role (DATABASE_SYSTEM_URL)', () => {
   it('bypasses RLS for cross-tenant reads', async (ctx) => {
     if (!systemRoleExists) ctx.skip();
     const orgs = await systemClient.organization.findMany({
