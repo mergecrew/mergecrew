@@ -4,7 +4,7 @@
  * (stderr, events, container names) reach the log line instead of being
  * dropped as unused printf arguments (#900).
  */
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -49,8 +49,14 @@ describe('sandbox drivers log through the runner logger', () => {
 
   it('keeps the error details of a failed orphan sweep', async () => {
     const { logger, lines } = capture();
+    // One recorded sandbox, so the sweep has something to inspect.
+    const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-state-'));
+    dirs.push(stateDir);
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, 'mergecrew-run-1-aaaa1111'), '');
     const driver = new DockerDriver({
       dockerBin: failingDockerBin('Cannot connect to the Docker daemon'),
+      stateDir,
       logger,
     });
     const result = await driver.purgeOrphans();
@@ -59,11 +65,11 @@ describe('sandbox drivers log through the runner logger', () => {
     expect(line).toBeDefined();
     expect(line).toMatchObject({
       level: 40,
-      step: 'docker ps',
+      step: 'docker inspect',
       stderr: 'Cannot connect to the Docker daemon',
       service: 'runner',
     });
-    expect(String(line!.msg)).toMatch(/^orphan sweep: docker ps failed/);
+    expect(String(line!.msg)).toMatch(/^orphan sweep: docker inspect failed/);
   });
 
   it('keeps the fields of the process-mode banner', () => {

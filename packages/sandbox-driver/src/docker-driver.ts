@@ -1,6 +1,7 @@
 import { execa } from 'execa';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import { promises as fs, lstatSync } from 'node:fs';
 
 import type {
@@ -17,7 +18,6 @@ import { assertTextuallyInside, safeReadWorkspaceFile, safeWriteWorkspaceFile } 
 import {
   classifyOrphan,
   parseInspectOutput,
-  SANDBOX_NAME_PREFIX,
   SANDBOX_RUN_LABEL,
   type InspectedContainer,
 } from './orphan-sweep.js';
@@ -37,8 +37,13 @@ const SANDBOX_NAME_SHAPE = /^mergecrew-[A-Za-z0-9][A-Za-z0-9_.-]*-[0-9a-f]{8}$/;
 /** Container IDs per `docker inspect` call in the orphan sweep. */
 const INSPECT_BATCH = 50;
 
-export { CONTAINER_WORKSPACE, SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
-import { CONTAINER_WORKSPACE, SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
+export {
+  CONTAINER_WORKSPACE,
+  SANDBOX_UID,
+  SANDBOX_GID,
+  dockerSandboxIds,
+} from './docker-driver-constants.js';
+import { CONTAINER_WORKSPACE, dockerSandboxIds } from './docker-driver-constants.js';
 
 export interface DockerDriverOpts {
   /** Image used when `SandboxStartOpts.image` is empty. */
@@ -102,19 +107,38 @@ export interface DockerDriverOpts {
    * later command fails with the reason. 0 / unset disables a guard.
    */
   disk?: { minFreeBytes?: number; maxWorkspaceBytes?: number; checkIntervalMs?: number };
+  /**
+   * Directory where the driver records the name of every sandbox it
+   * creates (one empty file per sandbox, removed with the sandbox). The
+   * orphan sweep reads it instead of listing containers, so the runner
+   * never needs the Docker API's container list. Default:
+   * `<RUNNER_WORKSPACE_ROOT>/.sandboxes`, which outlives the runner
+   * container; sandboxes only ever mount their own run's workspace
+   * below that root.
+   */
+  stateDir?: string;
   logger?: SandboxLogger;
 }
 
 /**
- * Per-run OCI container driver. Each `start()` launches a long-running
- * sleeper container (`sh -c 'while true; do sleep 3600; done'`) into
- * which subsequent `exec()` calls `docker exec`. `stop()` removes it.
+ * Per-run OCI container driver. Each `start()` creates a container whose
+ * only process is `sleep <lifetime>` (RUNNER_SANDBOX_MAX_LIFETIME,
+ * default 6h), then starts it; `exec()` runs commands in it with `docker
+ * exec`, and `stop()` removes it. Containers are created with `--rm`, so
+ * one whose keep-alive ran out removes itself.
+ *
+ * Every call addresses the container by its name,
+ * `mergecrew-<runId>-<8 hex>`, never by id: the Docker API proxy in
+ * docker-compose.prod.yml only allows per-container calls on names of
+ * that shape.
  *
  * Container hardening (#557):
- *   --user 1001:1001
+ *   --user <uid>:<gid>       the supervisor's own ids (10003 in prod
+ *                            compose), or 1001:1001 under a root
+ *                            supervisor; see dockerSandboxIds
  *   --read-only + tmpfs for /tmp and /home/mergecrew
- *   --network none           (egress allowlist is layered on later
- *                             phases — base policy is deny-everything)
+ *   --network none           (or the operator's egress network when the
+ *                             project has an egress allowlist)
  *   --cap-drop ALL
  *   --security-opt no-new-privileges
  *   --pids-limit / --memory / --cpus from SandboxStartOpts.resources
@@ -141,6 +165,7 @@ export class DockerDriver implements SandboxDriver {
     checkIntervalMs: number;
   };
   private readonly logger?: DockerDriverOpts['logger'];
+  private readonly stateDir: string;
   /**
    * Environment for the docker CLI: only what it needs to reach the
    * daemon (or the API proxy), never the supervisor's own credentials.
@@ -176,7 +201,32 @@ export class DockerDriver implements SandboxDriver {
       checkIntervalMs: opts.disk?.checkIntervalMs ?? 5000,
     };
     this.logger = opts.logger;
+    this.stateDir =
+      opts.stateDir ??
+      path.join(
+        process.env.RUNNER_WORKSPACE_ROOT || path.join(os.tmpdir(), 'mergecrew-work'),
+        '.sandboxes',
+      );
     this.cliEnv = dockerCliEnv(process.env);
+  }
+
+  /** Record a sandbox name before its container exists, for the orphan sweep. */
+  private async remember(name: string): Promise<void> {
+    await fs.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(this.stateDir, name), '', { mode: 0o600 });
+  }
+
+  private async forget(name: string): Promise<void> {
+    await fs.rm(path.join(this.stateDir, name), { force: true }).catch(() => undefined);
+  }
+
+  /** Sandbox names recorded in the state directory. */
+  private async rememberedNames(): Promise<string[]> {
+    const entries = await fs.readdir(this.stateDir).catch((err: NodeJS.ErrnoException) => {
+      if (err?.code === 'ENOENT') return [] as string[];
+      throw err;
+    });
+    return entries.filter((n) => SANDBOX_NAME_SHAPE.test(n));
   }
 
   /** execa options for every docker CLI call. */
@@ -189,12 +239,12 @@ export class DockerDriver implements SandboxDriver {
     if (!stat || !stat.isDirectory()) {
       throw new Error(`workspacePath does not exist: ${opts.workspacePath}`);
     }
-    // Threat T-2 (#554): the sandbox process runs as uid 1001 (set
-    // below via --user). The bind-mounted workspace must be owned by
-    // uid 1001 for that process to read+write it. Best-effort recursive
-    // chown — fails closed with a clear warning when the supervisor
-    // lacks CAP_CHOWN (e.g. unprivileged systemd unit) so operators
-    // can debug without staring at opaque EACCES errors inside the
+    // Threat T-2 (#554): the sandbox process runs as `dockerSandboxIds()`
+    // (set below via --user), and the bind-mounted workspace must be
+    // owned by that uid for it to read and write it. Best-effort
+    // recursive chown: it warns instead of failing when the supervisor
+    // can't chown (files another uid left behind), so operators can
+    // debug without staring at opaque EACCES errors inside the
     // container. See docs/03-infrastructure/22-runner-images.md.
     await chownWorkspaceForSandbox(opts.workspacePath, this.logger).catch(() => {});
     const image = opts.image ?? this.defaultImage;
@@ -222,28 +272,39 @@ export class DockerDriver implements SandboxDriver {
     }
     opts = { ...opts, resources };
     // Every later call addresses the sandbox by this name (never by
-    // container id), so a Docker API proxy can limit exec / inspect /
-    // kill / remove to sandbox containers by name pattern.
+    // container id), so the Docker API proxy can limit start / exec /
+    // inspect / kill / remove to sandbox containers by name pattern.
+    // That is also why the container is created and then started by
+    // name, instead of `docker run` (which starts it by id).
     const name = `mergecrew-${opts.runId}-${randomUUID().slice(0, 8)}`;
-    const args = this.buildRunArgs(name, image, opts);
+    const args = this.buildCreateArgs(name, image, opts);
     assertSafeRunArgs(args, {
       allowedMountRoots: [opts.workspacePath, ...this.allowedMountRoots],
       allowedNetworks: this.egressNetwork ? ['none', this.egressNetwork] : ['none'],
     });
+    await this.remember(name);
 
     // Cold-start timer (#565 dogfood gate). The bake-report aggregates
     // these per-day to compare process vs docker driver latency
-    // overhead. We measure `docker run` only — chown is bounded by
+    // overhead. We measure create + start only — chown is bounded by
     // workspace size and gets its own warning when slow.
     const startedAt = Date.now();
-    const result = await execa(this.bin, args, this.cli());
-    const durationMs = Date.now() - startedAt;
-    if (result.exitCode !== 0) {
+    const created = await execa(this.bin, args, this.cli());
+    if (created.exitCode !== 0) {
+      await this.discard(name);
       throw new Error(
-        `docker run failed (exit ${result.exitCode}): ${(result.stderr ?? '').toString().trim()}`,
+        `docker create failed (exit ${created.exitCode}): ${(created.stderr ?? '').toString().trim()}`,
       );
     }
-    const containerId = result.stdout.toString().trim();
+    const started = await execa(this.bin, ['start', name], this.cli());
+    if (started.exitCode !== 0) {
+      await this.discard(name);
+      throw new Error(
+        `docker start failed (exit ${started.exitCode}): ${(started.stderr ?? '').toString().trim()}`,
+      );
+    }
+    const durationMs = Date.now() - startedAt;
+    const containerId = created.stdout.toString().trim();
     this.workspaces.set(name, opts.workspacePath);
     this.sandboxes.set(name, { timeoutMs: resources.timeoutMs });
     this.logger?.info(
@@ -475,33 +536,44 @@ export class DockerDriver implements SandboxDriver {
   }
 
   async stop(handle: SandboxHandle): Promise<void> {
-    await execa(this.bin, ['rm', '-f', handle.id], this.cli());
+    const rm = await execa(this.bin, ['rm', '-f', handle.id], this.cli());
     this.workspaces.delete(handle.id);
     this.sandboxes.delete(handle.id);
+    // Keep the record when removal failed, so the orphan sweep retries.
+    if (rm.exitCode === 0 || isNoSuchContainer(rm.stderr, handle.id)) await this.forget(handle.id);
+  }
+
+  /** Remove a sandbox whose create or start failed; keep its record if that fails too. */
+  private async discard(name: string): Promise<void> {
+    const rm = await execa(this.bin, ['rm', '-f', name], this.cli()).catch(() => null);
+    if (rm && (rm.exitCode === 0 || isNoSuchContainer(rm.stderr, name))) await this.forget(name);
   }
 
   /**
    * Remove sandbox containers left behind by a previous supervisor
    * process — OOM, kernel panic, `docker compose down` while a step
-   * was in flight (#831). Without this, crash-loops accumulate dead
-   * `mergecrew-*` containers and image-layer disk usage.
+   * was in flight (#831) — and ones still running past the lifetime
+   * bound.
    *
-   * Works on Docker CLI 20.10 and newer (and Podman): candidates come
-   * from `docker ps -a --format '{{.Names}}'` filtered by our label and
-   * finished states, and their state / finish time from `docker
-   * inspect`'s default JSON output. Containers are addressed by name
-   * throughout, which the Docker API proxy requires.
-   * Which containers qualify is decided by `classifyOrphan` (our name
-   * prefix AND label, exited / dead / never-started, older than
-   * `maxAgeMs`). Removal is a plain `docker rm` (no `-f`), so a
-   * container that was restarted in the meantime is never killed.
+   * Candidates are the names the driver recorded in its state directory
+   * when it created each sandbox (see `stateDir`); the runner never lists
+   * the host's containers (the Docker API proxy doesn't allow it). Their
+   * state and finish time come from `docker inspect`'s default JSON
+   * output, by name. Which ones qualify is decided by `classifyOrphan`
+   * (our name prefix AND label; exited / dead / never-started ones
+   * older than `maxAgeMs`; running ones older than `maxRunningAgeMs`).
+   * Finished containers go with a plain `docker rm` (no `-f`), so one
+   * restarted in the meantime is never killed. A record whose container
+   * no longer exists (removed by `--rm` when its keep-alive ran out, or
+   * by hand) is dropped.
    *
-   * Best-effort: a failing list / inspect / rm is warn-logged and the
-   * sweep never throws. Capped at `maxRemovals` so a pathological
-   * pileup can't block startup.
+   * Works on Docker CLI 20.10 and newer (and Podman). Best-effort: a
+   * failing inspect / rm is warn-logged and the sweep never throws.
+   * Capped at `maxRemovals` so a pathological pileup can't block
+   * startup.
    *
-   * Called once from the runner's main.ts after the driver promise
-   * resolves and before the BullMQ worker starts consuming.
+   * Called from the runner's main.ts once at startup, before the BullMQ
+   * worker starts consuming, and then every 15 minutes.
    */
   async purgeOrphans(
     opts: {
@@ -533,55 +605,27 @@ export class DockerDriver implements SandboxDriver {
       );
     };
 
-    const listResult = await execa(
-      this.bin,
-      [
-        'ps',
-        '-a',
-        '--no-trunc',
-        '--format',
-        '{{.Names}}',
-        '--filter',
-        `label=${SANDBOX_RUN_LABEL}`,
-        '--filter',
-        'status=exited',
-        '--filter',
-        'status=dead',
-        '--filter',
-        'status=created',
-        '--filter',
-        'status=running',
-        '--filter',
-        'status=paused',
-      ],
-      this.cli(),
-    );
-    if (listResult.exitCode !== 0) {
-      failed('docker ps', listResult.stderr ?? (listResult as { message?: string }).message);
+    let names: string[];
+    try {
+      names = await this.rememberedNames();
+    } catch (err) {
+      failed('read state dir', (err as Error)?.message ?? err, { stateDir: this.stateDir });
       return empty;
     }
-    const ids = [
-      ...new Set(
-        String(listResult.stdout ?? '')
-          .split(/\s+/)
-          .map((n) => n.replace(/^\//, ''))
-          // Sandbox names only (`mergecrew-<runId>-<8 hex>`), never the
-          // stack's own `mergecrew-api` & co.
-          .filter((n) => n.startsWith(SANDBOX_NAME_PREFIX) && SANDBOX_NAME_SHAPE.test(n)),
-      ),
-    ];
-    if (ids.length === 0) return empty;
+    // Sandboxes this process is using right now are never candidates.
+    names = names.filter((n) => !this.workspaces.has(n));
+    if (names.length === 0) return empty;
 
     const inspected: InspectedContainer[] = [];
-    for (let i = 0; i < ids.length; i += INSPECT_BATCH) {
-      const batch = ids.slice(i, i + INSPECT_BATCH);
+    for (let i = 0; i < names.length; i += INSPECT_BATCH) {
+      const batch = names.slice(i, i + INSPECT_BATCH);
       const inspect = await execa(
         this.bin,
         ['inspect', '--type', 'container', ...batch],
         this.cli(),
       );
-      // A container removed between `ps` and `inspect` makes inspect exit
-      // non-zero while still printing the others; use whatever parses.
+      // A missing container makes inspect exit non-zero while still
+      // printing the others; use whatever parses.
       const parsed = parseInspectOutput(String(inspect.stdout ?? ''));
       if (!parsed) {
         failed('docker inspect', inspect.stderr ?? (inspect as { message?: string }).message, {
@@ -590,6 +634,11 @@ export class DockerDriver implements SandboxDriver {
         return empty;
       }
       inspected.push(...parsed);
+      // Drop records of containers the daemon says no longer exist.
+      const found = new Set(parsed.map((c) => c.name));
+      for (const n of batch) {
+        if (!found.has(n) && isNoSuchContainer(inspect.stderr, n)) await this.forget(n);
+      }
     }
 
     const eligible: InspectedContainer[] = [];
@@ -623,8 +672,9 @@ export class DockerDriver implements SandboxDriver {
         c.running ? ['rm', '-f', c.name] : ['rm', c.name],
         this.cli(),
       );
-      if (rm.exitCode === 0) {
+      if (rm.exitCode === 0 || isNoSuchContainer(rm.stderr, c.name)) {
         removed += 1;
+        await this.forget(c.name);
       } else {
         this.logger?.warn(
           {
@@ -652,14 +702,15 @@ export class DockerDriver implements SandboxDriver {
     return { candidates: eligible.length, removed, skippedRecent };
   }
 
-  /** Exposed for tests. */
-  buildRunArgs(name: string, image: string, opts: SandboxStartOpts): string[] {
-    const args = ['run', '-d', '--name', name];
+  /** The `docker create` argv for a sandbox. Exposed for tests. */
+  buildCreateArgs(name: string, image: string, opts: SandboxStartOpts): string[] {
+    const args = ['create', '--name', name, '--rm'];
 
-    args.push('--user', `${SANDBOX_UID}:${SANDBOX_GID}`);
+    const { uid, gid } = dockerSandboxIds();
+    args.push('--user', `${uid}:${gid}`);
     args.push('--read-only');
     args.push('--tmpfs', '/tmp:rw,size=512m,mode=1777');
-    args.push('--tmpfs', `/home/mergecrew:rw,size=512m,uid=${SANDBOX_UID},gid=${SANDBOX_GID}`);
+    args.push('--tmpfs', `/home/mergecrew:rw,size=512m,uid=${uid},gid=${gid}`);
     args.push('--volume', `${opts.workspacePath}:${CONTAINER_WORKSPACE}:rw`);
     // Git metadata is read-only inside the sandbox. The supervisor runs
     // git (add / commit / push) against this directory, so sandboxed
@@ -721,8 +772,8 @@ export class DockerDriver implements SandboxDriver {
     args.push(image);
     // Keep the container alive between exec calls, for at most the
     // operator's lifetime bound: when `sleep` (PID 1) exits, the
-    // container and everything still running in it stop, even if the
-    // supervisor that started it is gone.
+    // container and everything still running in it stop (and `--rm`
+    // removes it), even if the supervisor that started it is gone.
     args.push('sleep', String(Math.max(1, Math.ceil(this.maxLifetimeMs / 1000))));
     return args;
   }
@@ -766,6 +817,13 @@ export function dockerCliEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     if (typeof v === 'string' && v.length > 0) out[k] = v;
   }
   return out;
+}
+
+/** True when the docker CLI's stderr says `name` doesn't exist. */
+export function isNoSuchContainer(stderr: unknown, name: string): boolean {
+  return String(stderr ?? '')
+    .split('\n')
+    .some((line) => /no such (container|object)/i.test(line) && line.includes(name));
 }
 
 /** Smallest positive of the two timeouts, or 0 (none). */

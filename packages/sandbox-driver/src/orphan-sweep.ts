@@ -1,15 +1,14 @@
 /**
  * Pure helpers for `DockerDriver.purgeOrphans()` (#831).
  *
- * The sweep lists candidate containers with `docker ps -aq` (only the
- * container ID, which every Docker / Podman CLI supports) and reads
- * their state from `docker inspect`'s default JSON output. Both are
- * stable across Docker CLI 20.10 and newer; `docker ps --format` does
- * NOT expose a finish time (`{{.FinishedAt}}` is not a `docker ps`
- * field on any version), so the state must come from inspect.
+ * The sweep never lists the host's containers. Its candidates are the
+ * sandbox names the driver recorded when it created them, and it reads
+ * their state from `docker inspect <name>`'s default JSON output, which
+ * is stable across Docker CLI 20.10 and newer (`docker ps --format`
+ * exposes no finish time on any version).
  */
 
-/** Label every sandbox container carries (see DockerDriver.buildRunArgs). */
+/** Label every sandbox container carries (see DockerDriver.buildCreateArgs). */
 export const SANDBOX_RUN_LABEL = 'mergecrew.runId';
 /** Container-name prefix every sandbox container carries. */
 export const SANDBOX_NAME_PREFIX = 'mergecrew-';
@@ -91,8 +90,8 @@ export function parseInspectOutput(stdout: string): InspectedContainer[] | null 
  * Safety rules:
  *   - only containers with BOTH the `mergecrew-` name prefix and the
  *     `mergecrew.runId` label (never someone else's container);
- *   - `exited` / `dead` ones, plus `created` ones (a `docker run`
- *     that never started), when they finished (or, if they never ran,
+ *   - `exited` / `dead` ones, plus `created` ones (a create whose start
+ *     never happened), when they finished (or, if they never ran,
  *     were created) longer than `maxAgeMs` ago;
  *   - running / paused / restarting ones only when `maxRunningAgeMs` is
  *     given and they were created longer ago than that: no step runs

@@ -44,7 +44,7 @@
 #   10001  api, orchestrator, worker-cron, migrate (group 10001 reads ./secrets)
 #          (the runner, 10003, has no access to ./secrets)
 #   10002  web
-#   10003  runner, and the sandbox containers it starts (RUNNER_SANDBOX_UID)
+#   10003  runner, and the sandbox containers it starts (its own uid)
 #   10004  redis
 #   65534  docker-proxy, plus the Docker socket's group (DOCKER_GID)
 #
@@ -219,17 +219,25 @@ services:
   # Restricted Docker API for the runner (the only client). The runner
   # never mounts /var/run/docker.sock; it sets DOCKER_HOST to this proxy.
   # wollomatic/socket-proxy, pinned by digest. What it enforces:
-  #   - only the method + path pairs below (anything else: 403 / 405).
-  #     Exec, inspect, kill and remove are limited to sandbox containers
-  #     by name (mergecrew-<run uuid>-<8 hex>), so the runner cannot exec
-  #     into or inspect the other services;
+  #   - only the method + path pairs below (anything else: 403 / 405);
+  #   - every per-container call (start, exec, inspect, kill, remove)
+  #     names a sandbox container (mergecrew-<run uuid>-<8 hex>); a bare
+  #     container id or any other name is refused, so the runner cannot
+  #     start, exec into or inspect the other containers on the host;
+  #   - no container list: the runner only ever addresses the sandboxes
+  #     it created, by name (its orphan sweep reads the names it
+  #     recorded, see packages/sandbox-driver/src/docker-driver.ts);
   #   - bind-mount sources in a container create must be under
   #     /var/mergecrew/work or /var/mergecrew/cache.
-  # It does not inspect other container-create fields (privileged mode,
-  # capabilities, host namespaces, devices); the runner's sandbox driver
-  # refuses those before calling the API (packages/sandbox-driver/src/
+  # The proxy matches the request path only, never the query string, so
+  # it can't check which image an image pull names; the sandbox driver
+  # refuses images outside RUNNER_SANDBOX_IMAGE_REGISTRIES before it
+  # calls the API. It does not inspect other container-create fields
+  # (privileged mode, capabilities, host namespaces, devices) either; the
+  # driver refuses those too (packages/sandbox-driver/src/
   # run-args-policy.ts). No image build, volume, network, swarm, system
-  # or plugin endpoints.
+  # or plugin endpoints. Tested by
+  # packages/sandbox-driver/test/docker-proxy-policy.spec.ts.
   # DOCKER_GID: group id of /var/run/docker.sock on the host
   # (`stat -c %g /var/run/docker.sock`); scripts/check-prod-env.sh checks it.
   docker-proxy:
@@ -253,11 +261,9 @@ services:
       - -allowbindmountfrom=/var/mergecrew/work,/var/mergecrew/cache
       - -allowHEAD=(/v1\.[0-9]+)?/_ping
       - -allowGET=(/v1\.[0-9]+)?/(_ping|version)
-      - -allowGET=(/v1\.[0-9]+)?/containers/json
       - -allowGET=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/json
       - -allowGET=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/json
       - -allowPOST=(/v1\.[0-9]+)?/containers/create
-      - -allowPOST=(/v1\.[0-9]+)?/containers/[0-9a-f]{64}/start
       - -allowPOST=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/(start|kill|exec)
       - -allowPOST=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/(start|resize)
       - -allowPOST=(/v1\.[0-9]+)?/images/create
@@ -484,8 +490,9 @@ services:
     restart: unless-stopped
     logging: *logging
     <<: *hardening
-    # Sandbox containers run as the same uid (RUNNER_SANDBOX_UID below):
-    # the runner can't chown the workspace to another uid without root.
+    # Sandbox containers run as the same uid (the driver uses the
+    # runner's own uid:gid): the runner can't chown the workspace to
+    # another uid without root.
     # No ./secrets mount and no group 10001: the GitHub App key stays
     # with the api and orchestrator.
     user: '10003:10003'
@@ -511,8 +518,6 @@ services:
       RUNNER_CACHE_ROOT: /var/mergecrew/cache
       # Docker API through the restricted proxy, never the raw socket.
       DOCKER_HOST: tcp://docker-proxy:2375
-      RUNNER_SANDBOX_UID: '10003'
-      RUNNER_SANDBOX_GID: '10003'
       HOME: /tmp
       API_BASE_URL:
       MERGECREW_API_BASE_URL:

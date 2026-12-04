@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   clampResources,
   imageAllowed,
+  imageRepository,
   parseImagePrefixes,
   qualifyImageRef,
 } from '../src/sandbox-limits.js';
@@ -61,5 +62,48 @@ describe('image registry allowlist', () => {
     expect(imageAllowed('127.0.0.1:6379/x', p)).toBe(false);
     expect(imageAllowed('anything', null)).toBe(true);
     expect(imageAllowed('node:22', [])).toBe(false);
+  });
+  it('normalises Docker Hub spellings like Docker does', () => {
+    expect(qualifyImageRef('docker.io/node:22')).toBe('docker.io/library/node:22');
+    expect(qualifyImageRef('index.docker.io/acme/ci')).toBe('docker.io/acme/ci');
+    expect(qualifyImageRef('GHCR.IO/mergecrew/x')).toBe('ghcr.io/mergecrew/x');
+    expect(parseImagePrefixes('docker.io/')).toEqual(['docker.io/']);
+    expect(parseImagePrefixes('acme/ci')).toEqual(['docker.io/acme/ci/']);
+    const p = parseImagePrefixes('docker.io/library/');
+    expect(imageAllowed('docker.io/node:22', p)).toBe(true);
+    expect(imageAllowed('index.docker.io/library/node', p)).toBe(true);
+  });
+  it('compares the repository only, never the tag or digest', () => {
+    const digest = '@sha256:' + 'a'.repeat(64);
+    expect(imageRepository('docker.io/library/node:22' + digest)).toBe('docker.io/library/node');
+    expect(imageRepository('localhost:5000/team/app:1')).toBe('localhost:5000/team/app');
+    expect(imageRepository('localhost:5000/team/app')).toBe('localhost:5000/team/app');
+
+    const p = parseImagePrefixes('docker.io/library/,ghcr.io/mergecrew/,ghcr.io/acme/base');
+    // Allowed repositories, with any tag or digest.
+    for (const ref of [
+      'node:22' + digest,
+      'node' + digest,
+      'ghcr.io/mergecrew/runner-node:22' + digest,
+      'ghcr.io/acme/base',
+      'ghcr.io/acme/base:2',
+      'ghcr.io/acme/base' + digest,
+    ]) {
+      expect([ref, imageAllowed(ref, p)]).toEqual([ref, true]);
+    }
+    // Other repositories, whatever the tag or digest says.
+    for (const ref of [
+      'ghcr.io/acme/base-evil:1',
+      'ghcr.io/acme/basement',
+      'ghcr.io/acme/other' + digest,
+      'evil.example/ghcr.io/mergecrew/x:1',
+      'localhost:5000/ghcr.io/mergecrew/x',
+      'ghcr.io:443/mergecrew/x',
+      'evil.example/library/node:22',
+      'acme/node:docker.io',
+      'mergecrew/runner-node:ghcr.io' + digest,
+    ]) {
+      expect([ref, imageAllowed(ref, p)]).toEqual([ref, false]);
+    }
   });
 });

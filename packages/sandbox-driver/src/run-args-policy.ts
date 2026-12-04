@@ -1,7 +1,7 @@
 /**
  * Container-create policy for the docker sandbox driver.
  *
- * `DockerDriver.buildRunArgs` assembles the `docker run` argv from
+ * `DockerDriver.buildCreateArgs` assembles the `docker create` argv from
  * operator settings and tenant-influenced inputs (`runner.image`,
  * `runner.cache.paths`, `runner.egress.allow` in mergecrew.yaml). Before
  * anything reaches the Docker API, `assertSafeRunArgs` re-parses that
@@ -17,6 +17,10 @@
  *     allowed root (the step's workspace, the cache root, the workspace
  *     root);
  *   - the image is a plain image reference (no leading `-`).
+ *
+ * Which registries the image may come from is checked separately
+ * (`imageAllowed` in sandbox-limits.ts), before the create and so before
+ * Docker pulls anything.
  *
  * This is the driver-side layer. The Docker API proxy in
  * docker-compose.prod.yml independently restricts which API calls the
@@ -59,7 +63,7 @@ const VALUE_FLAGS = new Set([
   '--stop-timeout',
 ]);
 /** Boolean flags. */
-const BOOLEAN_FLAGS = new Set(['-d', '--detach', '--read-only', '--rm', '--init']);
+const BOOLEAN_FLAGS = new Set(['--read-only', '--rm', '--init']);
 
 /**
  * Docker image reference: optional registry (a dotted host, host:port
@@ -106,11 +110,11 @@ function assertMountSource(src: string, policy: RunArgsPolicy): void {
 }
 
 /**
- * Validate a `docker run` argv built by `DockerDriver.buildRunArgs`
- * (`['run', ...flags, image, ...command]`). Throws SandboxPolicyError.
+ * Validate a `docker create` argv built by `DockerDriver.buildCreateArgs`
+ * (`['create', ...flags, image, ...command]`). Throws SandboxPolicyError.
  */
 export function assertSafeRunArgs(args: string[], policy: RunArgsPolicy): void {
-  if (args[0] !== 'run') throw new SandboxPolicyError('expected a `docker run` argv');
+  if (args[0] !== 'create') throw new SandboxPolicyError('expected a `docker create` argv');
   let i = 1;
   let user: string | undefined;
   let network: string | undefined;

@@ -6,9 +6,8 @@
 #    (DOCKER_HOST), so this step is skipped there. Other setups that
 #    bind-mount /var/run/docker.sock and start the container as root
 #    get the old behaviour: the socket is owned root:docker with a
-#    host-specific GID, so this script ensures a group with that GID
-#    exists, adds `node` to it, and drops to `node` with gosu. Override
-#    the GID with RUNNER_DOCKER_GID.
+#    host-specific GID, so this script ensures a group with the socket's
+#    GID exists, adds `node` to it, and drops to `node` with gosu.
 #
 #    Never in process mode: RUNNER_SANDBOX=process runs build steps in
 #    this container, and they must not reach the Docker daemon.
@@ -32,7 +31,7 @@ if [ "$(id -u)" = "0" ]; then
     if [ "$mode" = "process" ]; then
       echo "runner-entrypoint: RUNNER_SANDBOX=process; not giving the runner access to the mounted Docker socket" >&2
     else
-      SOCK_GID="${RUNNER_DOCKER_GID:-$(stat -c '%g' /var/run/docker.sock)}"
+      SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
       if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
         addgroup --gid "$SOCK_GID" --system docker-host >/dev/null
       fi
