@@ -10,6 +10,10 @@ export const TimelineEventType = z.enum([
   'RUN_COMPLETED',
   'RUN_FAILED',
   'RUN_CANCELLED',
+  // The repo's mergecrew.yaml failed to parse or validate at run start,
+  // so the run used the lifecycle already saved. Payload: { path,
+  // message, lifecycleVersion }; the run page shows `message`.
+  'CONFIG_NOT_APPLIED',
   // workflow
   'WORKFLOW_STARTED',
   'WORKFLOW_COMPLETED',

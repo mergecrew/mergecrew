@@ -6,12 +6,9 @@ Runner settings live in the `runner:` and `build:` blocks of your project's life
 
 ## Which image should I use?
 
-| Your repo uses      | Image                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------- |
-| npm or Yarn classic | `ghcr.io/mergecrew/runner-node:26` (Node 26, npm, Yarn 1, corepack)                         |
-| pnpm                | `ghcr.io/mergecrew/runner-polyglot:lts` (Node 26 with pnpm and Yarn installed, plus Python) |
+`ghcr.io/mergecrew/runner-node:26` has Node 26 with npm, pnpm, Yarn 1 and corepack. If the repo also needs Python, use `ghcr.io/mergecrew/runner-polyglot:lts`.
 
-`runner-node` doesn't put `pnpm` on the path, and the sandbox's root filesystem is read-only, so `corepack enable` can't add it. Use the polyglot image, or call pnpm through corepack in your command overrides (`cmd: corepack`, `args: [pnpm, install, --frozen-lockfile]`).
+The sandbox's root filesystem is read-only, so `corepack enable` can't add package managers at run time; pnpm and Yarn are already installed. If your `package.json` pins another pnpm version in `packageManager`, pnpm fetches that version into the home directory on first use, which needs `registry.npmjs.org` in the egress list.
 
 ```yaml
 runner:

@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini \
  && useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash mergecrew \
  && mkdir -p /workspace && chown 1001:1001 /workspace && chmod 0775 /workspace
 # The sandbox's root filesystem is read-only: install gems into the checkout.
-ENV BUNDLE_PATH=/workspace/vendor/bundle
+ENV BUNDLE_PATH=/workspace/vendor/bundle HOME=/home/mergecrew
 USER mergecrew
 WORKDIR /workspace
 ENTRYPOINT ["/usr/bin/tini", "--"]
@@ -34,7 +34,7 @@ Sandboxes only pull from registries the operator allows (`RUNNER_SANDBOX_IMAGE_R
 
 ## What commands does Mergecrew run?
 
-A `Gemfile` at the repo root marks a Ruby project, but a root `package.json` takes precedence. If your Rails app has one, Mergecrew treats it as Node, so override every command below.
+A `Gemfile` at the repo root marks a Ruby project. When the repo also has a root `package.json`, Ruby wins if it's a Rails or Rack app (`config.ru`, `bin/rails` or `config/application.rb`); otherwise, as in a React Native app with a `Gemfile` for CocoaPods, it's a Node project. The front-end packages of a Rails app aren't installed for you: add them to `runner.setup` (for example `yarn install --frozen-lockfile`).
 
 | Step              | Command               |
 | ----------------- | --------------------- |
@@ -50,7 +50,7 @@ An override replaces the detected command completely:
 build:
   commands:
     typecheck: { cmd: bundle, args: [exec, srb, tc] }
-    test: { cmd: bin/rails, args: [test] }
+    test: { cmd: bundle, args: [exec, rails, test] }
 ```
 
 ## How does the sandbox reach RubyGems?

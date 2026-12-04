@@ -321,6 +321,19 @@ describe('explainFailure', () => {
 describe('buildRunStory', () => {
   const now = Date.parse('2026-01-05T11:00:00Z');
 
+  it('shows why a repo mergecrew.yaml was not applied, once', () => {
+    const input = reviewedRun();
+    const message = 'mergecrew.yaml in the repo was not applied: it has no `lifecycle:` section.';
+    const ev = {
+      type: 'CONFIG_NOT_APPLIED',
+      occurredAt: '2026-01-05T10:00:00Z',
+      payload: { path: 'mergecrew.yaml', message, lifecycleVersion: 3 },
+    };
+    input.events = [...(input.events ?? []), ev, ev];
+    expect(buildRunStory(input, now).notices).toEqual([message]);
+    expect(buildRunStory(reviewedRun(), now).notices).toEqual([]);
+  });
+
   it('tells a reviewed run in order with results, links and costs', () => {
     const story = buildRunStory(reviewedRun(), now);
     expect(story.title).toBe('Fix the cart total so bundle discounts apply before tax');

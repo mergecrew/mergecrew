@@ -417,13 +417,15 @@ export class Orchestrator {
     // Lifecycle version if it changed. Best-effort — failures fall through
     // to whatever lifecycle version is already in the DB. Done AFTER the
     // pause check so a paused project doesn't waste the GitHub call.
-    await syncLifecycleFromRepo({
+    const sync = await syncLifecycleFromRepo({
       organizationId,
       projectId,
       logger: this.deps.logger,
     }).catch((err) => {
       this.deps.logger.warn({ err: err?.message ?? err, projectId }, 'lifecycle-sync: unexpected error');
+      return null;
     });
+    const configNotApplied = sync && !sync.synced && sync.message ? sync.message : null;
 
     const lc = await withTenant(organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
@@ -511,6 +513,22 @@ export class Orchestrator {
       actor: { kind: 'system' },
       payload: { manual: !!data.manual, lifecycleVersion: lc.version, ...this.runStartPayload(run) },
     });
+    if (configNotApplied) {
+      // The repo's mergecrew.yaml didn't parse; say so on the run, not
+      // just in the orchestrator log.
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: run.id,
+        type: 'CONFIG_NOT_APPLIED',
+        actor: { kind: 'system' },
+        payload: {
+          path: 'mergecrew.yaml',
+          message: configNotApplied,
+          lifecycleVersion: lc.version,
+        },
+      });
+    }
 
     const first = cfg.lifecycle.workflows[0];
     if (!first) return;

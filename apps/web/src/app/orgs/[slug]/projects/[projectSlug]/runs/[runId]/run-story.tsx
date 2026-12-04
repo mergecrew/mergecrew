@@ -138,6 +138,18 @@ function StoryHeader({ story, streamUrl }: { story: RunStory; streamUrl: string 
           <FailureBox failure={story.runFailure} />
         </div>
       )}
+      {story.notices.map((n) => (
+        <p
+          key={n}
+          role="note"
+          className="mt-3 flex items-start gap-2 border border-energy bg-energy-soft px-3 py-2 text-[13.5px] text-energy-deep sm:px-4"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <span>
+            <InlineText text={n} />
+          </span>
+        </p>
+      ))}
 
       {story.task && (
         <div className="mt-4">

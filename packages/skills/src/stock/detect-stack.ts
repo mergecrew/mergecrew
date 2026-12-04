@@ -97,9 +97,13 @@ export async function detectStack(
     'gradlew',
     'composer.json',
     'Gemfile',
+    'config.ru',
+    'bin/rails',
+    'config/application.rb',
     'Cargo.toml',
   ]);
-  const detected = decide(has, workspacePath);
+  has['dotnet'] = await hasDotnetProject(workspacePath);
+  const detected = decide(has);
   if (!override) return detected;
   return {
     ...detected,
@@ -113,12 +117,26 @@ export async function detectStack(
   };
 }
 
-function decide(has: Record<string, boolean>, workspacePath: string): ProjectStack {
+/**
+ * A Rails (or other Rack) app: a `Gemfile` next to the app's entry
+ * points. Its root `package.json` only builds front-end assets, so Ruby
+ * drives the build. A bare `Gemfile` beside a `package.json` (React
+ * Native's CocoaPods / fastlane setup, for one) stays a Node project.
+ */
+function isRubyApp(has: Record<string, boolean>): boolean {
+  return Boolean(
+    has['Gemfile'] && (has['config.ru'] || has['bin/rails'] || has['config/application.rb']),
+  );
+}
+
+function decide(has: Record<string, boolean>): ProjectStack {
+  if (isRubyApp(has)) return rubyStack();
+  if (has['dotnet']) return dotnetStack();
   if (has['package.json']) return nodeStack(has);
   if (has['pyproject.toml'] || has['requirements.txt']) return pythonStack(has);
   if (has['go.mod']) return goStack();
   if (has['pom.xml']) return mavenStack();
-  if (has['gradlew'] || has['build.gradle'] || has['build.gradle.kts']) return gradleStack(workspacePath);
+  if (has['gradlew'] || has['build.gradle'] || has['build.gradle.kts']) return gradleStack(has);
   if (has['composer.json']) return phpStack();
   if (has['Gemfile']) return rubyStack();
   if (has['Cargo.toml']) return rustStack();
@@ -181,11 +199,16 @@ function pythonStack(has: Record<string, boolean>): ProjectStack {
       },
     };
   }
+  // No lockfile: install from requirements.txt when there is one, else
+  // the project itself (editable, so tests run against the checkout).
+  const install: BuildCommand = has['requirements.txt']
+    ? { cmd: 'pip', args: ['install', '-r', 'requirements.txt'] }
+    : { cmd: 'pip', args: ['install', '-e', '.'] };
   return {
     language: 'python',
     packageManager: 'pip',
     commands: {
-      install: { cmd: 'pip', args: ['install', '-r', 'requirements.txt'] },
+      install,
       typecheck: { cmd: 'mypy', args: ['.'] },
       lint: { cmd: 'ruff', args: ['check', '.'] },
       test: { cmd: 'pytest', args: [] },
@@ -223,20 +246,36 @@ function mavenStack(): ProjectStack {
   };
 }
 
-function gradleStack(workspacePath: string): ProjectStack {
-  // Prefer the wrapper when present so the project pins its gradle.
-  // The cmd here is a relative path that build.ts resolves against
-  // the workspace at exec time.
-  void workspacePath;
+function gradleStack(has: Record<string, boolean>): ProjectStack {
+  // Prefer the wrapper when present so the project pins its gradle
+  // (a relative path that build.ts resolves against the workspace at
+  // exec time); otherwise the image's `gradle`.
+  const gradle = has['gradlew'] ? './gradlew' : 'gradle';
   return {
     language: 'java',
     packageManager: 'gradle',
     commands: {
-      install: { cmd: './gradlew', args: ['dependencies'] },
-      typecheck: { cmd: './gradlew', args: ['check', '-x', 'test'] },
-      lint: { cmd: './gradlew', args: ['spotlessCheck'] },
-      test: { cmd: './gradlew', args: ['test'] },
-      integration: { cmd: './gradlew', args: ['integrationTest'] },
+      install: { cmd: gradle, args: ['dependencies'] },
+      typecheck: { cmd: gradle, args: ['check', '-x', 'test'] },
+      lint: { cmd: gradle, args: ['spotlessCheck'] },
+      test: { cmd: gradle, args: ['test'] },
+      integration: { cmd: gradle, args: ['integrationTest'] },
+    },
+  };
+}
+
+function dotnetStack(): ProjectStack {
+  // `dotnet` picks the one solution or project file in the root; a repo
+  // with several needs `build.commands` naming the one to build.
+  return {
+    language: 'dotnet',
+    packageManager: 'dotnet',
+    commands: {
+      install: { cmd: 'dotnet', args: ['restore'] },
+      typecheck: { cmd: 'dotnet', args: ['build', '--no-restore'] },
+      lint: { cmd: 'dotnet', args: ['format', '--verify-no-changes'] },
+      test: { cmd: 'dotnet', args: ['test'] },
+      integration: null,
     },
   };
 }
@@ -281,6 +320,16 @@ function rustStack(): ProjectStack {
       integration: null,
     },
   };
+}
+
+/** A `.sln`, `.slnx` or `*.csproj` / `*.fsproj` / `*.vbproj` in the workspace root. */
+async function hasDotnetProject(root: string): Promise<boolean> {
+  try {
+    const entries = await fs.readdir(root);
+    return entries.some((n) => /\.(sln|slnx|csproj|fsproj|vbproj)$/i.test(n));
+  } catch {
+    return false;
+  }
 }
 
 async function fileExistsMap(root: string, files: string[]): Promise<Record<string, boolean>> {
