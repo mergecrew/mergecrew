@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { resolveAgentConfig, tokenPrefix, assertConfigUsable } from '../src/config.js';
+import {
+  DOCKER_WORKSPACE_ROOT,
+  defaultWorkspaceRoot,
+  resolveAgentConfig,
+  tokenPrefix,
+  assertConfigUsable,
+} from '../src/config.js';
 
 const HOST = () => 'fake-host';
 
@@ -127,6 +133,41 @@ describe('resolveAgentConfig', () => {
       hostname: HOST,
     });
     expect(cfg.tokens).toEqual(['mca_new_a', 'mca_new_b']);
+  });
+});
+
+describe('workspace root', () => {
+  const base = { argv: ['--token', 't', '--api-url', 'https://x.test'], hostname: HOST };
+
+  it('defaults to a host-mountable path for the docker driver', () => {
+    expect(resolveAgentConfig({ ...base, env: {} }).workspaceRoot).toBe(DOCKER_WORKSPACE_ROOT);
+    expect(DOCKER_WORKSPACE_ROOT).toBe('/var/lib/mergecrew-runner');
+  });
+
+  it('defaults to a temp directory for the process driver', () => {
+    const cfg = resolveAgentConfig({ ...base, env: { MERGECREW_AGENT_DRIVER: 'process' } });
+    expect(cfg.workspaceRoot).toBe(defaultWorkspaceRoot('process'));
+    expect(cfg.workspaceRoot).not.toBe(DOCKER_WORKSPACE_ROOT);
+  });
+
+  it('takes MERGECREW_AGENT_WORKSPACE_ROOT, and --workspace-root over it', () => {
+    expect(
+      resolveAgentConfig({ ...base, env: { MERGECREW_AGENT_WORKSPACE_ROOT: '/srv/mc' } })
+        .workspaceRoot,
+    ).toBe('/srv/mc');
+    expect(
+      resolveAgentConfig({
+        ...base,
+        argv: [...base.argv, '--workspace-root', '/data/mc'],
+        env: { MERGECREW_AGENT_WORKSPACE_ROOT: '/srv/mc' },
+      }).workspaceRoot,
+    ).toBe('/data/mc');
+  });
+
+  it('refuses a relative path', () => {
+    expect(() =>
+      resolveAgentConfig({ ...base, argv: [...base.argv, '--workspace-root', 'work'], env: {} }),
+    ).toThrow(/absolute/);
   });
 });
 

@@ -22,6 +22,26 @@
  * one-time exchange code (`mcx_…`) in place of a token. The poller
  * trades it for its token at startup (see `exchangeCodeForToken`).
  */
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Where a `docker`-driver agent keeps per-run workspaces by default.
+ * The sandbox containers it starts are created by the host's Docker
+ * daemon, which bind-mounts this path *from the host*. So when the
+ * agent itself runs in a container, the host directory must be mounted
+ * at the same path (`-v /var/lib/mergecrew-runner:/var/lib/mergecrew-runner`)
+ * or the sandbox sees an empty directory.
+ */
+export const DOCKER_WORKSPACE_ROOT = '/var/lib/mergecrew-runner';
+
+/** Default workspace root for an agent with this driver. */
+export function defaultWorkspaceRoot(driver: 'process' | 'docker'): string {
+  return driver === 'docker'
+    ? DOCKER_WORKSPACE_ROOT
+    : path.join(os.tmpdir(), 'mergecrew-runner-agent');
+}
+
 export interface AgentConfig {
   /**
    * One or more bearer tokens (one per org). Each token spawns its
@@ -41,6 +61,12 @@ export interface AgentConfig {
    * process simultaneously. Total in-flight = concurrency × tokens.length.
    */
   concurrency: number;
+  /**
+   * Directory for per-run workspaces (`--workspace-root` /
+   * MERGECREW_AGENT_WORKSPACE_ROOT). Defaults by driver, see
+   * `defaultWorkspaceRoot`.
+   */
+  workspaceRoot: string;
 }
 
 export interface ResolveArgs {
@@ -115,7 +141,13 @@ export function resolveAgentConfig({ argv, env, hostname }: ResolveArgs): AgentC
     1,
     Number(flagValue(argv, '--concurrency') ?? env.MERGECREW_AGENT_CONCURRENCY ?? '1'),
   );
-  return { tokens, apiUrl, name, driver: driverRaw, dryRun, concurrency };
+  const workspaceRoot =
+    flagValue(argv, '--workspace-root') ??
+    (env.MERGECREW_AGENT_WORKSPACE_ROOT?.trim() || defaultWorkspaceRoot(driverRaw));
+  if (!path.isAbsolute(workspaceRoot)) {
+    throw new Error(`invalid --workspace-root "${workspaceRoot}" — must be an absolute path`);
+  }
+  return { tokens, apiUrl, name, driver: driverRaw, dryRun, concurrency, workspaceRoot };
 }
 
 /**

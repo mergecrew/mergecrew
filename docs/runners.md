@@ -77,40 +77,50 @@ The runner holds its agent token and, while it runs a step, that step's signing 
 
 ### Requirements
 
-- Docker on 64-bit Linux or macOS. The image is published for `linux/amd64` and `linux/arm64`.
+- Docker on 64-bit Linux (macOS with Docker Desktop works with the changes noted below). The image is published for `linux/amd64` and `linux/arm64`.
 - Outbound HTTPS to your Mergecrew URL. No inbound ports.
 - CPU, memory and disk like a CI machine for your repo, per concurrent step.
 
 ### Connect a runner
 
 1. On **Settings → Runner profile**, choose **Your own runner (self-hosted)** and click **Save**.
-2. On **Settings → Agent tokens**, click **Enrol agent**, name the runner (for example `build-box-1`) and click **Issue token**. The page shows the full `docker run` command with the token filled in, **once**. Copy it now.
-3. Run it on your machine. It looks like this:
+2. On **Settings → Agent tokens**, click **Enrol agent**, name the runner (for example `build-box-1`) and click **Issue token**. The page shows the full setup commands with the token filled in, **once**. Copy them now.
+3. Run them on your machine. They look like this:
 
 ```sh
+sudo install -d -o 1000 -g 1000 /var/lib/mergecrew-runner
 docker run -d --restart unless-stopped \
   --name mergecrew-runner \
+  --group-add "$(stat -c %g /var/run/docker.sock)" \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/mergecrew-runner:/var/lib/mergecrew-runner \
   ghcr.io/mergecrew/runner-agent:latest \
     --token mca_<org>_<secret> \
     --api-url https://mergecrew.example.com \
-    --name build-box-1 \
-    --driver docker \
-    --concurrency 2
+    --name build-box-1
 ```
 
 Within about 30 seconds the runner logs `agent online` and shows an **online** badge on both settings pages. Runs for every project in the organization can now start.
 
-`--api-url` must be the address where the deployment's `/v1/` API is reachable from your machine.
+What the extra lines are for:
+
+- **`/var/lib/mergecrew-runner`** holds each run's checkout. The runner asks the host's Docker to start a sandbox container per step with the checkout mounted, and Docker mounts it _from the host_, so the directory must exist on the host at the same path as in the runner container. The runner's user (uid 1000) must own it. Use another directory with `--workspace-root` and the same `-v <dir>:<dir>` mount.
+- **`--group-add`** lets the runner's non-root user open the Docker socket by joining the socket's group. The runner doesn't run as root.
+
+If one of these is missing, the runner exits at startup with code 2 and logs `setup error:` with the fix. On Docker Desktop (macOS), `stat -c` doesn't work and `/var/lib` isn't shared with Docker: use `--group-add 0` and a directory under your home folder, mounted at the same path and passed with `--workspace-root`.
+
+`--api-url` must be the address where the deployment's `/v1/` API is reachable from your machine. The setup command shows `MERGECREW_PUBLIC_API_BASE_URL` when the deployment sets it, and otherwise the address you opened Mergecrew at (right when the reverse proxy routes `/v1/` to the API on the same host, as in [self-hosting](self-hosting.md)).
 
 To keep the token out of your shell history, use Docker Compose with an `.env` file:
 
 ```yaml
 # compose.yaml; .env holds MERGECREW_AGENT_TOKEN=mca_<org>_<secret>
+# and DOCKER_GID=<output of: stat -c %g /var/run/docker.sock>
 services:
   mergecrew-runner:
     image: ghcr.io/mergecrew/runner-agent:latest
     restart: unless-stopped
+    group_add: ['${DOCKER_GID}']
     environment:
       MERGECREW_AGENT_TOKEN: ${MERGECREW_AGENT_TOKEN}
       MERGECREW_API_URL: https://mergecrew.example.com
@@ -118,18 +128,22 @@ services:
       MERGECREW_AGENT_CONCURRENCY: '2'
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/mergecrew-runner:/var/lib/mergecrew-runner
 ```
 
 ### Runner options
 
-| Flag            | Environment variable                               | Default  | What it does                                                   |
-| --------------- | -------------------------------------------------- | -------- | -------------------------------------------------------------- |
-| `--token`       | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | required | Token from **Agent tokens**. Repeat for several organizations. |
-| `--api-url`     | `MERGECREW_API_URL`                                | required | Your Mergecrew URL.                                            |
-| `--name`        | `MERGECREW_AGENT_NAME`                             | hostname | Name shown in the settings.                                    |
-| `--driver`      | `MERGECREW_AGENT_DRIVER`                           | `docker` | `docker`: a container per step. `process`: no isolation.       |
-| `--concurrency` | `MERGECREW_AGENT_CONCURRENCY`                      | `1`      | Steps at once, per token.                                      |
-| `--dry-run`     | `MERGECREW_AGENT_DRY_RUN=1`                        | off      | Print the resolved config and exit.                            |
+| Flag               | Environment variable                               | Default        | What it does                                                   |
+| ------------------ | -------------------------------------------------- | -------------- | -------------------------------------------------------------- |
+| `--token`          | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | required       | Token from **Agent tokens**. Repeat for several organizations. |
+| `--api-url`        | `MERGECREW_API_URL`                                | required       | The deployment's API URL (where `/v1/` is served).             |
+| `--name`           | `MERGECREW_AGENT_NAME`                             | hostname       | Name shown in the settings.                                    |
+| `--driver`         | `MERGECREW_AGENT_DRIVER`                           | `docker`       | `docker`: a container per step. `process`: no isolation.       |
+| `--concurrency`    | `MERGECREW_AGENT_CONCURRENCY`                      | `1`            | Steps at once, per token.                                      |
+| `--workspace-root` | `MERGECREW_AGENT_WORKSPACE_ROOT`                   | see note below | Directory for each run's checkout.                             |
+| `--dry-run`        | `MERGECREW_AGENT_DRY_RUN=1`                        | off            | Print the resolved config and exit.                            |
+
+The workspace root defaults to `/var/lib/mergecrew-runner` with the `docker` driver (mount it from the host at the same path) and to a directory under the system temp dir with `process`.
 
 Use the `docker` driver. `process` runs commands directly in the runner container with no isolation; use it only on a disposable machine. Mounting the Docker socket gives the runner root-equivalent access to that host's Docker, so dedicate the machine to it.
 
@@ -137,10 +151,12 @@ Use the `docker` driver. `process` runs commands directly in the runner containe
 
 **Network.** The runner long-polls: idle requests stay open for up to 30 seconds. A proxy between the runner and Mergecrew needs an idle timeout of at least 35 seconds.
 
+**Exit codes.** `0` stopped, `1` unexpected error, `2` bad configuration or setup, `4` every token rejected.
+
 ### Day-to-day
 
 - **Status badge.** **online** if the runner checked in less than a minute ago, **idle** under five minutes, **offline** after that. **never seen** means the token was issued but never used.
-- **Revoke a token.** **Settings → Agent tokens → Revoke**. The runner gets `401` on its next request and stops polling with that token. Stop the container and issue a new token to reconnect.
+- **Revoke a token.** **Settings → Agent tokens → Revoke**. The runner gets `401` on its next request and stops polling with that token. Once none of its tokens works, it logs the reason, waits an hour and exits with code `4`, so `--restart unless-stopped` retries the dead token once an hour instead of every minute. Remove the container (`docker rm -f mergecrew-runner`) and start a new one with a new token to reconnect.
 - **Upgrade.** `docker pull ghcr.io/mergecrew/runner-agent:latest` and restart the container between runs; steps in flight on the old container fail. `:sha-<7>` tags pin a build.
 
 ### Limits (operators)
