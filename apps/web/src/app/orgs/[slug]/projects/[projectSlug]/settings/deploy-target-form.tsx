@@ -8,6 +8,7 @@ import {
   defaultConfigFor,
   type AdapterId,
 } from '@/components/deploy-target-forms';
+import { deployTargetNote, isKnownAdapter } from '@/lib/deploy-targets';
 import { upsertDeployTargetAction, deleteDeployTargetAction } from './settings-actions';
 
 type Kind = 'dev' | 'staging' | 'prod';
@@ -111,9 +112,12 @@ function KindRow({
   const [adapterId, setAdapterId] = useState<AdapterId>(
     isKnownAdapter(existing?.adapterId) ? (existing!.adapterId as AdapterId) : defaultAdapter,
   );
+  // A saved row on an adapter the picker no longer offers (Fly.io,
+  // Railway) starts from the default adapter's empty config.
   const [config, setConfig] = useState<Record<string, unknown>>(
-    existing?.config ?? defaultConfigFor(adapterId),
+    existing && isKnownAdapter(existing.adapterId) ? existing.config : defaultConfigFor(adapterId),
   );
+  const note = deployTargetNote(kind, existing?.adapterId);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -162,6 +166,8 @@ function KindRow({
         </div>
       </div>
 
+      {note && <p className="mt-2 text-xs text-muted">{note}</p>}
+
       {editing && (
         <div className="mt-3 space-y-3">
           {isWizard && baseBranch && (
@@ -199,8 +205,8 @@ function KindRow({
 
           {isWizard && (
             <p className="text-xs text-muted">
-              Already running a custom deploy pipeline (Vercel, Netlify, Render, Fly, AWS, direct
-              GitHub Actions)? You can switch adapter later in{' '}
+              Already running a custom deploy pipeline (Vercel, Netlify, Render, AWS, direct GitHub
+              Actions)? You can switch adapter later in{' '}
               <a className="underline" href={`/orgs/${slug}/projects/${projectSlug}/settings`}>
                 project settings
               </a>
@@ -239,7 +245,3 @@ function KindRow({
   );
 }
 
-const KNOWN_ADAPTERS = new Set<string>(ADAPTERS.map((a) => a.id));
-function isKnownAdapter(id: string | undefined): id is AdapterId {
-  return typeof id === 'string' && KNOWN_ADAPTERS.has(id);
-}

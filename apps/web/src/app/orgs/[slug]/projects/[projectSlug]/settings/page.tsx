@@ -354,7 +354,7 @@ export default async function ProjectSettings({
           id="deploy-targets"
           anchor="06 · DEPLOY TARGETS"
           title="Deploy targets"
-          desc="Where the runner promotes changesets. Each row picks an adapter (GitHub Actions, Vercel, …). The dev target drives the post-PR auto-deploy on each daily run; the prod target is the promotion destination."
+          desc="Where runs deploy changes. Each row picks an adapter (GitHub Actions, Vercel, …). Runs deploy the dev target after opening a PR; prod and staging rows are stored for reference only, and production ships through the promotion strategy below."
         >
           <DeployTargetForm slug={slug} projectSlug={projectSlug} initial={targets.items} />
         </Section>

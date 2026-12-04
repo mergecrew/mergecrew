@@ -297,7 +297,22 @@ describe('deploy adapters that use operator credentials', () => {
     process.env = { ...saved };
   });
 
-  it.each(['aws-direct', 'vercel', 'netlify', 'render', 'fly', 'railway'])(
+  it.each(['fly', 'railway'])(
+    'refuses %s for every org: runs never deploy through it',
+    async (adapterId) => {
+      process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;
+      const trusted = makeService(ORG_A, []);
+      await expect(
+        trusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: { appName: 'x' } }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("isn't supported by runs") });
+      await expect(
+        trusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: {} }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      expect(trusted.writes).toEqual([]);
+    },
+  );
+
+  it.each(['aws-direct', 'vercel', 'netlify', 'render'])(
     'refuses %s for an untrusted org and allows it for a trusted one',
     async (adapterId) => {
       process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;

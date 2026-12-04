@@ -7,3 +7,4 @@ export * from './railway.js';
 export * from './fly.js';
 export * from './aws-direct.js';
 export * from './external-ci.js';
+export * from './url-pattern.js';

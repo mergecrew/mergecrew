@@ -64,9 +64,23 @@ describe('ExternalCiProvider — conformance', () => {
     const target = makeTarget('external-ci', {
       urlPattern: 'https://${branch}.preview.example.com/${sha}',
     });
-    const url = await provider.resolveUrlForRef(target, 'abc1234');
-    // resolveUrlForRef only carries ref, not branch — branch interpolates to ''.
-    expect(url).toBe('https://.preview.example.com/abc1234');
+    const url = await provider.resolveUrlForRef(target, 'mergecrew/x', {
+      branch: 'mergecrew/x',
+      sha: 'abc1234',
+    });
+    expect(url).toBe('https://mergecrew/x.preview.example.com/abc1234');
+  });
+
+  it('resolveUrlForRef treats a bare ref as the SHA or the branch by its shape', async () => {
+    const target = makeTarget('external-ci', {
+      urlPattern: 'https://${branch}.preview.example.com/${sha}',
+    });
+    await expect(provider.resolveUrlForRef(target, 'abc1234')).resolves.toBe(
+      'https://.preview.example.com/abc1234',
+    );
+    await expect(provider.resolveUrlForRef(target, 'feature-x')).resolves.toBe(
+      'https://feature-x.preview.example.com/',
+    );
   });
 
   it('resolveUrlForRef returns null when no URL is configured', async () => {

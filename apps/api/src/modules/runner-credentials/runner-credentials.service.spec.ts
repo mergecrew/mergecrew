@@ -15,6 +15,26 @@ jest.mock('@mergecrew/adapters-vcs', () => ({ getGitHubAppCredentials: () => git
 jest.mock('../../common/github-providers', () => ({
   githubProviderForOrg: () => ({ getInstallationToken: (...args: unknown[]) => mintSpy(...args) }),
 }));
+const dispatchSpy = jest.fn(async (..._args: unknown[]) => ({ correlationInputSent: true }));
+const actionsProviderOrgs: string[] = [];
+jest.mock('../../common/github-actions-provider', () => ({
+  githubActionsProviderForOrg: (_prisma: unknown, org: string) => {
+    actionsProviderOrgs.push(org);
+    return { dispatch: (...args: unknown[]) => dispatchSpy(...args) };
+  },
+}));
+
+const ACTIONS_DEV_TARGET = {
+  id: 'dt-1',
+  adapterId: 'github-actions',
+  config: {
+    installationId: '777',
+    repoFullName: 'acme/app',
+    workflowFilename: 'deploy-dev.yml',
+    inputsTemplate: { branch: '${ref.branch}' },
+    urlResolution: 'pattern',
+  },
+};
 
 /** The step's current dispatch generation in these tests. */
 const GEN = 2;
@@ -51,15 +71,19 @@ function stepRow(overrides: Record<string, unknown> = {}, runStatus = 'running')
   };
 }
 
-function makeService(opts: { step?: any; repo?: any } = {}) {
+function makeService(opts: { step?: any; repo?: any; devTarget?: any; changeset?: any } = {}) {
   const step = opts.step === undefined ? stepRow() : opts.step;
   const repo =
     opts.repo === undefined
       ? { installationId: '777', repoId: '1234', repoFullName: 'acme/app', vcsProvider: 'github' }
       : opts.repo;
+  const devTarget = opts.devTarget === undefined ? null : opts.devTarget;
+  const changeset = opts.changeset === undefined ? { id: 'cs-1' } : opts.changeset;
   const tx = {
     agentStep: { findUnique: jest.fn(async () => step) },
     connectedRepo: { findFirst: jest.fn(async () => repo) },
+    deployTarget: { findFirst: jest.fn(async () => devTarget) },
+    changeset: { findFirst: jest.fn(async () => changeset) },
     llmProvider: {
       findMany: jest.fn(async () => [
         { id: 'p1', credentialCiphertext: Buffer.from('enc:sk-1') },
@@ -95,6 +119,8 @@ describe('RunnerCredentialsService', () => {
     process.env.MERGECREW_STEP_CREDENTIAL_KEY = KEY;
     githubApp.current = { appId: '1', privateKey: 'pem' };
     mintSpy.mockClear();
+    dispatchSpy.mockClear();
+    actionsProviderOrgs.length = 0;
   });
   afterEach(() => {
     process.env = { ...prevEnv };
@@ -312,6 +338,129 @@ describe('RunnerCredentialsService', () => {
           permissions: { contents: 'read' },
         }),
       ).rejects.toMatchObject({ response: { code: 'REPO_NOT_CONNECTED' } });
+    });
+
+    it('adds Actions and Deployments read when the dev target is GitHub Actions on the connected repo', async () => {
+      const { svc } = makeService({ devTarget: ACTIONS_DEV_TARGET });
+      await expect(
+        svc.installationToken(claims, {
+          installationId: '777',
+          repositoryNames: ['app'],
+          permissions: { actions: 'read', deployments: 'read', metadata: 'read' },
+        }),
+      ).resolves.toEqual({ token: 'ghs_scoped' });
+      expect(mintSpy).toHaveBeenCalledWith('777', {
+        repoFullName: 'acme/app',
+        permissions: { actions: 'read', deployments: 'read', metadata: 'read' },
+      });
+    });
+
+    it.each([
+      ['Actions write', ACTIONS_DEV_TARGET, { actions: 'write' }],
+      ['Deployments write', ACTIONS_DEV_TARGET, { deployments: 'write' }],
+      ['another adapter', { ...ACTIONS_DEV_TARGET, adapterId: 'external-ci' }, { actions: 'read' }],
+      [
+        'a target on another repo',
+        {
+          ...ACTIONS_DEV_TARGET,
+          config: { ...ACTIONS_DEV_TARGET.config, repoFullName: 'acme/infra' },
+        },
+        { actions: 'read' },
+      ],
+      [
+        'a target on another installation',
+        { ...ACTIONS_DEV_TARGET, config: { ...ACTIONS_DEV_TARGET.config, installationId: '888' } },
+        { actions: 'read' },
+      ],
+    ])('still refuses Actions access with %s', async (_label, devTarget, permissions) => {
+      const { svc } = makeService({ devTarget });
+      await expect(
+        svc.installationToken(claims, {
+          installationId: '777',
+          repositoryIds: [1234],
+          permissions,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'PERMISSION_NOT_ALLOWED' } });
+      expect(mintSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deployDispatch', () => {
+    const claims = {
+      stepId: STEP,
+      organizationId: ORG,
+      projectId: PROJECT,
+      generation: GEN,
+      expiresAt: Date.now() + 60_000,
+    };
+    const input = { branch: 'mergecrew/fix-1', sha: 'a'.repeat(40), correlationId: 'cs-1-123' };
+
+    it('dispatches the stored dev target for a changeset branch, bound to the step’s org', async () => {
+      const { svc, tx, logger } = makeService({ devTarget: ACTIONS_DEV_TARGET });
+      await expect(svc.deployDispatch(claims, input)).resolves.toEqual({
+        correlationInputSent: true,
+      });
+      expect(actionsProviderOrgs).toEqual([ORG]);
+      expect(dispatchSpy).toHaveBeenCalledWith(
+        {
+          id: 'dt-1',
+          kind: 'dev',
+          adapterId: 'github-actions',
+          config: ACTIONS_DEV_TARGET.config,
+        },
+        input,
+      );
+      expect(tx.changeset.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { projectId: PROJECT, branch: 'mergecrew/fix-1', prNumber: { not: null } },
+        }),
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        'runner deploy dispatched',
+        expect.objectContaining({ event: 'runner.deploy_dispatched', deployTargetId: 'dt-1' }),
+      );
+    });
+
+    it.each([
+      ['no dev target', { devTarget: null }, 'DEPLOY_TARGET_NOT_DISPATCHABLE'],
+      [
+        'an observe-mode target',
+        {
+          devTarget: {
+            ...ACTIONS_DEV_TARGET,
+            config: { ...ACTIONS_DEV_TARGET.config, triggerMode: 'observe' },
+          },
+        },
+        'DEPLOY_TARGET_NOT_DISPATCHABLE',
+      ],
+      [
+        'a target on another repo',
+        {
+          devTarget: {
+            ...ACTIONS_DEV_TARGET,
+            config: { ...ACTIONS_DEV_TARGET.config, repoFullName: 'acme/infra' },
+          },
+        },
+        'DEPLOY_TARGET_NOT_DISPATCHABLE',
+      ],
+      [
+        'a branch that is not a changeset with a PR',
+        { devTarget: ACTIONS_DEV_TARGET, changeset: null },
+        'BRANCH_NOT_A_CHANGESET',
+      ],
+      ['no connected repo', { devTarget: ACTIONS_DEV_TARGET, repo: null }, 'REPO_NOT_CONNECTED'],
+    ])('refuses %s', async (_label, opts, code) => {
+      const { svc } = makeService(opts as any);
+      await expect(svc.deployDispatch(claims, input)).rejects.toMatchObject({
+        response: { code },
+      });
+      expect(dispatchSpy).not.toHaveBeenCalled();
+    });
+
+    it('is unavailable when the API has no GitHub App', async () => {
+      githubApp.current = null;
+      const { svc } = makeService({ devTarget: ACTIONS_DEV_TARGET });
+      await expect(svc.deployDispatch(claims, input)).rejects.toMatchObject({ status: 503 });
     });
   });
 });

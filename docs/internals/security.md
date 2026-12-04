@@ -108,6 +108,10 @@ sequenceDiagram
         R->>P: exec build or test command
         P->>S: exec
     end
+    opt PR opened and the dev target is a GitHub Actions dispatch workflow
+        R->>A: POST /v1/runner/steps/:id/deploy-dispatch
+        A-->>R: workflow started on the changeset branch
+    end
     R->>P: remove sandbox (always, also on error)
     R->>O: orchestrator.step-reply
 ```
@@ -125,10 +129,11 @@ The driver also checks its own arguments against a flag allowlist before calling
 
 ### Step credentials
 
-The production runner holds no key that unlocks other tenants' data: no `KMS_MASTER_KEY`, no GitHub App private key. For each dispatch of a step, the orchestrator signs a credential, `mcs1.<claims>.<HMAC-SHA256>`, with the step, org and project ids, the dispatch generation and an expiry: the step's maximum lifetime plus 30 minutes, never more than 12 hours ([`packages/db/src/step-credential.ts`](../../packages/db/src/step-credential.ts)). The runner presents it to two routes ([`apps/api/src/modules/runner-credentials`](../../apps/api/src/modules/runner-credentials/)):
+The production runner holds no key that unlocks other tenants' data: no `KMS_MASTER_KEY`, no GitHub App private key. For each dispatch of a step, the orchestrator signs a credential, `mcs1.<claims>.<HMAC-SHA256>`, with the step, org and project ids, the dispatch generation and an expiry: the step's maximum lifetime plus 30 minutes, never more than 12 hours ([`packages/db/src/step-credential.ts`](../../packages/db/src/step-credential.ts)). The runner presents it to three routes ([`apps/api/src/modules/runner-credentials`](../../apps/api/src/modules/runner-credentials/)):
 
 - `POST /v1/runner/steps/:stepId/credentials` returns the org's LLM keys and the project's tracker tokens.
-- `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub token for the project's connected repository only, with no `actions`, `workflows` or administration permission.
+- `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub token for the project's connected repository only, with no `workflows` or administration permission and no write access to Actions. When the project's dev deploy target is a GitHub Actions workflow on that repository, the token may also read Actions and Deployments, so the runner can follow the deploy run and read its URL.
+- `POST /v1/runner/steps/:stepId/deploy-dispatch` starts the project's GitHub Actions dev deploy workflow. The API takes the workflow, inputs template and repository from the stored dev target; the runner only names the branch, which must belong to one of the project's changesets with a pull request, plus the head commit and a correlation id. A step can't start any other workflow.
 
 The API reads the step on every call, so the credential stops working as soon as the step or its run ends, or the step is dispatched again. Issued secrets are logged by name and count, never value. Secrets stay in the runner's memory, and the clone token reaches `git` as a per-call header, never in `.git/config`. See [ADR-0010](../adrs/0010-step-scoped-credentials.md).
 

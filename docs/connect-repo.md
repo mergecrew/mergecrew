@@ -36,6 +36,7 @@ Repository permissions:
 | Issues        | Read & write | GitHub Issues as the task backlog                                   |
 | Checks        | Read-only    | Reading CI results on PRs                                           |
 | Actions       | Read & write | The GitHub Actions deploy adapter and the manual-workflow promotion |
+| Deployments   | Read-only    | Optional: dev URLs from `workflow_output` (see below)               |
 | Metadata      | Read-only    | Set automatically                                                   |
 | Workflows     | No access    | Leave it off, so agent pushes can't change `.github/workflows/`     |
 
@@ -104,7 +105,9 @@ More in [troubleshooting](troubleshooting.md).
 
 A deploy target tells Mergecrew where a project's changes go. The **dev** target is the one runs use: after an agent opens a PR, Mergecrew triggers or looks up the dev deploy for that PR's branch and records the URL on the change, so QA, design review and smoke checks have something to look at. Production isn't deployed through a target. It's shipped by the [promotion strategy](#promotion-strategy) after a human approves the digest.
 
-Set targets in **Project → Settings → Deploy targets**. The wizard starts you on **External CI/CD** with just a URL; switch adapters later in settings. A project has at most one target per kind (`dev`, `staging`, `prod`); only `dev` is used by runs today.
+Set targets in **Project → Settings → Deploy targets**. The wizard starts you on **External CI/CD** with just a URL; switch adapters later in settings. A project has at most one target per kind (`dev`, `staging`, `prod`). Runs only deploy the `dev` target; `staging` and `prod` rows are stored for reference and nothing deploys them.
+
+After triggering a dev deploy, the run follows it for up to `MERGECREW_DEV_DEPLOY_WAIT_MS` (runner env, default 10 minutes, `0` to only check once) and records the deploy's status (`success`, `failed`, `cancelled`, or the last status seen) and URL on the change.
 
 Mergecrew won't auto-deploy a change that touches CI or deploy workflows, Dockerfiles or infrastructure code. Those changes wait for a human.
 
@@ -118,7 +121,7 @@ Mergecrew won't auto-deploy a change that touches CI or deploy workflows, Docker
 | Vercel, Netlify, Render     | The provider builds from your Git repo                          | Operator token on the runner           |
 | AWS (direct SDK)            | Lambda, ECS or S3 + CloudFront updated by API call              | Operator AWS credentials on the runner |
 
-Vercel, Netlify, Render and AWS use credentials the operator sets on the runner (`VERCEL_TOKEN`, `NETLIFY_TOKEN`, `RENDER_TOKEN`, the `AWS_*` variables), not per-org secrets. So only orgs the operator trusts (`MERGECREW_TRUSTED_ORG_IDS` / `MERGECREW_OWNER_ORG_ID`) can save them; everyone else uses External CI/CD or GitHub Actions. Fly.io and Railway appear in the picker, but runs don't deploy through them yet.
+Vercel, Netlify, Render and AWS use credentials the operator sets on the runner (`VERCEL_TOKEN`, `NETLIFY_TOKEN`, `RENDER_TOKEN`, the `AWS_*` variables), not per-org secrets. So only orgs the operator trusts (`MERGECREW_TRUSTED_ORG_IDS` / `MERGECREW_OWNER_ORG_ID`) can save them; everyone else uses External CI/CD or GitHub Actions. Fly.io and Railway aren't offered: runs can't deploy through them, so deploy those platforms from a GitHub Actions workflow or your own CI. A Fly.io or Railway target saved earlier still shows in settings, runs skip it with a log line, and saving it needs another adapter.
 
 When in doubt, start with External CI/CD and move to a richer adapter later.
 
@@ -132,7 +135,7 @@ Your pipeline (GitHub Actions, GitLab CI, Jenkins, anything) deploys on merge to
 
 ### GitHub Actions: push-triggered dev, manual prod gate
 
-This is the common shape for a container service (ECS, Kubernetes, Fly via CI): pushing a branch runs `deploy-dev.yml`, and production is a separate `workflow_dispatch` workflow a person approves.
+This is the common shape for a container service (ECS, Kubernetes, Fly.io via CI): pushing a branch runs `deploy-dev.yml`, and production is a separate `workflow_dispatch` workflow a person approves.
 
 Dev target in `observe` mode. Mergecrew doesn't start anything; it waits up to `observeFindTimeoutMs` (default 60 s) for your workflow's run on the agent's branch to appear, and fails with a clear message if none does.
 
@@ -151,18 +154,32 @@ Dev target in `observe` mode. Mergecrew doesn't start anything; it waits up to `
 }
 ```
 
-Use `"urlResolution": "fixed"` with `"urlFixed": "https://dev.example.com"` when every change lands on one dev URL. `${branch}` is inserted as-is, so make sure your preview hosts can handle branch names.
+Use `"urlResolution": "fixed"` with `"urlFixed": "https://dev.example.com"` when every change lands on one dev URL. In a pattern, `${branch}` is the PR branch, inserted as-is (so make sure your preview hosts can handle branch names), and `${sha}` is its head commit. External CI/CD's `urlPattern` takes the same placeholders.
+
+With `"urlResolution": "workflow_output"`, Mergecrew reads the URL your deploy job reports as its environment URL. GitHub records it as a deployment for the run's commit; this needs the App's **Deployments: Read** permission. If Mergecrew can't read it, the runner logs a warning and the change gets no URL.
+
+```yaml
+jobs:
+  deploy:
+    environment:
+      name: dev
+      url: ${{ steps.deploy.outputs.url }}
+```
 
 For the prod gate, set the promotion strategy to [release branch + manual workflow](#release-branch--manual-workflow) and point it at `deploy-prod.yml`. Mergecrew only dispatches it when someone clicks **Promote** in the digest.
 
-If you'd rather have Mergecrew start the dev deploy too, use `"triggerMode": "dispatch"`. The workflow needs `on: workflow_dispatch` with an input named `mergecrew_correlation_id` (Mergecrew always sends it), plus any inputs you template:
+If you'd rather have Mergecrew start the dev deploy too, use `"triggerMode": "dispatch"`. The workflow needs `on: workflow_dispatch` with any inputs you template. `${ref.branch}` is the PR branch and `${ref.sha}` its head commit:
 
 ```json
 "triggerMode": "dispatch",
-"inputsTemplate": { "branch": "${ref.branch}" }
+"inputsTemplate": { "branch": "${ref.branch}", "sha": "${ref.sha}" }
 ```
 
-The installation must be bound to your org, and the onboarding smoke test in **Settings → Onboarding smoke test** works with this adapter only. In the production Compose setup the runner doesn't hold the GitHub App key, so GitHub Actions targets don't fire from runs there yet; the smoke test, which runs on the API, does.
+Also declare an input named `mergecrew_correlation_id` and put its value in a job name, so Mergecrew can tell its run apart from others on the same branch. If the workflow doesn't declare it, GitHub rejects the input; Mergecrew then dispatches again without it, logs a warning, and picks the newest dispatched run on the branch.
+
+The installation must be bound to your org, and the onboarding smoke test in **Settings → Onboarding smoke test** works with this adapter only.
+
+In the production Compose setup the runner doesn't hold the GitHub App key. There the API starts the dispatch workflow for the runner (only the stored dev workflow, only on a changeset branch with a PR) and the runner gets a read-only Actions token to follow the run. This only covers the project's connected repository: a target whose workflow lives in another repository is skipped by runs there.
 
 ### Vercel
 
@@ -203,7 +220,7 @@ Netlify's `siteId` is the API ID under **Site configuration → Site details**, 
 
 ### If a deploy doesn't happen
 
-Check the runner logs for the project. They say when a target was skipped: the adapter isn't available to the org, the provider token isn't set, or the GitHub installation isn't bound to the org. A target disabled because its installation changed stays off until you save it again in settings.
+Check the runner logs for the project. A skipped target logs `dev deploy disabled:` with the reason: the adapter isn't available to the org, the provider token isn't set, the GitHub installation isn't bound to the org, the workflow is in another repository than the connected one, or runs don't support the adapter. A target disabled because its installation changed stays off until you save it again in settings.
 
 ## Promotion strategy
 
