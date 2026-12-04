@@ -88,12 +88,15 @@ flowchart TB
 
 ### Step credentials
 
-The orchestrator signs a credential for every step it dispatches to the built-in runner: `mcs1.<claims>.<HMAC-SHA256>` with the step, org and project ids and an expiry of at most 24 hours, keyed by `MERGECREW_STEP_CREDENTIAL_KEY` (`packages/db/src/step-credential.ts`). The runner presents it to two API routes (`apps/api/src/modules/runner-credentials/`):
+The orchestrator signs a credential for every dispatch of a step: `mcs1.<claims>.<HMAC-SHA256>` with the step, org and project ids, the dispatch generation and an expiry, keyed by `MERGECREW_STEP_CREDENTIAL_KEY` (`packages/db/src/step-credential.ts`). The expiry is the step's own max lifetime plus 30 minutes: `RUNNER_SANDBOX_MAX_LIFETIME` (default 6 h) on the built-in runner, `RUNNER_REMOTE_STEP_MAX_MS` (default 1 h) on a bring-your-own runner, and never more than 12 hours, counted from dispatch. The runner presents it to two API routes (`apps/api/src/modules/runner-credentials/`):
 
 - `POST /v1/runner/steps/:stepId/credentials` returns the org's LLM provider keys, the project's `TRACKER_TOKEN` and `ERROR_TRACKER_TOKEN`, and the GitHub Actions runner token when the org uses that profile.
-- `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub installation token for the project's connected repository only. Allowed permissions are contents, pull requests, issues, metadata, checks, statuses and actions; `workflows` and administration are refused.
+- `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub installation token for the project's connected repository only. Allowed permissions are contents, pull requests, issues, metadata, checks and statuses; `actions`, `workflows` and administration are refused.
 
-The API accepts a credential only if the signature and expiry are valid, the step in the path matches the one signed, and that step is still `pending` or `running` in the signed org and project. Each issue is logged as `runner.credentials_issued` or `runner.installation_token_issued`, with counts and names, never values. Design: [ADR-0010](../adrs/0010-step-scoped-credentials.md).
+The API accepts a credential only if the signature and expiry are valid, the step in the path matches the one signed, and that step is still `pending` or `running` in the signed org and project. It reads the step on every call, so the credential stops working:
+
+- as soon as the step is completed, failed or cancelled, or its run is done, failed or cancelled;
+- as soon as the step is dispatched again. Each dispatch (the first one, a heartbeat re-dispatch, a resume) bumps the step's `credential_generation` and signs the new value; the API only accepts the current one. Each issue is logged as `runner.credentials_issued` or `runner.installation_token_issued`, with counts and names, never values. Design: [ADR-0010](../adrs/0010-step-scoped-credentials.md).
 
 ## Code execution sandboxing
 

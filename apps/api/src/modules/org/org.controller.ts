@@ -191,11 +191,12 @@ export class OrgController {
   }
 
   /**
-   * The org's monthly spend limit (#888): the limit in force
-   * (`monthlySpendCapUsd`, null = turned off), where it comes from
-   * (`limitSource`: default / custom / off), month-to-date spend, whether
-   * it's reached (`exceeded`, with the product `message`) and the
-   * forecast. Any member can read it.
+   * The org's monthly spend limit (#888): the org's own limit as the PATCH
+   * takes it (`monthlySpendCapUsd`, null = the default), whether it's
+   * turned off (`unlimited`), the limit in force (`limitUsd`, null when
+   * off) and where it comes from (`limitSource`: default / custom / off),
+   * month-to-date spend, whether it's reached (`exceeded`, with the
+   * product `message`) and the forecast. Any member can read it.
    */
   @Get('orgs/:slug/spend-cap')
   @UseGuards(RoleGuard)

@@ -19,7 +19,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue, QueueEvents } from 'bullmq';
 import pino from 'pino';
-import { buildClientForUrl } from '@mergecrew/db';
+import { buildClientForUrl, stepCredentialKey, verifyStepCredential } from '@mergecrew/db';
 import { HeartbeatSweeper } from '../src/heartbeat-sweeper.js';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { integrationEnv } from './integration-env.js';
@@ -177,6 +177,45 @@ env.describe('HeartbeatSweeper', () => {
     expect(ageMs).toBeLessThan(5_000);
 
     await events.close();
+  });
+
+  it('a re-dispatch issues a credential for a new generation, revoking the old one', async () => {
+    const prevKey = process.env.MERGECREW_STEP_CREDENTIAL_KEY;
+    process.env.MERGECREW_STEP_CREDENTIAL_KEY = 'h'.repeat(40);
+    try {
+      const seed = await seedRunningStep({ slug: 'gen', attempt: 1, heartbeatAgeMs: 120_000 });
+      seeds.push(seed);
+      await prisma.agentStep.update({
+        where: { id: seed.stepId },
+        data: { credentialGeneration: 1 },
+      });
+
+      const sweeper = new HeartbeatSweeper({
+        runnerQueue,
+        eventlog: eventlogStub,
+        logger: pino({ level: 'silent' }),
+      });
+      await (sweeper as any).tick();
+
+      const step = await prisma.agentStep.findUnique({ where: { id: seed.stepId } });
+      expect(step?.credentialGeneration).toBe(2);
+      const jobs = await runnerQueue.getJobs(['waiting', 'delayed', 'active', 'completed']);
+      const job = jobs.find((j) => j.data?.stepId === seed.stepId);
+      expect(job).toBeDefined();
+      const claims = verifyStepCredential(job!.data.stepCredential, stepCredentialKey()!);
+      expect(claims).toMatchObject({
+        stepId: seed.stepId,
+        organizationId: seed.organizationId,
+        projectId: seed.projectId,
+        generation: 2,
+      });
+      // Bound to the built-in runner's step lifetime (6 h) plus the margin.
+      expect(claims.expiresAt - Date.now()).toBeLessThanOrEqual(6.5 * 60 * 60 * 1000);
+      expect(claims.expiresAt - Date.now()).toBeGreaterThan(6 * 60 * 60 * 1000);
+    } finally {
+      if (prevKey === undefined) delete process.env.MERGECREW_STEP_CREDENTIAL_KEY;
+      else process.env.MERGECREW_STEP_CREDENTIAL_KEY = prevKey;
+    }
   });
 
   it('marks the step failed once attempts exceed maxAttempts', async () => {

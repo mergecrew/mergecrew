@@ -6,6 +6,7 @@ import {
   evaluateStoredRunReadiness,
   firstRunBlockerMessage,
   llmRoutable,
+  RUN_BLOCKER_CODES,
   type RunReadinessFacts,
 } from '../src/run-readiness.js';
 
@@ -39,6 +40,50 @@ function ready(): RunReadinessFacts {
 }
 
 const codes = (f: RunReadinessFacts) => evaluateRunReadiness(f).blockers.map((b) => b.code);
+
+describe('RUN_BLOCKER_CODES', () => {
+  it('lists the codes in the order evaluateRunReadiness reports them', () => {
+    // Every blocker at once, picking each alternative of the mutually
+    // exclusive runner / LLM / repo checks in turn.
+    const runners: RunReadinessFacts['runner'][] = [
+      { kind: 'none', trustedForBuiltin: false, checkedInAgents: 0 },
+      { kind: 'instance_builtin', trustedForBuiltin: false, checkedInAgents: 0 },
+      { kind: 'mystery', trustedForBuiltin: false, checkedInAgents: 0 },
+      { kind: 'agent', trustedForBuiltin: false, checkedInAgents: 0 },
+    ];
+    const llms: RunReadinessFacts['llm'][] = [
+      { required: true, providers: [], profiles: [] },
+      { required: true, providers: [{ ...PROVIDER, hasCredential: false }], profiles: [] },
+      { required: true, providers: [PROVIDER], profiles: [{ preferenceOrder: ['other/x'] }] },
+    ];
+    const seen = new Set<string>();
+    for (const runner of runners) {
+      for (const llm of llms) {
+        for (const repoConnected of [false, true]) {
+          const f = ready();
+          f.org = { runsPausedAt: new Date(), runsPauseReason: null };
+          f.runner = runner;
+          f.llm = llm;
+          f.spendLimit = { reached: true };
+          f.project = {
+            demoReadOnly: true,
+            runsPausedAt: new Date(),
+            runsPauseReason: null,
+            repoConnected,
+            repoDisabled: true,
+            hasDevTarget: false,
+            hasLifecycle: false,
+          };
+          const got = codes(f);
+          got.forEach((c) => seen.add(c));
+          const order = got.map((c) => RUN_BLOCKER_CODES.indexOf(c));
+          expect(order, got.join(', ')).toEqual([...order].sort((a, b) => a - b));
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual([...RUN_BLOCKER_CODES].sort());
+  });
+});
 
 describe('evaluateRunReadiness', () => {
   it('a fully set-up project is active and runnable', () => {

@@ -119,10 +119,6 @@ const ALLOWLIST_UNREAD = new Map([
     'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
   ],
   [
-    'RUNNER_SANDBOX_MAX_LIFETIME',
-    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
-  ],
-  [
     'RUNNER_SANDBOX_MAX_DISK',
     'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
   ],

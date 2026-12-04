@@ -57,6 +57,7 @@ function makeService(intent: { id: string; body: string; status: string } | null
         runsPauseReason: null,
         monthlySpendCapUsd: null,
         monthlySpendCapDisabledAt: null,
+        monthlySpendCapSetAt: null,
       }),
     },
     llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: 0 } }) },
@@ -183,6 +184,9 @@ describe('RunService.runNow with options', () => {
           ...orgPause,
           monthlySpendCapUsd: opts.spendLimitUsd ?? null,
           monthlySpendCapDisabledAt: null,
+          // A limit the test sets stands for one an admin set.
+          monthlySpendCapSetAt:
+            opts.spendLimitUsd == null ? null : new Date('2026-12-01T00:00:00Z'),
         }),
       },
       llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: opts.monthToDateUsd ?? 0 } }) },

@@ -34,11 +34,14 @@ interface BudgetInfo {
 }
 
 interface SpendCapInfo {
-  /** The limit in force; null when an admin turned it off. */
+  /** The org's own limit, as the PATCH takes it; null = the default. */
   monthlySpendCapUsd: number | null;
+  /** The limit is turned off. */
+  unlimited?: boolean;
+  /** The limit in force; null when an admin turned it off. */
+  limitUsd: number | null;
   limitSource?: 'default' | 'custom' | 'off';
   defaultMonthlySpendCapUsd?: number;
-  customMonthlySpendCapUsd?: number | null;
   message?: string | null;
   resetsAt?: string;
   monthToDateUsd: number;
@@ -201,8 +204,8 @@ export default async function OrgSettingsPage({
   const defaultMonthlyCap = spendCap.defaultMonthlySpendCapUsd ?? 100;
   const limitOff = spendCap.limitSource === 'off';
   const monthlyPct =
-    spendCap.monthlySpendCapUsd && spendCap.monthlySpendCapUsd > 0
-      ? Math.min(100, (spendCap.monthToDateUsd / spendCap.monthlySpendCapUsd) * 100)
+    spendCap.limitUsd && spendCap.limitUsd > 0
+      ? Math.min(100, (spendCap.monthToDateUsd / spendCap.limitUsd) * 100)
       : 0;
   // MFA is recommended for admin/owner accounts but not enforced (see
   // RoleGuard). Surface a passive nudge for admins who haven't enrolled.
@@ -661,9 +664,9 @@ export default async function OrgSettingsPage({
               <Stat
                 label="Limit"
                 value={
-                  spendCap.monthlySpendCapUsd === null
+                  spendCap.limitUsd === null
                     ? 'Off'
-                    : `$${spendCap.monthlySpendCapUsd.toFixed(2)}${
+                    : `$${spendCap.limitUsd.toFixed(2)}${
                         spendCap.limitSource === 'default' ? ' (default)' : ''
                       }`
                 }
@@ -677,7 +680,7 @@ export default async function OrgSettingsPage({
                 }
               />
             </div>
-            {spendCap.monthlySpendCapUsd !== null && (
+            {spendCap.limitUsd !== null && (
               <div className="mt-3 h-1.5 w-full overflow-hidden bg-bg-2">
                 <div
                   className={
@@ -710,15 +713,11 @@ export default async function OrgSettingsPage({
                 tone={spendCap.projectionExceedsCap ? 'energy' : undefined}
               />
             </div>
-            {spendCap.projectionExceedsCap && !spendCap.exceeded && spendCap.monthlySpendCapUsd !== null && (
+            {spendCap.projectionExceedsCap && !spendCap.exceeded && spendCap.limitUsd !== null && (
               <div className="mt-3 border border-warn bg-warn/20 p-3 text-[12.5px] text-ink">
                 <strong>
                   On track to exceed the limit by ~$
-                  {Math.max(
-                    0,
-                    spendCap.projectedMonthEndUsd - spendCap.monthlySpendCapUsd,
-                  ).toFixed(2)}
-                  .
+                  {Math.max(0, spendCap.projectedMonthEndUsd - spendCap.limitUsd).toFixed(2)}.
                 </strong>{' '}
                 At the current 7-day pace
                 {spendCap.daysToCapExceedance != null && (
@@ -745,7 +744,9 @@ export default async function OrgSettingsPage({
                       min="0"
                       required
                       name="monthlySpendCapUsd"
-                      defaultValue={spendCap.customMonthlySpendCapUsd ?? spendCap.monthlySpendCapUsd ?? defaultMonthlyCap}
+                      defaultValue={
+                        spendCap.monthlySpendCapUsd ?? spendCap.limitUsd ?? defaultMonthlyCap
+                      }
                       className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
                     />
                   </label>

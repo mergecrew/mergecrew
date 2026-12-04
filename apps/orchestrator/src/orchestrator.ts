@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import {
   ORG_SPEND_LIMIT_REACHED,
-  mintStepCredential,
+  issueStepCredential,
   orgSpendLimitStatus,
   spendLimitReachedMessage,
   withTenant,
@@ -166,14 +166,22 @@ export class Orchestrator {
     // Step-scoped credential for the supervisor only (see
     // @mergecrew/db step-credential): the runner trades it with the API
     // for this step's secrets and GitHub tokens. Never put it in the BYO
-    // agent's claim below.
-    const stepCredential = mintStepCredential({
-      stepId: args.stepId,
-      organizationId: args.organizationId,
-      projectId: args.projectId,
-    });
+    // agent's claim below. Issuing it bumps the step's credential
+    // generation, so the credential of any earlier dispatch of this step
+    // stops working. It lives for the step's max lifetime on this kind of
+    // runner plus a margin.
+    const issueCredential = (executor: 'local' | 'remote') =>
+      withTenant(args.organizationId, (tx) =>
+        issueStepCredential(tx, {
+          stepId: args.stepId,
+          organizationId: args.organizationId,
+          projectId: args.projectId,
+          executor,
+        }),
+      );
 
     if (kind === 'instance_builtin') {
+      const stepCredential = await issueCredential('local');
       this.deps.logger.info(
         { organizationId: args.organizationId, kind, queue: 'runner.step.instance' },
         'runner.profile_dispatch',
@@ -223,6 +231,7 @@ export class Orchestrator {
         },
         'runner.profile_dispatch',
       );
+      const stepCredential = await issueCredential('remote');
       await this.deps.connection.lpush(agentKey, JSON.stringify(payload));
       await this.runnerInstance.add(
         'step',

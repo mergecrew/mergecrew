@@ -98,6 +98,8 @@ export {
 export {
   DEFAULT_MONTHLY_SPEND_LIMIT_USD,
   ORG_SPEND_LIMIT_REACHED,
+  ORG_SPEND_LIMIT_SELECT,
+  customMonthlySpendLimit,
   effectiveMonthlySpendLimit,
   spendLimitStatus,
   orgMonthToDateSpendUsd,
@@ -119,11 +121,16 @@ export { seedModelPrices, type PriceSeedClient, type PriceSeedResult } from './m
 export {
   STEP_CREDENTIAL_KEY_ENV,
   STEP_CREDENTIAL_PREFIX,
-  STEP_CREDENTIAL_TTL_MS,
+  STEP_CREDENTIAL_MARGIN_MS,
+  STEP_CREDENTIAL_MAX_TTL_MS,
   StepCredentialError,
+  issueStepCredential,
+  maxStepCredentialTtlMs,
   mintStepCredential,
   signStepCredential,
   stepCredentialKey,
+  stepCredentialTtlMs,
+  stepMaxLifetimeMs,
   verifyStepCredential,
   type StepCredentialClaims,
 } from './step-credential.js';

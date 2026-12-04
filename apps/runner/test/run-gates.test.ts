@@ -477,8 +477,15 @@ describe.skipIf(!hasDb)('org monthly spend limit', () => {
   it('a custom limit applies, and only turning it off removes it', async () => {
     const s = await seed('org-limit-custom');
     await invocation(s, 30);
-    await prisma.organization.update({ where: { id: s.organizationId }, data: { monthlySpendCapUsd: 25 } });
-    expect(await loadOrgSpendLimit(s.organizationId)).toMatchObject({ limitUsd: 25, source: 'custom', reached: true });
+    await prisma.organization.update({
+      where: { id: s.organizationId },
+      data: { monthlySpendCapUsd: 25, monthlySpendCapSetAt: new Date() },
+    });
+    expect(await loadOrgSpendLimit(s.organizationId)).toMatchObject({
+      limitUsd: 25,
+      source: 'custom',
+      reached: true,
+    });
     await prisma.organization.update({
       where: { id: s.organizationId },
       data: { monthlySpendCapDisabledAt: new Date() },

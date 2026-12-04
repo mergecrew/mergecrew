@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import type { Queue } from 'bullmq';
-import { mintStepCredential, withSystem, withTenant } from '@mergecrew/db';
+import { issueStepCredential, withSystem, withTenant } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { effectiveRunnerKind } from './runner-trust.js';
 
@@ -249,13 +249,15 @@ export class HeartbeatSweeper {
     // Re-dispatch. We DON'T flip status back to 'pending' first —
     // runner.runStep does that itself by writing 'running' on entry. We just
     // refresh the heartbeat timestamp so the next sweep doesn't immediately
-    // re-trigger before the new runner picks the job up.
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
+    // re-trigger before the new runner picks the job up, and issue the new
+    // dispatch's step credential, which revokes the previous dispatch's.
+    const stepCredential = await withTenant(organizationId, async (tx) => {
+      await tx.agentStep.update({
         where: { id: stepId },
         data: { heartbeatAt: new Date() },
-      }),
-    );
+      });
+      return issueStepCredential(tx, { stepId, organizationId, projectId, executor: 'local' });
+    });
     await this.deps.runnerQueue.add(
       'step',
       {
@@ -265,7 +267,7 @@ export class HeartbeatSweeper {
         workflowRunId,
         stepId,
         agentRef,
-        stepCredential: mintStepCredential({ stepId, organizationId, projectId }),
+        stepCredential,
       },
       { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 },
     );

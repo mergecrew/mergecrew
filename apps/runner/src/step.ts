@@ -171,6 +171,7 @@ import { guardSandboxes } from './sandbox-guard.js';
 import {
   stepCredentialClientFor,
   usesBrokeredSecrets,
+  type StepCredentialClient,
   type StepSecrets,
 } from './step-credentials.js';
 import { resolveCacheMounts } from './cache-mounts.js';
@@ -212,6 +213,12 @@ interface StepArgs {
    * when the runner holds no KMS master key / App private key.
    */
   stepCredential?: string;
+  /**
+   * The job's credential client, when the caller already built one (the
+   * supervisor does, so a GitHub Actions launch and the step share one
+   * fetch of the step's secrets). Built from `stepCredential` otherwise.
+   */
+  credentialClient?: StepCredentialClient;
 }
 
 /**
@@ -361,7 +368,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // Tenant secrets. Without KMS_MASTER_KEY in this process (the
   // production split) they come decrypted from the API, for this step
   // only, against the step credential.
-  const credentialClient = stepCredentialClientFor(stepId, args.stepCredential);
+  const credentialClient =
+    args.credentialClient ?? stepCredentialClientFor(stepId, args.stepCredential);
   let brokered: StepSecrets | undefined;
   if (usesBrokeredSecrets()) {
     if (!credentialClient) {

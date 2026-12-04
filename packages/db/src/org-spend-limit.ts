@@ -2,9 +2,13 @@
  * Org monthly spend limit (#282, #888): safe by default.
  *
  * Every org has a monthly spend limit unless an admin deliberately turns
- * it off. `organizations.monthly_spend_cap_usd` NULL means the default
- * limit below, not unlimited; `monthly_spend_cap_disabled_at` non-null
- * means no limit.
+ * it off:
+ *   - `monthly_spend_cap_disabled_at` non-null: no limit (`off`);
+ *   - else `monthly_spend_cap_set_at` non-null: the org's own limit,
+ *     `monthly_spend_cap_usd` (`custom`);
+ *   - else the default limit below (`default`). A new org stores that
+ *     default in `monthly_spend_cap_usd` when it is created; it is still
+ *     the default, and NULL there never means unlimited.
  *
  * Month-to-date spend is the sum of `llm_invocations.usd_estimate` for
  * the org with `occurred_at` at or after 00:00 UTC on the 1st of the
@@ -36,13 +40,22 @@ export type SpendLimitSource = 'default' | 'custom' | 'off';
 export interface OrgSpendLimitSetting {
   monthlySpendCapUsd: unknown;
   monthlySpendCapDisabledAt: Date | string | null | undefined;
+  /** When an admin set the org's own limit; null = the default applies. */
+  monthlySpendCapSetAt: Date | string | null | undefined;
 }
+
+/** The columns `effectiveMonthlySpendLimit` reads, for a Prisma `select`. */
+export const ORG_SPEND_LIMIT_SELECT = {
+  monthlySpendCapUsd: true,
+  monthlySpendCapDisabledAt: true,
+  monthlySpendCapSetAt: true,
+} as const;
 
 export interface OrgSpendLimitStatus {
   /** The limit in force, or null when the org turned it off. */
   limitUsd: number | null;
   source: SpendLimitSource;
-  /** The org's own stored limit, kept while the limit is off. Null = none set. */
+  /** The org's own limit, kept while the limit is off. Null = the org uses the default. */
   customLimitUsd: number | null;
   monthToDateUsd: number;
   /** Null when there is no limit. */
@@ -68,13 +81,20 @@ function toNumber(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** The org's own limit, or null when it uses the default (whatever is stored). */
+export function customMonthlySpendLimit(
+  org: OrgSpendLimitSetting | null | undefined,
+): number | null {
+  return org?.monthlySpendCapSetAt ? toNumber(org.monthlySpendCapUsd) : null;
+}
+
 /** The limit in force for an org's settings. */
 export function effectiveMonthlySpendLimit(org: OrgSpendLimitSetting | null | undefined): {
   limitUsd: number | null;
   source: SpendLimitSource;
 } {
   if (org?.monthlySpendCapDisabledAt) return { limitUsd: null, source: 'off' };
-  const custom = toNumber(org?.monthlySpendCapUsd);
+  const custom = customMonthlySpendLimit(org);
   if (custom !== null) return { limitUsd: custom, source: 'custom' };
   return { limitUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD, source: 'default' };
 }
@@ -89,7 +109,7 @@ export function spendLimitStatus(
   return {
     limitUsd,
     source,
-    customLimitUsd: toNumber(org?.monthlySpendCapUsd),
+    customLimitUsd: customMonthlySpendLimit(org),
     monthToDateUsd,
     remainingUsd: limitUsd === null ? null : Math.max(0, limitUsd - monthToDateUsd),
     reached: limitUsd !== null && monthToDateUsd >= limitUsd,
@@ -122,7 +142,7 @@ export async function orgSpendLimitStatus(
 ): Promise<OrgSpendLimitStatus> {
   const org = await tx.organization.findUnique({
     where: { id: organizationId },
-    select: { monthlySpendCapUsd: true, monthlySpendCapDisabledAt: true },
+    select: ORG_SPEND_LIMIT_SELECT,
   });
   const off = effectiveMonthlySpendLimit(org).source === 'off';
   const spent = off ? 0 : await orgMonthToDateSpendUsd(tx, organizationId, now);

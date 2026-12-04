@@ -4,8 +4,14 @@ import { OrgService } from './org.service';
 const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
 
 /** OrgService over an in-memory org row and month-to-date spend. */
-function makeService(row: { monthlySpendCapUsd: number | null; monthlySpendCapDisabledAt: Date | null }, spent = 0) {
-  const org = { ...row };
+type Row = {
+  monthlySpendCapUsd: number | null;
+  monthlySpendCapDisabledAt: Date | null;
+  monthlySpendCapSetAt?: Date | null;
+};
+
+function makeService(row: Row, spent = 0) {
+  const org = { monthlySpendCapSetAt: null, ...row };
   const audit: any[] = [];
   const created: any[] = [];
   const tx = {
@@ -38,14 +44,25 @@ describe('OrgService monthly spend limit (#888)', () => {
     const { svc } = makeService({ monthlySpendCapUsd: null, monthlySpendCapDisabledAt: null }, 40);
     const cap = await svc.getSpendCap();
     expect(cap).toMatchObject({
-      monthlySpendCapUsd: 100,
+      monthlySpendCapUsd: null,
+      unlimited: false,
+      limitUsd: 100,
       limitSource: 'default',
       defaultMonthlySpendCapUsd: 100,
-      customMonthlySpendCapUsd: null,
       monthToDateUsd: 40,
       remainingUsd: 60,
       exceeded: false,
       message: null,
+    });
+  });
+
+  it('a new org’s stored $100 is reported as the default, not a custom limit', async () => {
+    const { svc } = makeService({ monthlySpendCapUsd: 100, monthlySpendCapDisabledAt: null }, 40);
+    expect(await svc.getSpendCap()).toMatchObject({
+      monthlySpendCapUsd: null,
+      unlimited: false,
+      limitUsd: 100,
+      limitSource: 'default',
     });
   });
 
@@ -60,30 +77,62 @@ describe('OrgService monthly spend limit (#888)', () => {
     const { svc, org, audit } = makeService({ monthlySpendCapUsd: null, monthlySpendCapDisabledAt: null }, 150);
     await svc.updateSpendCap({ monthlySpendCapUsd: 300 });
     expect(org.monthlySpendCapUsd).toBe(300);
-    expect(await svc.getSpendCap()).toMatchObject({ monthlySpendCapUsd: 300, limitSource: 'custom', exceeded: false });
+    expect(org.monthlySpendCapSetAt).toBeInstanceOf(Date);
+    expect(await svc.getSpendCap()).toMatchObject({
+      monthlySpendCapUsd: 300,
+      unlimited: false,
+      limitUsd: 300,
+      limitSource: 'custom',
+      exceeded: false,
+    });
 
+    // Off is its own switch; the org's limit is kept for when it's back on.
     await svc.updateSpendCap({ unlimited: true });
     expect(org.monthlySpendCapDisabledAt).toBeInstanceOf(Date);
     expect(await svc.getSpendCap()).toMatchObject({
-      monthlySpendCapUsd: null,
+      monthlySpendCapUsd: 300,
+      unlimited: true,
+      limitUsd: null,
       limitSource: 'off',
-      customMonthlySpendCapUsd: 300,
       monthToDateUsd: 150,
       exceeded: false,
     });
 
     await svc.updateSpendCap({ unlimited: false });
-    expect(await svc.getSpendCap()).toMatchObject({ monthlySpendCapUsd: 300, limitSource: 'custom' });
+    expect(await svc.getSpendCap()).toMatchObject({
+      monthlySpendCapUsd: 300,
+      unlimited: false,
+      limitUsd: 300,
+      limitSource: 'custom',
+    });
 
+    // null means the default, in the PATCH body and in the GET alike.
     await svc.updateSpendCap({ monthlySpendCapUsd: null });
-    expect(await svc.getSpendCap()).toMatchObject({ monthlySpendCapUsd: 100, limitSource: 'default', exceeded: true });
+    expect(org.monthlySpendCapUsd).toBe(100);
+    expect(org.monthlySpendCapSetAt).toBeNull();
+    expect(await svc.getSpendCap()).toMatchObject({
+      monthlySpendCapUsd: null,
+      unlimited: false,
+      limitUsd: 100,
+      limitSource: 'default',
+      exceeded: true,
+    });
+
+    // Explicitly choosing $100 is the org's own limit.
+    await svc.updateSpendCap({ monthlySpendCapUsd: 100 });
+    expect(await svc.getSpendCap()).toMatchObject({
+      monthlySpendCapUsd: 100,
+      limitSource: 'custom',
+    });
 
     expect(audit.map((a) => a.action)).toEqual([
       'org.spend_limit.updated',
       'org.spend_limit.disabled',
       'org.spend_limit.updated',
       'org.spend_limit.updated',
+      'org.spend_limit.updated',
     ]);
+    expect(audit.map((a) => a.metadata.monthlySpendCapUsd)).toEqual([300, 300, 300, null, 100]);
   });
 
   it('setting a limit while it is off turns it back on', async () => {
@@ -120,5 +169,7 @@ describe('OrgService monthly spend limit (#888)', () => {
       });
     await svc.create('u1', 'Acme', 'acme').catch(() => undefined);
     expect(created[0]).toMatchObject({ name: 'Acme', slug: 'acme', monthlySpendCapUsd: 100 });
+    // Not marked as set by an admin, so it reads as the default.
+    expect(created[0].monthlySpendCapSetAt ?? null).toBeNull();
   });
 });

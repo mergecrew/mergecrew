@@ -15,7 +15,7 @@ import { isTrustedOrgId } from './trusted-orgs.js';
  * its blocker comes first.
  */
 
-/** Every reason runs can't start. */
+/** Every reason runs can't start, in the order `evaluateRunReadiness` reports them. */
 export const RUN_BLOCKER_CODES = [
   /** A read-only demo project (outside demo mode). */
   'demo_project',
@@ -37,6 +37,12 @@ export const RUN_BLOCKER_CODES = [
   'llm_provider_unusable',
   /** Usable providers exist, but no LLM profile routes to one of their models. */
   'llm_no_routable_model',
+  /**
+   * The org reached its monthly spend limit (#888). `loadRunReadinessFacts`
+   * in `@mergecrew/db` sets `RunReadinessFacts.spendLimit` from the org's
+   * month-to-date spend.
+   */
+  'spend_limit_reached',
   /** No GitHub repo is connected to the project. */
   'repo_not_connected',
   /** The connected repo was switched off (its installation no longer reaches it). */
@@ -45,12 +51,6 @@ export const RUN_BLOCKER_CODES = [
   'dev_target_missing',
   /** The project has no lifecycle. */
   'lifecycle_missing',
-  /**
-   * The org reached its monthly spend limit (#888). `loadRunReadinessFacts`
-   * in `@mergecrew/db` sets `RunReadinessFacts.spendLimit` from the org's
-   * month-to-date spend.
-   */
-  'spend_limit_reached',
 ] as const;
 
 export type RunBlockerCode = (typeof RUN_BLOCKER_CODES)[number];

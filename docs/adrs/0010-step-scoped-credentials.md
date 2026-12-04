@@ -11,19 +11,19 @@ The simplest design gives the runner the deployment-wide keys that produce these
 Constraints:
 
 - [ADR-0009](0009-byo-agent-as-remote-sandbox-driver.md) keeps the agent loop on the deployment side, so the runner still needs real secrets for the step it is running.
-- Local development and the trial compose stack run every service with every key. They must keep working without extra setup.
-- Steps are retried and re-dispatched by the heartbeat sweeper, so a credential cannot be single-use per dispatch.
+- Local development must keep working without extra setup. The trial compose stack (`docker-compose.full.yml`) gives every service the same development KMS key, and has no GitHub App and no step credential key.
+- Steps are retried and re-dispatched by the heartbeat sweeper, so a credential cannot be single-use; it can be bound to one dispatch.
 
 ## Decision
 
 We will give each dispatched step a short-lived credential signed by the orchestrator, and the runner will trade it with the API for that step's secrets.
 
-1. **Signing.** The orchestrator signs a credential into every `runner.step.instance` job and every re-dispatch. The format is `mcs1.<claims>.<HMAC-SHA256>`. The claims are the step, org and project ids and an expiry of at most 24 hours. The key is `MERGECREW_STEP_CREDENTIAL_KEY`, which only the orchestrator and the API hold (`packages/db/src/step-credential.ts`).
+1. **Signing.** The orchestrator signs a credential into every `runner.step.instance` job and every re-dispatch. The format is `mcs1.<claims>.<HMAC-SHA256>`. The claims are the step, org and project ids, the dispatch generation and an expiry. The expiry is the step's own max lifetime plus 30 minutes: `RUNNER_SANDBOX_MAX_LIFETIME` (default 6 h) on the built-in runner, `RUNNER_REMOTE_STEP_MAX_MS` (default 1 h) on a bring-your-own runner, and never more than 12 hours. Each dispatch bumps the step's `credential_generation` before signing. The key is `MERGECREW_STEP_CREDENTIAL_KEY`, which only the orchestrator and the API hold (`packages/db/src/step-credential.ts`).
 2. **Exchange.** The runner calls the API once per step:
    - `POST /v1/runner/steps/:stepId/credentials` returns the org's decrypted LLM provider keys, the project's tracker and error-tracker tokens and, for the GitHub Actions runner profile, the org's runner token.
-   - `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub installation token for the project's connected repository only, with an explicit permission set: contents, pull requests, issues, metadata, checks, statuses and actions. It never includes `workflows` or administration.
-3. **Checks.** Both routes accept a credential only if its signature is valid, it has not expired, its step matches the path, and that step is still `pending` or `running` in the claimed org and project. Both log what was issued (counts and names, never values).
-4. **Runner environment.** The production runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or client secret, or `MERGECREW_INTERNAL_TOKEN`, and it no longer mounts `./secrets`. A runner that does have the keys (local development, the trial stack) keeps decrypting and minting locally.
+   - `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub installation token for the project's connected repository only, with an explicit permission set: contents, pull requests, issues, metadata, checks and statuses. It never includes `actions`, `workflows` or administration.
+3. **Checks.** Both routes accept a credential only if its signature is valid, it has not expired, its step matches the path, its generation is the step's current one, that step is still `pending` or `running` in the claimed org and project, and the step's run hasn't finished. Both log what was issued (counts and names, never values).
+4. **Runner environment.** The production runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or client secret, or `MERGECREW_INTERNAL_TOKEN`, and it no longer mounts `./secrets`. A runner that has `KMS_MASTER_KEY` decrypts tenant secrets itself (local development, and the trial stack). A runner that has the GitHub App private key mints installation tokens itself (local development with the App key in `.env`). The trial stack's runner has neither the App key nor step credentials, so it has no GitHub access; its demo project needs none.
 5. **Bring-your-own runners.** The credential is never given to a runner agent. The supervisor uses it to authenticate the sandbox ops it dispatches to the agent.
 
 ## Consequences
@@ -45,7 +45,7 @@ We will give each dispatched step a short-lived credential signed by the orchest
 ## Alternatives considered
 
 - **Keep the keys in the runner and rely on the sandbox.** Simpler, but the runner would hold more than any single step needs.
-- **Per-step database rows with one-time tokens.** Single use breaks retries and heartbeat re-dispatch, and adds writes on every dispatch. An HMAC credential bound to the step's live status gives the same scope without new tables.
+- **Per-step database rows with one-time tokens.** Single use breaks retries and heartbeat re-dispatch, and adds writes on every dispatch. An HMAC credential bound to the step's live status and dispatch generation gives the same scope with one counter column instead of a table.
 - **Signed JWTs with a public key.** Only two services verify, and both are ours. A shared HMAC key is enough and keeps the format small.
 - **A secrets broker (Vault or a cloud secret manager).** Strong, but a heavy dependency for a self-hosted project that runs on one VM. The API already owns decryption, so it acts as the broker.
 

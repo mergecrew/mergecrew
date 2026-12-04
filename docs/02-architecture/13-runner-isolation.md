@@ -52,14 +52,14 @@ sequenceDiagram
     participant P as docker-proxy
     participant S as sandbox container
 
-    O->>O: sign step credential (step, org, project, expiry)
+    O->>O: bump the step's credential generation, sign step credential (step, org, project, generation, expiry)
     O->>Q: runner.step.instance job + credential
     Q->>R: deliver job
     R->>A: POST /v1/runner/steps/:id/credentials
-    A->>A: check signature, expiry, step still pending or running
+    A->>A: check signature, expiry, current generation, step and run still active
     A-->>R: LLM keys, tracker tokens
     R->>A: POST /v1/runner/steps/:id/installation-token
-    A-->>R: token for the connected repo only, no workflows
+    A-->>R: token for the connected repo only, no actions or workflows
     R->>R: clone or update the workspace
     R->>P: create + start sandbox (flags checked first)
     P->>S: start: non-root, read-only, no capabilities, no network
@@ -71,7 +71,7 @@ sequenceDiagram
     end
     R->>P: remove sandbox (always, also on error)
     R->>Q: orchestrator.step-reply
-    Note over A,R: the credential stops working once the step ends
+    Note over A,R: the credential stops working once the step or run ends, or the step is re-dispatched
 ```
 
 ## The docker driver
@@ -106,9 +106,9 @@ Before any Docker API call, `run-args-policy.ts` checks the full argument list a
 The production runner holds no key that unlocks other tenants' data: no `KMS_MASTER_KEY`, no GitHub App private key and no internal API token. For each step it gets:
 
 - the org's LLM provider keys and the project's tracker tokens, from `POST /v1/runner/steps/:stepId/credentials`;
-- a GitHub installation token for the project's connected repository only, with no `workflows` or administration permission, from `POST /v1/runner/steps/:stepId/installation-token`.
+- a GitHub installation token for the project's connected repository only, with no `actions`, `workflows` or administration permission, from `POST /v1/runner/steps/:stepId/installation-token`.
 
-Both routes need the step credential the orchestrator signed for this step, and both refuse once the step is no longer pending or running. Secrets stay in the runner's memory. The clone token reaches `git` as a per-call header, never in `.git/config` or on the command line. Known secret values are blocked from outbound tool calls (`packages/skills/src/secret-scanner.ts`).
+Both routes need the step credential the orchestrator signed for this dispatch of the step. It expires after the step's own max lifetime plus 30 minutes: `RUNNER_SANDBOX_MAX_LIFETIME` (default 6 h) on the built-in runner, `RUNNER_REMOTE_STEP_MAX_MS` (default 1 h) on a bring-your-own runner, and never more than 12 hours. Both routes refuse it once the step is no longer pending or running, once its run has finished, and once the step has been dispatched again (a heartbeat re-dispatch issues a new credential and revokes the old one). The runner fetches the step's secrets once per step, including for steps on the GitHub Actions runner profile. Secrets stay in the runner's memory. The clone token reaches `git` as a per-call header, never in `.git/config` or on the command line. Known secret values are blocked from outbound tool calls (`packages/skills/src/secret-scanner.ts`).
 
 [Security § Credential map](11-security.md#credential-map) shows which service holds which secret.
 

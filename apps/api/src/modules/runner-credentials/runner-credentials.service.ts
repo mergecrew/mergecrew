@@ -19,7 +19,11 @@ import { githubProviderForOrg } from '../../common/github-providers.js';
 /** Project secrets a runner step may receive (the tracker and error-tracker tokens). */
 export const RUNNER_PROJECT_SECRET_NAMES = ['TRACKER_TOKEN', 'ERROR_TRACKER_TOKEN'] as const;
 
-/** Installation-token permissions a step may ask for. No `workflows`, no administration. */
+/**
+ * Installation-token permissions a step may ask for: what the runner's
+ * GitHub calls use (clone, push, pull requests, issues, checks). No
+ * `actions`, no `workflows`, no administration.
+ */
 export const RUNNER_TOKEN_PERMISSIONS = new Set([
   'contents',
   'pull_requests',
@@ -27,11 +31,12 @@ export const RUNNER_TOKEN_PERMISSIONS = new Set([
   'metadata',
   'checks',
   'statuses',
-  'actions',
 ]);
 
 /** Step statuses for which credentials are still handed out. */
 const ACTIVE_STEP_STATUSES = new Set(['pending', 'running']);
+/** Run statuses after which none of the run's steps gets credentials. */
+const FINISHED_RUN_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
 export interface StepSecrets {
   /** Decrypted credential per LLM provider id, for the step's org. */
@@ -63,7 +68,13 @@ export class RunnerCredentialsService {
     private readonly logger: LoggerService,
   ) {}
 
-  /** Verify the bearer credential and that it names this step, which is still pending or running. */
+  /**
+   * Verify the bearer credential and that it names this step, issued for
+   * the step's current dispatch, while the step is still pending or
+   * running and its run hasn't finished. Every call reads the step, so a
+   * finished, failed or cancelled step (or run), or a re-dispatch, makes
+   * the credential unusable at once.
+   */
   async authorize(authHeader: string | undefined, stepId: string): Promise<StepCredentialClaims> {
     const token = authHeader?.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length).trim()
@@ -90,7 +101,8 @@ export class RunnerCredentialsService {
         select: {
           organizationId: true,
           status: true,
-          workflowRun: { select: { dailyRun: { select: { projectId: true } } } },
+          credentialGeneration: true,
+          workflowRun: { select: { dailyRun: { select: { projectId: true, status: true } } } },
         },
       }),
     );
@@ -101,8 +113,16 @@ export class RunnerCredentialsService {
     ) {
       throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
     }
+    if (step.credentialGeneration !== claims.generation) {
+      // Issued for an earlier dispatch of this step.
+      throw new UnauthorizedException({ code: 'STEP_CREDENTIAL_SUPERSEDED' });
+    }
     if (!ACTIVE_STEP_STATUSES.has(step.status)) {
       throw new ForbiddenException({ code: 'STEP_NOT_ACTIVE', message: `step is ${step.status}` });
+    }
+    const runStatus = step.workflowRun?.dailyRun?.status;
+    if (runStatus && FINISHED_RUN_STATUSES.has(runStatus)) {
+      throw new ForbiddenException({ code: 'STEP_NOT_ACTIVE', message: `run is ${runStatus}` });
     }
     return claims;
   }

@@ -5,15 +5,16 @@ The monthly spend limit is the ceiling on what Mergecrew may spend on LLM calls 
 ## The setting
 
 - One limit per org, across all its projects and LLM providers.
-- `organizations.monthly_spend_cap_usd`: the org's own limit. A new org is created with `100.00` stored, so Settings shows the limit from day one. `NULL` means **the default limit ($100)**, not unlimited; every org that never set a limit (including orgs created before this default existed) gets $100.
-- `organizations.monthly_spend_cap_disabled_at`: set when an admin turns the limit off. Non-null = no monthly limit. The stored limit is kept, so turning it back on restores it.
+- `organizations.monthly_spend_cap_usd`: the stored limit. A new org is created with `100.00` stored, so Settings shows the limit from day one; that stored value is still **the default**, not a limit an admin chose. `NULL` also means the default ($100), never unlimited.
+- `organizations.monthly_spend_cap_set_at`: set when an admin sets the org's own limit. Null = the org uses the default, whatever is stored. Resetting to the default clears it (and stores `100.00` again, like a new org).
+- `organizations.monthly_spend_cap_disabled_at`: set when an admin turns the limit off. Non-null = no monthly limit. The org's own limit is kept, so turning it back on restores it.
 - The default is `DEFAULT_MONTHLY_SPEND_LIMIT_USD` in `packages/db/src/org-spend-limit.ts`.
 
-| `monthly_spend_cap_disabled_at` | `monthly_spend_cap_usd` | Limit in force |
-|---|---|---|
-| set | anything | none (turned off) |
-| null | a number (0 included) | that number |
-| null | null | $100 (default) |
+| `monthly_spend_cap_disabled_at` | `monthly_spend_cap_set_at` | Limit in force                       | `limitSource` |
+| ------------------------------- | -------------------------- | ------------------------------------ | ------------- |
+| set                             | anything                   | none (turned off)                    | `off`         |
+| null                            | set                        | `monthly_spend_cap_usd` (0 included) | `custom`      |
+| null                            | null                       | $100 (default), whatever is stored   | `default`     |
 
 ## What counts
 
@@ -57,7 +58,14 @@ PATCH /v1/orgs/:slug/spend-cap
 { "unlimited": false }             # turn it back on
 ```
 
-`GET /v1/orgs/:slug/spend-cap` (any member) returns `monthlySpendCapUsd` (the limit in force, null when off), `limitSource` (`default` / `custom` / `off`), `customMonthlySpendCapUsd`, `defaultMonthlySpendCapUsd`, `monthToDateUsd`, `remainingUsd`, `exceeded`, `message`, `periodStart`, `resetsAt` and the forecast fields. The PATCH returns the same shape.
+`GET /v1/orgs/:slug/spend-cap` (any member) returns:
+
+- `monthlySpendCapUsd`: the org's own limit, with the same meaning as in the PATCH body: `null` = the default. It is kept while the limit is off.
+- `unlimited`: the limit is turned off.
+- `limitUsd`: the limit in force; `null` only when the limit is off.
+- `limitSource` (`default` / `custom` / `off`), `defaultMonthlySpendCapUsd`, `monthToDateUsd`, `remainingUsd`, `exceeded`, `message`, `periodStart`, `resetsAt` and the forecast fields.
+
+The PATCH returns the same shape.
 
 Changes take effect on the next check (the next model call, run start or schedule tick); nothing needs a restart.
 

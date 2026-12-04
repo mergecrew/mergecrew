@@ -7,9 +7,11 @@
  * GitHub installation tokens scoped to the project's repository, so the
  * runner needs neither KMS_MASTER_KEY nor the GitHub App private key.
  *
- * When the runner does have KMS_MASTER_KEY / the App key (local
- * development, older deployments) it keeps decrypting and minting
- * locally; see `usesBrokeredSecrets`.
+ * A runner that has KMS_MASTER_KEY decrypts tenant secrets itself (see
+ * `usesBrokeredSecrets`), and one that has the GitHub App private key
+ * mints its own installation tokens: local development, and the trial
+ * stack (docker-compose.full.yml), which has the KMS key but no GitHub
+ * App and no step credentials.
  */
 import type { InstallationTokenRequest } from '@mergecrew/adapters-vcs';
 

@@ -239,9 +239,9 @@ Upgrading an existing VM:
 The runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or `MERGECREW_INTERNAL_TOKEN`, and it no longer mounts `./secrets`. For each step it dispatches, the orchestrator signs a short-lived credential into the runner's job, using `MERGECREW_STEP_CREDENTIAL_KEY`. The runner presents that credential to the API, and gets back:
 
 - that step's decrypted LLM provider keys, tracker / error-tracker tokens and GitHub Actions runner token;
-- GitHub installation tokens limited to the project's connected repository and an explicit permission set: contents, pull requests, issues, metadata, checks, statuses, actions; never `workflows`.
+- GitHub installation tokens limited to the project's connected repository and an explicit permission set: contents, pull requests, issues, metadata, checks, statuses; never `actions` or `workflows`.
 
-A credential is valid only while its step is pending or running, for at most 24 hours. The API logs every issue (`runner.credentials_issued`, `runner.installation_token_issued`). Design: [ADR-0010](../adrs/0010-step-scoped-credentials.md).
+A credential is valid only while its step is pending or running and its run hasn't finished, only for the step's current dispatch (a re-dispatch revokes it), and for at most the step's own max lifetime plus 30 minutes: `RUNNER_SANDBOX_MAX_LIFETIME` (default 6 h) on the built-in runner, `RUNNER_REMOTE_STEP_MAX_MS` (default 1 h) on a bring-your-own runner, and never more than 12 hours. The orchestrator and the API read those two settings, so set them in `.env` (not only for the runner) when you change them. The API logs every issue (`runner.credentials_issued`, `runner.installation_token_issued`). Design: [ADR-0010](../adrs/0010-step-scoped-credentials.md).
 
 Upgrading:
 
