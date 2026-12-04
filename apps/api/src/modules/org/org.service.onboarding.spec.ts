@@ -1,6 +1,23 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import type { RunBlocker, RunReadiness } from '@mergecrew/domain';
 import { OrgService } from './org.service';
+
+let readiness: RunReadiness | null = null;
+jest.mock('../../common/run-readiness.js', () => ({
+  orgRunReadiness: jest.fn(async () => readiness),
+}));
+
+function readinessWith(blockers: Array<Pick<RunBlocker, 'code' | 'area' | 'message'>>): RunReadiness {
+  return {
+    runnable: blockers.length === 0,
+    status: blockers.length === 0 ? 'active' : 'setup_incomplete',
+    paused: false,
+    pausedScope: null,
+    pausedReason: null,
+    blockers: blockers.map((b) => ({ ...b, scope: 'org' })) as RunBlocker[],
+  };
+}
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
 const WEB_APP_DIR = join(__dirname, '../../../../web/src/app');
@@ -18,14 +35,23 @@ function routeExists(dir: string, segments: string[]): boolean {
   return candidates.some((e) => routeExists(join(dir, e.name), rest));
 }
 
-function makeService(project: { slug: string } | null) {
+function makeService(project: { slug: string } | null, opts: { providers?: number } = {}) {
   const tx = {
-    llmProvider: { count: async () => 0 },
+    llmProvider: { count: async () => opts.providers ?? 0 },
     runnerProfile: { findUnique: async () => null },
     project: {
       findMany: async () =>
         project
-          ? [{ id: 'p1', slug: project.slug, connectedRepo: null, deployTargets: [], promotionStrategy: null }]
+          ? [
+              {
+                id: 'p1',
+                slug: project.slug,
+                name: 'Shop',
+                connectedRepo: null,
+                deployTargets: [],
+                promotionStrategy: null,
+              },
+            ]
           : [],
     },
   };
@@ -72,5 +98,59 @@ describe('OrgService.onboarding actionUrls (#867)', () => {
     const { steps } = await makeService(null).onboarding('acme');
     const llm = steps.find((s) => s.key === 'llm_provider')!;
     expect(llm.actionUrl).toBe('/orgs/acme/settings?returnTo=%2Forgs%2Facme%2Fonboarding#llm');
+  });
+});
+
+describe('OrgService.onboarding completes steps only when they work (#871, #872)', () => {
+  afterEach(() => {
+    readiness = null;
+  });
+
+  const step = async (svc: OrgService, key: string) =>
+    (await svc.onboarding('acme')).steps.find((s) => s.key === key)!;
+
+  it('keeps the LLM step pending while no provider can serve a run', async () => {
+    readiness = readinessWith([
+      { code: 'llm_no_routable_model', area: 'llm', message: 'no LLM profile points at a model' },
+    ]);
+    const llm = await step(makeService(null, { providers: 1 }), 'llm_provider');
+    expect(llm.status).toBe('pending');
+    expect(llm.blocker).toEqual({ code: 'llm_no_routable_model', message: 'no LLM profile points at a model' });
+  });
+
+  it('completes the LLM step with a provider and no LLM blocker', async () => {
+    readiness = readinessWith([]);
+    expect((await step(makeService(null, { providers: 1 }), 'llm_provider')).status).toBe('complete');
+    // No provider at all: pending, nothing to explain beyond the step itself.
+    const none = await step(makeService(null, { providers: 0 }), 'llm_provider');
+    expect(none.status).toBe('pending');
+    expect(none.blocker).toBeNull();
+  });
+
+  it.each([
+    ['runner_profile_missing', 'no runner is connected'],
+    ['runner_not_trusted', 'the built-in runner isn’t available'],
+    ['runner_not_checked_in', 'no runner has checked in yet'],
+  ])('keeps the runner step pending on %s, with the reason', async (code, message) => {
+    readiness = readinessWith([{ code: code as RunBlocker['code'], area: 'runner', message }]);
+    const runner = await step(makeService(null), 'runner_profile');
+    expect(runner.status).toBe('pending');
+    expect(runner.blocker).toEqual({ code, message });
+  });
+
+  it('completes the runner step once runs could use the runner', async () => {
+    readiness = readinessWith([{ code: 'llm_provider_missing', area: 'llm', message: 'add an LLM provider' }]);
+    expect((await step(makeService(null), 'runner_profile')).status).toBe('complete');
+  });
+
+  it('keeps the runner step pending when readiness is unavailable', async () => {
+    readiness = null;
+    expect((await step(makeService(null), 'runner_profile')).status).toBe('pending');
+  });
+
+  it('returns the project the project steps evaluate', async () => {
+    readiness = readinessWith([]);
+    expect((await makeService({ slug: 'shop' }).onboarding('acme')).project).toEqual({ slug: 'shop', name: 'Shop' });
+    expect((await makeService(null).onboarding('acme')).project).toBeNull();
   });
 });

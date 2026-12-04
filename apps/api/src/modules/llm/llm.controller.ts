@@ -26,9 +26,11 @@ export class LlmController {
       awsSecretAccessKey?: string;
       awsSessionToken?: string;
       awsRegion?: string;
+      /** Probe with a test call first; refuse (400) and save nothing if it fails. */
+      validate?: boolean;
     },
   ) {
-    return this.llm.createProvider(body);
+    return this.llm.createProvider({ ...body, validate: body?.validate === true });
   }
 
   @Patch('providers/:providerId')

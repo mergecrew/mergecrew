@@ -162,11 +162,20 @@ An org can have its own `demo-saas` project (`Project.demo === true`, #437). It'
 
 For deeper issues, see the [self-host runbook](03-infrastructure/16-self-host-runbook.md).
 
-## Multi-tenant: BYO runner
+## Runners: built-in or your own
 
-If you invite a second org to your deployment, that org won't have access to the operator's runner by default — it needs to **bring its own runner** (V2.af / [ADR-0002](adrs/0002-per-org-runner-profile.md)). Two BYO options:
+Agent steps run on a **runner**. Each org picks one on **Settings → Runner profile**:
 
-- **Runner agent** — the org runs the [`mergecrew/runner-agent`](03-infrastructure/34-runner-agent.md) container on its own machine; jobs are pulled over HTTPS.
-- **AWS Fargate** — the org's [own AWS account](03-infrastructure/35-runner-fargate-byo.md) via STS role assumption; no AWS keys leave the user's account.
+- **Built-in runner**: the deployment's own Docker host. Only orgs the deployment trusts can use it. On this compose stack the seeded `demo` org is trusted out of the box.
+- **Your own runner (self-hosted)**: the org runs the [`ghcr.io/mergecrew/runner-agent`](03-infrastructure/34-runner-agent.md) container on its own machine; jobs are pulled over HTTPS. This is how every new org on a hosted Mergecrew runs.
+- **AWS Fargate in your account**: the org's [own AWS account](03-infrastructure/35-runner-fargate-byo.md) via STS role assumption; no AWS keys leave the account.
+- **GitHub Actions in your repo**: steps run as [workflow runs](03-infrastructure/36-runner-github-actions.md) in a repo the org owns.
 
-Single-tenant self-host (the path above) needs no extra config — the demo org is implicitly trusted via the seeded `runner_profile=instance_builtin`. The trusted-org allowlist is documented in [16-self-host-runbook.md § Trust an org for the instance-builtin runner profile](03-infrastructure/16-self-host-runbook.md#trusted-orgs).
+**Orgs you create in the UI start with no runner.** Trust is keyed on the org's id, not its slug, so a new org (including your own first org) can't use the built-in runner until the deployment lists its id. Add it to `.env`, keeping the default owner (the demo org) as is, and recreate the stack with `docker compose up -d`:
+
+```sh
+# .env — organizations.id of each org that may use the built-in runner
+MERGECREW_TRUSTED_ORG_IDS=<org uuid>,<another org uuid>
+```
+
+Then pick **Built-in runner** on that org's **Settings → Runner profile**. [16-self-host-runbook.md § Trust an org for the instance-builtin runner profile](03-infrastructure/16-self-host-runbook.md#trusted-orgs) shows how to look the id up. Without that, connect your own runner as above; the setup wizard's runner step stays pending until one checks in.

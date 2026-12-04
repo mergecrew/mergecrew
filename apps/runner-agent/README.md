@@ -8,11 +8,11 @@ See [ADR-0002](../../docs/adrs/0002-per-org-runner-profile.md) and [ADR-0003](..
 
 Per [ADR-0009](../../docs/adrs/0009-byo-agent-as-remote-sandbox-driver.md), the agent is the **remote `SandboxDriver`** for steps owned by orgs whose `runner_profile.kind = 'agent'`. The deployment-side supervisor (`apps/runner`) runs the agent loop (`runStep`) and marshals each shell command / file op into a POST that the agent picks up via long-poll, executes locally (using a process or docker driver), and replies to.
 
-**Status:** protocol + agent loop wired end-to-end (V2.ag steps 1–3). The supervisor-side wiring that routes agent-profile steps through `HttpSandboxDriver` instead of an in-process driver lands in V2.ag step 4 (in progress). Until step 4 lands, agent-profile steps land at the stub fail-closed boundary on the orchestrator side.
+Setup, Docker Compose and systemd examples, and troubleshooting: [docs/03-infrastructure/34-runner-agent.md](../../docs/03-infrastructure/34-runner-agent.md).
 
 ## Quickstart
 
-After your org admin creates an enrollment token in **Settings → Runner agents** (UI lands in #765):
+Pick **Your own runner (self-hosted)** on the org's **Settings → Runner profile**, then issue a token on **Settings → Agent tokens**. That page shows the full command with the token filled in; this one ends with `--dry-run`, which prints the resolved config and exits:
 
 ```sh
 docker run --rm \
@@ -20,7 +20,7 @@ docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   ghcr.io/mergecrew/runner-agent:latest \
     --token mca_acme_XXXXXXXXXXXXXXXXXXXXXXXXXX \
-    --api-url https://mergecrew.dev \
+    --api-url https://<your-mergecrew-url> \
     --name homelab-1 \
     --driver docker \
     --dry-run
@@ -49,12 +49,12 @@ Specify tokens in either of these forms:
 docker run --rm ghcr.io/mergecrew/runner-agent:latest \
   --token mca_acme_AAA... \
   --token mca_beta_BBB... \
-  --api-url https://mergecrew.dev
+  --api-url https://<your-mergecrew-url>
 
 # Comma-separated env (single value also accepted via legacy MERGECREW_AGENT_TOKEN)
 docker run --rm \
   -e MERGECREW_AGENT_TOKENS=mca_acme_AAA...,mca_beta_BBB... \
-  -e MERGECREW_API_URL=https://mergecrew.dev \
+  -e MERGECREW_API_URL=https://<your-mergecrew-url> \
   ghcr.io/mergecrew/runner-agent:latest
 ```
 
