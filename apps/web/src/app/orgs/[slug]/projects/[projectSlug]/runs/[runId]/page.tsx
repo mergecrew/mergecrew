@@ -233,8 +233,11 @@ export default async function RunPage({
                 started {detail.run.startedAt ? <LocalTime value={detail.run.startedAt} format="datetime" /> : '—'}
               </span>
               {budgetProfile && (
-                <span className="text-muted">
+                <span className="text-muted" title={budgetProfileSourceTitle(budgetProfile)}>
                   · budget profile <span className="text-ink">{budgetProfile.name}</span>
+                  {budgetProfile.runUsd !== null && (
+                    <> (run cap ${budgetProfile.runUsd.toFixed(2)}, {budgetProfileSourceLabel(budgetProfile)})</>
+                  )}
                 </span>
               )}
               {optionLabels.map((o) => (
@@ -264,20 +267,11 @@ export default async function RunPage({
               <span className="font-mono text-ink">· ${totals.usd.toFixed(4)}</span>
             )}
             {budgetProfile && (
-              <span
-                className="font-mono text-muted"
-                title={
-                  budgetProfile.source === 'intent-tag'
-                    ? `Picked by the [${budgetProfile.name}] tag on the task`
-                    : budgetProfile.source === 'run-option'
-                      ? 'Picked when the run was started'
-                      : budgetProfile.unknownTag
-                      ? `No profile named "${budgetProfile.unknownTag}"; using the default profile`
-                      : 'Default budget profile'
-                }
-              >
+              <span className="font-mono text-muted" title={budgetProfileSourceTitle(budgetProfile)}>
                 · budget profile <span className="text-ink">{budgetProfile.name}</span>
-                {budgetProfile.runUsd !== null && <> (run cap ${budgetProfile.runUsd.toFixed(2)})</>}
+                {budgetProfile.runUsd !== null && (
+                  <> (run cap ${budgetProfile.runUsd.toFixed(2)}, {budgetProfileSourceLabel(budgetProfile)})</>
+                )}
               </span>
             )}
             {optionLabels.map((o) => (
@@ -868,13 +862,25 @@ function stepSkipReason(step: AgentStep): string | null {
   return typeof out.skipReason === 'string' ? out.skipReason : 'runWhen did not match';
 }
 
+type RecordedBudgetProfile = { name: string; source: string; unknownTag: string | null; runUsd: number | null };
+
+/** Where the run's budget profile (and so its run cap) came from, short. */
+function budgetProfileSourceLabel(bp: RecordedBudgetProfile): string {
+  if (bp.source === 'intent-tag') return `from the task's [${bp.name}] tag`;
+  if (bp.source === 'run-option') return 'picked at Run now';
+  return 'lifecycle default';
+}
+
+/** The same, as a tooltip. */
+function budgetProfileSourceTitle(bp: RecordedBudgetProfile): string {
+  if (bp.source === 'intent-tag') return `Picked by the [${bp.name}] tag on the task`;
+  if (bp.source === 'run-option') return 'Picked when the run was started';
+  if (bp.unknownTag) return `No profile named "${bp.unknownTag}"; using the lifecycle's default budget profile`;
+  return "The lifecycle's default budget profile (tasks without a [tag] use it)";
+}
+
 /** The budget profile the runner recorded on the run (budget profiles). */
-function runBudgetProfile(metadata: Record<string, unknown> | undefined): {
-  name: string;
-  source: string;
-  unknownTag: string | null;
-  runUsd: number | null;
-} | null {
+function runBudgetProfile(metadata: Record<string, unknown> | undefined): RecordedBudgetProfile | null {
   const bp = metadata?.budgetProfile as
     | { name?: unknown; source?: unknown; unknownTag?: unknown; run?: { usd?: unknown } }
     | undefined;
