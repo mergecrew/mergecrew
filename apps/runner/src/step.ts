@@ -30,6 +30,7 @@ import {
   resolveAgentByRef,
   agentKindWritablePaths,
   lifecycleSkillWarnings,
+  promptAsksForOutputFormat,
   DEFAULT_MAX_STEPS_PER_RUN,
   DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   DEFAULT_DENIED_PATHS,
@@ -293,6 +294,18 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // an unknown skill name). The step still runs without them.
   for (const w of lifecycleSkillWarnings({ agents: { [agentRef]: agentDef }, skills: cfg.skills ?? {} })) {
     logger.warn({ event: 'runner.skill_binding_dropped', stepId, agentRef, path: w.path }, w.message);
+  }
+  // A custom systemPrompt on a kind whose final message is parsed gets its
+  // output format appended by the runtime when the prompt doesn't ask for
+  // it (resolveSystemPrompt), so the step's output still parses.
+  if (
+    agentDef.systemPrompt !== undefined &&
+    !promptAsksForOutputFormat(agentDef.kind, agentDef.systemPrompt)
+  ) {
+    logger.info(
+      { event: 'runner.output_format_appended', stepId, agentRef, kind: agentDef.kind },
+      `agent "${agentRef}" (kind ${agentDef.kind}) has a custom systemPrompt without its output format; appending it`,
+    );
   }
 
   const llmProviders = await withTenant(organizationId, (tx) =>

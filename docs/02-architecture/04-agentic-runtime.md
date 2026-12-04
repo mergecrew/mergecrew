@@ -28,6 +28,8 @@ type AgentDefinition = {
 };
 ```
 
+The runner parses the final message of some kinds: a `VERDICT:` block for Reviewer, QA, DesignReviewer, Observation and DocWriter, and a JSON report for BugTriage. The instruction for each format is defined once (`packages/domain/src/agent-output-formats.ts`) and used by the built-in prompts and the default lifecycle. A custom `systemPrompt` on one of these kinds that doesn't ask for its format (the marker plus every verdict value) gets the instruction appended at run time, and the runner logs `runner.output_format_appended`. A prompt that already prescribes the format is sent as written.
+
 `runWhen` makes the agent conditional (specialist reviewers); budget profiles in the lifecycle (`budgetProfiles:`) override `budget` / `runBudget` for one run and can cap the whole run. Both are described in [`18-multi-agent.md`](../03-infrastructure/18-multi-agent.md#specialist-reviewers-conditional-agents).
 
 ## Anatomy of a Skill
