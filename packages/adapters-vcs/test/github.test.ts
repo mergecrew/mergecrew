@@ -133,6 +133,14 @@ describe('GitHubProvider — conformance (PR operations)', () => {
     expect(r.merged).toBe(true);
   });
 
+  it('mergePullRequest passes the expected head sha to GitHub', async () => {
+    kitMock.pulls.merge.mockResolvedValueOnce({ data: { sha: 'merged1', merged: true } });
+    await provider.mergePullRequest(repo, 42, { method: 'squash', sha: 'head123' });
+    expect(kitMock.pulls.merge).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pull_number: 42, merge_method: 'squash', sha: 'head123' }),
+    );
+  });
+
   it('commentOnPullRequest resolves without returning anything', async () => {
     kitMock.issues.createComment.mockResolvedValueOnce({ data: {} });
     const r = await provider.commentOnPullRequest(repo, 42, 'a comment');

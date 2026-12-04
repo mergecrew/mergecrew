@@ -100,6 +100,8 @@ function briefFor(e: Ev): string {
       return `promoted ${p.changesetId}`;
     case 'CHANGESET_OPENED':
       return `opened PR${p.prNumber ? ` #${p.prNumber}` : ''}${p.branch ? ` from ${p.branch}` : ''}`;
+    case 'CHANGESET_MERGED':
+      return `merged PR${p.prNumber ? ` #${p.prNumber}` : ''}`;
     case 'CHANGESET_AUTO_PROMOTED':
       return `auto-promoted via rule "${p.ruleName}" (PR #${p.prNumber})`;
     default:

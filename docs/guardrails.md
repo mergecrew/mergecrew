@@ -11,6 +11,7 @@ Guardrails limit what agents can spend and change, and let you stop them quickly
 | [Dry run](#dry-run)                         | Project         | Project settings → Dry run         | Off                                  |
 | [Blast-radius limits](#blast-radius-limits) | Project         | Project settings → Blast radius    | 25 files, 1000 lines, secrets denied |
 | [Risk-score gate](#risk-score-gate)         | Project         | Project settings → Risk score      | Threshold 50                         |
+| [Auto-merge](#auto-merge)                   | Project         | Project settings → Risk score      | Off                                  |
 | [Rollback](#rollback)                       | Changeset       | Changeset page, Digests page       | Admins only                          |
 | [Anomaly digest](#anomaly-digest)           | Project         | Account → Daily digest email       | Off                                  |
 
@@ -80,6 +81,7 @@ Operators and above can pause and resume. Every pause and resume goes in the aud
 - Bring-your-own runners stay connected but get no new steps while the org is paused.
 - Runs already in progress keep going. To stop one too, cancel it from its run page.
 - GitHub issues still queue as tasks, but nothing picks them up.
+- Mergecrew doesn't [merge its pull requests](#auto-merge).
 - Daily digest emails aren't sent for paused projects.
 
 A pause lasts until someone resumes it. If you only want runs to stop starting on their own, turn the schedule off under Project settings → Schedule instead. Run now keeps working then.
@@ -160,6 +162,25 @@ Picking a threshold: at **50**, a typical change of 5–10 files and a few hundr
 If the same kind of change keeps getting flagged, check the breakdown. Lots of files from a mechanical rename? Lines from generated files or lockfiles? A sensitive path that's too broad? Fix the cause rather than raising the threshold.
 
 **Auto-promote rules** (Project settings → Auto-promote) mark a matching change, such as a docs-only diff, as shipped with no one deciding. They don't merge the pull request or deploy anything. A change above the risk threshold, or one that touches `mergecrew.yaml`, is never auto-promoted.
+
+## Auto-merge
+
+With auto-merge on, Mergecrew merges its own pull requests once they're approved, green and low-risk. It's off by default.
+
+**Where:** Project settings → Risk score → **Merge mergecrew's pull requests**. Operators can change it. It works on projects connected to GitHub.
+
+**Rules.** Every couple of minutes Mergecrew looks at its open pull requests from the last 14 days and squash-merges one that:
+
+- is open, not a draft, targets your base branch and comes from the change's `mergecrew/` branch,
+- was approved by the reviewer (the latest review approved it and marked it ready for review), and its run finished,
+- has checks, and all of them passed. A pull request with no checks at all isn't merged,
+- has no Inbox approval waiting or rejected,
+- has a risk score at or under the threshold, counting any commits pushed after the pull request opened,
+- doesn't touch CI config (`.github/`, `.gitea/`, `.forgejo/`, `.gitlab-ci.yml`), package manager config (`.npmrc`, `.yarnrc`, `.yarnrc.yml`), `CODEOWNERS`, Mergecrew's own config, or any of the project's sensitive paths.
+
+It merges at most one pull request per project per pass. If the pull request changed since Mergecrew looked, or GitHub says it can't be merged (for example a required review or check is missing), it's left alone and tried again on the next pass. Your branch protection rules still apply. To have each pull request tested against the latest base branch before it merges, turn on "Require branches to be up to date before merging" in branch protection. Every merge shows on the change's timeline as **Merged by mergecrew**.
+
+**Why Mergecrew merges instead of a workflow.** A pull request merged by a GitHub Actions workflow with its `GITHUB_TOKEN` doesn't start any workflows, so CI and deploys on the base branch don't run, and `Closes #n` doesn't close the issue. Mergecrew merges with its GitHub App, which you already installed with permission to write contents and pull requests, so the merge behaves like a person's: your workflows run and linked issues close. You don't need to add any secrets.
 
 ## Rollback
 

@@ -15,6 +15,7 @@ export * from './auto-promote.js';
 export * from './parse-package-diff.js';
 export * from './blast-radius.js';
 export * from './risk-score.js';
+export * from './auto-merge.js';
 export * from './graph-profile.js';
 export * from './stock-agents.js';
 export * from './lifecycle-templates.js';

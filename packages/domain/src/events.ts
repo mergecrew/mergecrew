@@ -29,6 +29,9 @@ export const TimelineEventType = z.enum([
   // Dropped from the promote digest (#471). Mergecrew opened a revert
   // PR on basePrBranch; the user reviews + merges it themselves.
   'CHANGESET_DROPPED',
+  // mergecrew merged its own pull request with its GitHub App (project
+  // setting `autoMergePullRequests`). Payload: { prNumber, sha }.
+  'CHANGESET_MERGED',
   // Native PR review surface (#420, V2.al). Fires when the runner
   // posts the reviewer agent's verdict as a GitHub PR review and
   // (on approve) flips the draft PR to ready-for-review.

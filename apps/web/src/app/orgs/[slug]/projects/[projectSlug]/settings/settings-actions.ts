@@ -17,6 +17,7 @@ export async function updateProjectAction(
     maxLinesChanged?: number;
     deniedPaths?: string[];
     autoMergeThreshold?: number;
+    autoMergePullRequests?: boolean;
     sensitivePaths?: string[];
     graphProfile?: 'fast' | 'careful' | 'roster' | 'custom';
     graphYaml?: string | null;

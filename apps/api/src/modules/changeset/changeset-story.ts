@@ -416,7 +416,13 @@ export function buildTimeline(input: {
     });
   }
   if (input.pr?.state === 'merged') {
-    out.push({ kind: 'merged', at: iso(input.pr.mergedAt), title: 'Merged', url: input.pr.url });
+    const byMergecrew = input.events.some((e) => e.type === 'CHANGESET_MERGED');
+    out.push({
+      kind: 'merged',
+      at: iso(input.pr.mergedAt),
+      title: byMergecrew ? 'Merged by mergecrew' : 'Merged',
+      url: input.pr.url,
+    });
   } else if (input.pr?.state === 'closed') {
     out.push({ kind: 'closed', at: iso(input.pr.closedAt), title: 'Closed without merging', url: input.pr.url });
   }
