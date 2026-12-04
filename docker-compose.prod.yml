@@ -145,7 +145,7 @@ services:
   # internal-only network. Only the services that use queues join it;
   # web does not.
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: mergecrew-redis
     restart: unless-stopped
     logging: *logging
