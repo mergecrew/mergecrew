@@ -137,8 +137,8 @@ agents:
   backend_engineer:
     model: capability:reasoning+tools+200k
     fallback:
-      - bedrock/anthropic.claude-opus-4-7
-      - openai/gpt-5-codex
+      - bedrock/global.anthropic.claude-opus-5-5
+      - openai/gpt-6.2-astra
     skills: [repo.*, build.*, deploy.dev, deploy.status]
     do_not_touch: ["apps/*/src/auth/**", "apps/*/src/billing/payments/**"]
   security_reviewer:                 # specialist reviewer: runs only when

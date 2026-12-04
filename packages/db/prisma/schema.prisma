@@ -610,6 +610,13 @@ model ModelPriceTable {
   outputPerMillionUsd     Decimal  @map("output_per_million_usd") @db.Decimal(10, 6)
   cacheReadPerMillionUsd  Decimal? @map("cache_read_per_million_usd") @db.Decimal(10, 6)
   cacheWritePerMillionUsd Decimal? @map("cache_write_per_million_usd") @db.Decimal(10, 6)
+  /// Prompt-length tier: prompts over this many input tokens use the
+  /// long-context rates below. Null when the model has one rate.
+  longContextThresholdTokens       Int?     @map("long_context_threshold_tokens")
+  longContextInputPerMillionUsd    Decimal? @map("long_context_input_per_million_usd") @db.Decimal(10, 6)
+  longContextOutputPerMillionUsd   Decimal? @map("long_context_output_per_million_usd") @db.Decimal(10, 6)
+  longContextCacheReadPerMillionUsd  Decimal? @map("long_context_cache_read_per_million_usd") @db.Decimal(10, 6)
+  longContextCacheWritePerMillionUsd Decimal? @map("long_context_cache_write_per_million_usd") @db.Decimal(10, 6)
 
   @@id([providerKind, modelId, effectiveAt])
   @@map("model_price_table")

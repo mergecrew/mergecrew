@@ -238,6 +238,34 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
   };
 
+  // Unpriced models seen this step, so the warning is emitted once each.
+  const unpricedReported = new Set<string>();
+  const reportUnpricedModel = async (
+    providerKind: string,
+    modelId: string,
+    price: { inputPerMillionUsd: number; outputPerMillionUsd: number },
+  ): Promise<void> => {
+    const key = `${providerKind}/${modelId}`;
+    if (unpricedReported.has(key)) return;
+    unpricedReported.add(key);
+    await ctx.eventlog.emit({
+      organizationId: ctx.organizationId,
+      projectId: ctx.projectId,
+      dailyRunId: ctx.runId,
+      workflowRunId: ctx.workflowRunId,
+      agentStepId: ctx.agentStepId,
+      changesetId: ctx.changesetId ?? null,
+      type: 'MODEL_PRICE_MISSING',
+      actor: { kind: 'system' },
+      payload: {
+        providerKind,
+        modelId,
+        inputPerMillionUsd: price.inputPerMillionUsd,
+        outputPerMillionUsd: price.outputPerMillionUsd,
+      },
+    });
+  };
+
   const agentNode = async (state: State): Promise<Partial<State>> => {
     if (abortSignal.aborted) {
       return { outcome: { kind: 'cancelled' } };
@@ -295,10 +323,13 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const latencyMs = Date.now() - startedAt;
 
     const usage = extractUsage(aiMessage);
-    const price = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
-    const usd =
-      (price ? estimateUsd(price, usage) : 0) +
-      webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
+    // Never $0 for an unknown model: an unpriced model is charged at the
+    // provider's highest list rate, so USD budgets and caps still trip.
+    const priced = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
+    const usd = estimateUsd(priced.price, usage) + webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
+    if (priced.source === 'fallback') {
+      await reportUnpricedModel(cfg.kind, resolved.modelId, priced.price);
+    }
     ctx.budget.add(usage, usd);
     await ctx.recordModelTurn({
       providerId: resolved.providerId,

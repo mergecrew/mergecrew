@@ -83,7 +83,7 @@ export function UserMenuDropdown({
           {orgs.length > 0 && (
             <div className="border-b border-hair-2 py-1">
               <div className="px-4 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
-                Organisation
+                Organization
               </div>
               <ul className="m-0 list-none p-0">
                 {orgs.map((o) => {
@@ -113,7 +113,7 @@ export function UserMenuDropdown({
                     className="flex items-center gap-2 px-4 py-[7px] text-[13px] text-muted no-underline hover:bg-paper-2 hover:text-ink"
                   >
                     <Plus size={14} aria-hidden />
-                    <span>New organisation</span>
+                    <span>New organization</span>
                   </Link>
                 </li>
               </ul>

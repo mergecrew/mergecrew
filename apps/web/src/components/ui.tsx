@@ -24,7 +24,16 @@ import { clsx } from 'clsx';
  * padding" complaint we've shipped traces back to that.
  */
 const HAS_PADDING_RE = /(?:^|\s)(?:p|px|py|pt|pb|pl|pr)-/;
-export function Card({ children, className }: { children: ReactNode; className?: string }) {
+export function Card({
+  children,
+  className,
+  dataTour,
+}: {
+  children: ReactNode;
+  className?: string;
+  /** Anchor for the demo-project tour (`[data-tour="…"]`). */
+  dataTour?: string;
+}) {
   const callerOverridesPadding = className ? HAS_PADDING_RE.test(className) : false;
   return (
     <div
@@ -33,6 +42,7 @@ export function Card({ children, className }: { children: ReactNode; className?:
         !callerOverridesPadding && 'p-5',
         className,
       )}
+      data-tour={dataTour}
     >
       {children}
     </div>
@@ -455,14 +465,20 @@ export function PageHead({
   title,
   meta,
   actions,
+  dataTour,
 }: {
   crumb: { label: string; href?: string }[];
   title: string;
   meta?: ReactNode;
   actions?: ReactNode;
+  /** Anchor for the demo-project tour (`[data-tour="…"]`). */
+  dataTour?: string;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-hair pb-5 sm:mb-7 sm:gap-6">
+    <div
+      className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-hair pb-5 sm:mb-7 sm:gap-6"
+      data-tour={dataTour}
+    >
       <div className="min-w-0 flex-1">
         <div className="mb-[10px] flex flex-wrap items-center gap-[10px] font-mono text-[11px] uppercase tracking-[0.06em] text-muted">
           {crumb.map((c, i) => (
@@ -503,6 +519,7 @@ export function Tile({
   energy,
   positive,
   delta,
+  dataTour,
 }: {
   k: string;
   v: string;
@@ -511,9 +528,11 @@ export function Tile({
   energy?: boolean;
   positive?: boolean;
   delta?: { dir: 'up' | 'down'; label: string };
+  /** Anchor for the demo-project tour (`[data-tour="…"]`). */
+  dataTour?: string;
 }) {
   return (
-    <div className="border border-hair bg-paper px-[18px] py-[16px]">
+    <div className="border border-hair bg-paper px-[18px] py-[16px]" data-tour={dataTour}>
       <span className="mb-[10px] block font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
         {k}
       </span>
