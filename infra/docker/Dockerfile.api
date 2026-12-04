@@ -94,6 +94,12 @@ RUN --mount=type=bind,from=build,source=/repo/node_modules/.pnpm,target=/build-p
 # dependencies, which are the Prisma CLI, @prisma/client and the pg
 # adapter. No generated client: `migrate deploy` doesn't use one.
 FROM base AS migrate-deps
+# @prisma/engines' install script picks the schema engine for the OpenSSL
+# it finds. Without openssl here it falls back to the 1.1.x build, which
+# the bookworm runtime can't load, and the CLI then tries to download the
+# right one at run time into the read-only image.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
@@ -125,6 +131,11 @@ COPY --chown=node:node packages/db/package.json packages/db/prisma.config.ts /ap
 COPY --chown=node:node packages/db/prisma /app/packages/db/prisma
 RUN chown node:node /app
 USER node
+# Fail the build (rather than the deploy) unless the schema engine for this
+# image's platform is present: `prisma --version` resolves it, and fetches
+# it here, at build time, if the install step picked the wrong one.
+RUN /app/packages/db/node_modules/.bin/prisma --version >/dev/null \
+  && ls /app/node_modules/.pnpm/@prisma+engines@*/node_modules/@prisma/engines/ | grep -q 'schema-engine-.*openssl-3'
 CMD ["/app/packages/db/node_modules/.bin/prisma", "migrate", "deploy", \
      "--config", "/app/packages/db/prisma.config.ts", \
      "--schema", "/app/packages/db/prisma/schema.prisma"]
