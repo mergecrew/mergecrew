@@ -11,6 +11,8 @@ import { IsBoolean, IsObject, IsOptional, IsString, MaxLength } from 'class-vali
 import { requireInternalBearer } from '../../common/internal-auth.js';
 import { RunnerAgentService } from './runner-agent.service.js';
 import { SandboxOpsService, type ResultEnvelope } from './sandbox-ops.service.js';
+import { STEP_CREDENTIAL_PREFIX } from '@mergecrew/db';
+import { RunnerCredentialsService } from '../runner-credentials/runner-credentials.service.js';
 
 class PollOpsDto {
   @IsString()
@@ -41,8 +43,9 @@ class PostResultDto {
  * Three paths, two auth modes:
  *
  *   POST  /v1/runner-agent/sandbox-ops/:stepId/:op
- *      → supervisor-initiated dispatch. Authenticated by the
- *        deployment-internal shared secret (MERGECREW_INTERNAL_TOKEN).
+ *      → supervisor-initiated dispatch. Authenticated by the step's
+ *        credential (preferred) or the deployment-internal shared
+ *        secret (MERGECREW_INTERNAL_TOKEN, legacy supervisors).
  *        Enqueues the op + blocks on the result.
  *
  *   POST  /v1/runner-agent/sandbox-ops-poll
@@ -62,6 +65,7 @@ export class SandboxOpsController {
   constructor(
     private readonly agents: RunnerAgentService,
     private readonly ops: SandboxOpsService,
+    private readonly credentials: RunnerCredentialsService,
   ) {}
 
   private async resolveAgentBearer(authHeader: string | undefined) {
@@ -80,7 +84,16 @@ export class SandboxOpsController {
     @Param('op') op: string,
     @Body() body: unknown,
   ): Promise<ResultEnvelope> {
-    requireInternalBearer(authHeader);
+    // Preferred: the step credential the orchestrator minted for this
+    // step (valid only for this step while it is pending or running).
+    // Fallback: the deployment-wide internal token, for supervisors that
+    // predate step credentials.
+    const presented = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    if (presented.startsWith(STEP_CREDENTIAL_PREFIX)) {
+      await this.credentials.authorize(authHeader, stepId);
+    } else {
+      requireInternalBearer(authHeader);
+    }
     return this.ops.dispatch(stepId, op, body);
   }
 

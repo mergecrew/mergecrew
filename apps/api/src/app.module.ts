@@ -23,6 +23,7 @@ import { MfaModule } from './modules/mfa/mfa.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { ApiKeyModule } from './modules/api-key/api-key.module.js';
 import { RunnerAgentModule } from './modules/runner-agent/runner-agent.module.js';
+import { RunnerCredentialsModule } from './modules/runner-credentials/runner-credentials.module.js';
 import { OutboundWebhookModule } from './modules/outbound-webhook/outbound-webhook.module.js';
 import { MagicLinkModule } from './modules/magic-link/magic-link.module.js';
 import { HealthModule } from './modules/health/health.module.js';
@@ -53,6 +54,7 @@ import { AppThrottlerGuard } from './common/throttle.js';
     AdminModule,
     ApiKeyModule,
     RunnerAgentModule,
+    RunnerCredentialsModule,
     OutboundWebhookModule,
     MagicLinkModule,
     HealthModule,

@@ -13,6 +13,7 @@
 # and is refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
 # MERGECREW_DEV_AUTO_LOGIN must be off.
 # DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
+# MERGECREW_STEP_CREDENTIAL_KEY signs the runner's per-step credentials.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -63,6 +64,18 @@ if [ -z "$skill_key" ]; then
   err "SKILL_SIGNING_KEY is not set (runner skill policy HMAC key, 32+ bytes). Generate one with: openssl rand -hex 32"
 elif [ "${#skill_key}" -lt 32 ]; then
   err "SKILL_SIGNING_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+fi
+
+# Step credentials: the runner holds no KMS master key or GitHub App
+# key; the orchestrator signs a per-step credential with this key and the
+# api verifies it before handing out that step's secrets.
+step_key="$(env_value MERGECREW_STEP_CREDENTIAL_KEY)"
+if [ -z "$step_key" ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY is not set (signs the runner's per-step credentials, 32+ bytes). Generate one with: openssl rand -hex 32"
+elif [ "${#step_key}" -lt 32 ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+elif [ "$step_key" = "$skill_key" ]; then
+  err "MERGECREW_STEP_CREDENTIAL_KEY must differ from SKILL_SIGNING_KEY (the runner holds the skill key)."
 fi
 
 # Sandbox driver. Unset means docker. The process driver runs build

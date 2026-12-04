@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import type { Queue } from 'bullmq';
-import { withSystem, withTenant } from '@mergecrew/db';
+import { mintStepCredential, withSystem, withTenant } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { effectiveRunnerKind } from './runner-trust.js';
 
@@ -265,6 +265,7 @@ export class HeartbeatSweeper {
         workflowRunId,
         stepId,
         agentRef,
+        stepCredential: mintStepCredential({ stepId, organizationId, projectId }),
       },
       { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 },
     );

@@ -363,7 +363,7 @@ cp .env.example .env
 #   MERGECREW_TRUSTED_ORG_IDS=             # leave empty for single-tenant
 #   DOCKER_GID=<gid of /var/run/docker.sock>  # docker-proxy; required by check-prod-env.sh
 #   KMS_MASTER_KEY=base64:<32 bytes>       # `openssl rand -base64 32`
-#   MERGECREW_INTERNAL_TOKEN=<32+ chars>   # `openssl rand -hex 32`
+#   MERGECREW_STEP_CREDENTIAL_KEY=<32+ chars>  # `openssl rand -hex 32`; per-step runner credentials
 #   GITHUB_APP_* …                         # see the GitHub App setup doc
 #   DATABASE_URL=         # mergecrew_app      (runtime, RLS enforced)
 #   DATABASE_SYSTEM_URL=  # mergecrew_system   (runtime, cross-tenant, DML only) — required

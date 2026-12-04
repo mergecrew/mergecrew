@@ -17,6 +17,12 @@
 #     semantics `env_file:` had for that key.
 #   - `KEY: value` is fixed by this file.
 #
+# Runner secrets: the runner holds no KMS master key, no GitHub App
+# private key and no internal token. The orchestrator gives each step a
+# short-lived credential (MERGECREW_STEP_CREDENTIAL_KEY, orchestrator +
+# api only) that the runner trades with the api for that step's
+# decrypted secrets and repository-scoped GitHub tokens.
+#
 # Database roles (infra/sql/native-bootstrap.sql):
 #   DATABASE_URL          mergecrew_app      api, orchestrator, runner, worker-cron
 #   DATABASE_SYSTEM_URL   mergecrew_system   api, orchestrator, runner, worker-cron
@@ -36,6 +42,7 @@
 # dedicated numeric uid that no host account should use:
 #
 #   10001  api, orchestrator, worker-cron, migrate (group 10001 reads ./secrets)
+#          (the runner, 10003, has no access to ./secrets)
 #   10002  web
 #   10003  runner, and the sandbox containers it starts (RUNNER_SANDBOX_UID)
 #   10004  redis
@@ -68,7 +75,6 @@ x-env-backend: &env-backend
   DATABASE_URL:
   DATABASE_SYSTEM_URL:
   REDIS_URL:
-  KMS_MASTER_KEY:
   MERGECREW_DEMO_MODE:
   MERGECREW_AGENT_STUB:
   MERGECREW_TELEMETRY_URL:
@@ -77,6 +83,11 @@ x-env-backend: &env-backend
   # skills). Leave unset in production.
   MERGECREW_ALLOW_PRIVATE_EGRESS:
   MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS:
+
+# Envelope-encryption master key (api, orchestrator, worker-cron; never
+# the runner).
+x-env-kms: &env-kms
+  KMS_MASTER_KEY:
 
 # instance_builtin runner trust (packages/domain trusted-orgs; api,
 # orchestrator, and worker-cron's run readiness check). The *_SLUG pair
@@ -327,7 +338,9 @@ services:
     <<: *hardening
     user: '10001:10001'
     environment:
-      <<: [*env-backend, *env-github-app, *env-email, *env-trust]
+      <<: [*env-backend, *env-kms, *env-github-app, *env-email, *env-trust]
+      # Verifies the runner's step credentials.
+      MERGECREW_STEP_CREDENTIAL_KEY:
       GITHUB_APP_WEBHOOK_SECRET:
       GITHUB_APP_INSTALL_REDIRECT_URI:
       LINEAR_WEBHOOK_SECRET:
@@ -387,7 +400,9 @@ services:
     tmpfs:
       - /tmp:size=64m
     environment:
-      <<: [*env-backend, *env-github-app, *env-email, *env-trust]
+      <<: [*env-backend, *env-kms, *env-github-app, *env-email, *env-trust]
+      # Signs a step credential into each dispatched runner job.
+      MERGECREW_STEP_CREDENTIAL_KEY:
       JWT_SECRET:
       WEB_BASE_URL:
       SLACK_BOT_TOKEN:
@@ -444,16 +459,23 @@ services:
     <<: *hardening
     # Sandbox containers run as the same uid (RUNNER_SANDBOX_UID below):
     # the runner can't chown the workspace to another uid without root.
-    # Group 10001 only to read ./secrets (the GitHub App key).
+    # No ./secrets mount and no group 10001: the GitHub App key stays
+    # with the api and orchestrator.
     user: '10003:10003'
-    group_add: ['10001']
     tmpfs:
       - /tmp:size=256m,mode=1777
     # The runner needs DATABASE_URL (withTenant step bookkeeping) and
     # DATABASE_SYSTEM_URL (runner-profile lookups, ephemeral agent
-    # tokens). Never the migrator URL.
+    # tokens). Never the migrator URL, the KMS master key, the GitHub App
+    # private key or the internal token: tenant secrets and GitHub tokens
+    # come from the api per step (step credentials, see the header).
     environment:
-      <<: [*env-backend, *env-github-app, *env-email]
+      <<: [*env-backend, *env-email]
+      # App id / slug only (bot login for trusted intake); no private key.
+      GITHUB_APP_ID:
+      GITHUB_APP_SLUG:
+      # The api inside the compose network, for step credentials.
+      MERGECREW_INTERNAL_API_URL: http://api:4000
       # Same path on both sides of the bind mount below — the
       # DockerDriver passes this as the source path of the sandbox
       # container's `-v workspacePath:/workspace`, and that source is
@@ -467,7 +489,6 @@ services:
       HOME: /tmp
       API_BASE_URL:
       MERGECREW_API_BASE_URL:
-      MERGECREW_INTERNAL_TOKEN:
       MERGECREW_STUB_REVIEWER_VERDICT:
       MERGECREW_ENV:
       # Required in production: without it the runner refuses high-impact
@@ -524,7 +545,6 @@ services:
       - 'host.docker.internal:host-gateway'
     networks: [internal, docker-api]
     volumes:
-      - ./secrets:/app/secrets:ro
       # Persisted transcripts (TRANSCRIPT_LOCAL_DIR in .env), owned by
       # 10003 (prepare-volumes).
       - transcripts:/var/mergecrew/transcripts
@@ -548,6 +568,7 @@ services:
       prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       docker-proxy: { condition: service_healthy }
+      api: { condition: service_healthy }
     deploy:
       resources:
         limits:
@@ -568,7 +589,7 @@ services:
     # KMS key (BYOK provider decryption; Bedrock credentials are stored
     # per provider, not taken from the environment).
     environment:
-      <<: [*env-backend, *env-trust]
+      <<: [*env-backend, *env-kms, *env-trust]
       WORKER_CRON_TICK_MS:
       EVAL_CRON_MIN_INTERVAL_MS:
       STUCK_RUN_RUNNING_MS:

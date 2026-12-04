@@ -35,6 +35,7 @@ import {
   UNSANDBOXED_OPT_IN_ENV,
 } from './sandbox-mode.js';
 import { sandboxPolicyFromEnv, type SandboxPolicy } from './sandbox-policy-env.js';
+import { stepCredentialClientFor, usesBrokeredSecrets } from './step-credentials.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -201,6 +202,12 @@ type RunnerStepJob = {
    *                       runner (#772).
    */
   executor?: 'local' | 'agent' | 'fargate-byo' | 'github-actions';
+  /**
+   * Step-scoped credential from the orchestrator (see @mergecrew/db
+   * step-credential). Used for the API's credential endpoints and for
+   * sandbox-op dispatch to a BYO agent.
+   */
+  stepCredential?: string;
 };
 
 async function handleStepJob(data: RunnerStepJob) {
@@ -211,12 +218,12 @@ async function handleStepJob(data: RunnerStepJob) {
   let fargateTaskArn: string | undefined;
   if (executor === 'fargate-byo') {
     fargateTaskArn = await launchFargateForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
+    driver = buildAgentDriverForStep(data.stepId, data.stepCredential);
   } else if (executor === 'github-actions') {
     await launchGithubActionsForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
+    driver = buildAgentDriverForStep(data.stepId, data.stepCredential);
   } else if (executor === 'agent') {
-    driver = buildAgentDriverForStep(data.stepId);
+    driver = buildAgentDriverForStep(data.stepId, data.stepCredential);
   } else {
     driver = await driverPromise;
   }
@@ -286,10 +293,14 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
       `github-actions: org ${data.organizationId} is not on the github_actions profile (got ${profile?.kind ?? 'none'})`,
     );
   }
+  // Without KMS_MASTER_KEY here, the API decrypts the token for this step.
+  const githubToken = usesBrokeredSecrets()
+    ? (await stepCredentialClientFor(data.stepId, data.stepCredential)?.secrets())?.githubActionsToken
+    : undefined;
   if (
     !profile.githubRepoFullName ||
     !profile.githubWorkflowFileName ||
-    !profile.githubTokenCiphertext
+    !(githubToken ?? profile.githubTokenCiphertext)
   ) {
     throw new Error(
       'github-actions: profile is missing required fields (githubRepoFullName / githubWorkflowFileName / githubTokenCiphertext)',
@@ -303,7 +314,8 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
     profile: {
       githubRepoFullName: profile.githubRepoFullName,
       githubWorkflowFileName: profile.githubWorkflowFileName,
-      githubTokenCiphertext: profile.githubTokenCiphertext,
+      githubTokenCiphertext: profile.githubTokenCiphertext ?? undefined,
+      githubToken,
     },
     apiBaseUrl,
     logger,
@@ -378,9 +390,16 @@ async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
   return taskArn;
 }
 
-function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
-  const baseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
-  const authToken = (process.env.MERGECREW_INTERNAL_TOKEN ?? '').trim();
+function buildAgentDriverForStep(stepId: string, stepCredential?: string): HttpSandboxDriver {
+  const baseUrl = (
+    process.env.MERGECREW_INTERNAL_API_URL ??
+    process.env.MERGECREW_API_BASE_URL ??
+    process.env.API_BASE_URL ??
+    ''
+  ).trim();
+  // The step's own credential (only valid for this step); the
+  // deployment-wide internal token is the fallback for jobs without one.
+  const authToken = (stepCredential ?? process.env.MERGECREW_INTERNAL_TOKEN ?? '').trim();
   if (!baseUrl) {
     throw new Error(
       'MERGECREW_API_BASE_URL (or API_BASE_URL) is required on the supervisor to drive agent-profile steps',
@@ -388,7 +407,7 @@ function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
   }
   if (!authToken) {
     throw new Error(
-      'MERGECREW_INTERNAL_TOKEN is required on the supervisor to authenticate sandbox-op dispatch',
+      'sandbox-op dispatch needs the step credential (set MERGECREW_STEP_CREDENTIAL_KEY on the orchestrator and API) or MERGECREW_INTERNAL_TOKEN',
     );
   }
   return new HttpSandboxDriver({ baseUrl, authToken, stepId });

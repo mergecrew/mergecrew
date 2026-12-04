@@ -166,6 +166,7 @@ import { maybeRunMiseInstall } from './mise-install.js';
 import { maybeBuildDevcontainer } from './devcontainer-build.js';
 import { maybeRunSetup } from './setup-script.js';
 import { guardSandboxes } from './sandbox-guard.js';
+import { stepCredentialClientFor, usesBrokeredSecrets, type StepSecrets } from './step-credentials.js';
 import { resolveCacheMounts } from './cache-mounts.js';
 
 interface StepArgs {
@@ -199,6 +200,12 @@ interface StepArgs {
    * agent).
    */
   executor?: 'local' | 'agent';
+  /**
+   * Step-scoped credential minted by the orchestrator. Traded with the
+   * API for this step's decrypted secrets and GitHub installation tokens
+   * when the runner holds no KMS master key / App private key.
+   */
+  stepCredential?: string;
 }
 
 /**
@@ -345,6 +352,20 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     );
   }
 
+  // Tenant secrets. Without KMS_MASTER_KEY in this process (the
+  // production split) they come decrypted from the API, for this step
+  // only, against the step credential.
+  const credentialClient = stepCredentialClientFor(stepId, args.stepCredential);
+  let brokered: StepSecrets | undefined;
+  if (usesBrokeredSecrets()) {
+    if (!credentialClient) {
+      throw new Error(
+        'runner has no KMS_MASTER_KEY and this step has no step credential (or MERGECREW_INTERNAL_API_URL / API_BASE_URL is unset); set MERGECREW_STEP_CREDENTIAL_KEY on the API and orchestrator',
+      );
+    }
+    brokered = await credentialClient.secrets();
+  }
+
   const llmProviders = await withTenant(organizationId, (tx) =>
     tx.llmProvider.findMany({ where: { organizationId } }),
   );
@@ -357,7 +378,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // closed instead of using this host's ambient AWS credentials.
   const registry = new ProviderRegistry(
     llmProviders.map((p) => ({
-      ...providerConfigFromRow(p, decryptDevOnly),
+      ...providerConfigFromRow(p, brokered ? () => brokered!.llmProviders[p.id] ?? '' : decryptDevOnly),
       capabilityOverrides: undefined,
     })),
   );
@@ -507,6 +528,16 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const intake = intakePolicyForRun(runId, intakeTarget?.config);
   if (ghCreds) {
     vcs = createBoundGitHubProvider({ ...ghCreds, authorizeInstallation, trustPolicy: intake });
+  } else if (credentialClient) {
+    // No App private key here: installation tokens are minted by the API,
+    // scoped to this project's connected repository.
+    vcs = createBoundGitHubProvider({
+      appId: process.env.GITHUB_APP_ID?.trim() || 'api-minted',
+      privateKey: '',
+      mintInstallationToken: (req) => credentialClient.mintInstallationToken(req),
+      authorizeInstallation,
+      trustPolicy: intake,
+    });
   }
 
   // Workspace bootstrap (idempotent, runs once per dailyRun). The first
@@ -820,7 +851,11 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         where: { projectId, name: TRACKER_TOKEN_SECRET },
       }),
     );
-    const storedToken = tokenRow ? decryptDevOnly(tokenRow.ciphertext) : null;
+    const storedToken = brokered
+      ? brokered.projectSecrets[TRACKER_TOKEN_SECRET] ?? null
+      : tokenRow
+        ? decryptDevOnly(tokenRow.ciphertext)
+        : null;
     // Decrypted tenant secret: outbound text containing it is refused.
     registerKnownSecret(storedToken);
     if (trackerTarget.adapterId === 'github-issues') {
@@ -886,8 +921,13 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         where: { projectId, name: ERROR_TRACKER_TOKEN_SECRET },
       }),
     );
-    if (tokenRow && errorTarget.adapterId === 'sentry') {
-      const token = decryptDevOnly(tokenRow.ciphertext);
+    const errorToken = brokered
+      ? brokered.projectSecrets[ERROR_TRACKER_TOKEN_SECRET]
+      : tokenRow
+        ? decryptDevOnly(tokenRow.ciphertext)
+        : undefined;
+    if (errorToken && errorTarget.adapterId === 'sentry') {
+      const token = errorToken;
       registerKnownSecret(token);
       const cfg = errorTarget.config as { org?: string; project?: string };
       if (cfg.org && cfg.project) {
@@ -2062,9 +2102,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
 }
 
 /**
- * Decrypt-on-read helper. In production the runner asks the API for a short-
- * lived plaintext per call. For V1 monorepo simplicity we re-implement the
- * envelope decryption inline using the same KMS_MASTER_KEY.
+ * Local decrypt, for runners that hold KMS_MASTER_KEY (local development,
+ * deployments without step credentials). Production runners get the
+ * plaintext from the API per step instead (`step-credentials.ts`).
  */
 function decryptDevOnly(blob: Uint8Array): string {
   const v = process.env.KMS_MASTER_KEY ?? '';
