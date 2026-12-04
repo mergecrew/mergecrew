@@ -52,10 +52,10 @@ jobs:
       - if: steps.gate.outputs.skip != '1'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: 'pnpm'
       - if: steps.gate.outputs.skip != '1'
-        run: pnpm install --frozen-lockfile=false
+        run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.skip != '1'
         name: Run e2e
         env:

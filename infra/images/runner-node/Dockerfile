@@ -12,7 +12,7 @@
 #
 # Size budget: ≤ 250 MB compressed (#558).
 
-ARG NODE_TAG=20-bookworm-slim
+ARG NODE_TAG=26-bookworm-slim
 FROM node:${NODE_TAG}
 
 ARG MISE_VERSION=v2025.5.0
@@ -29,6 +29,16 @@ RUN apt-get update \
         git \
         tini \
     && rm -rf /var/lib/apt/lists/*
+
+# Node 25+ images ship neither corepack nor yarn; earlier images shipped both
+# (corepack without its pnpm/yarn shims enabled, plus yarn classic). Restore
+# exactly that toolset so projects keep `corepack` and `yarn`.
+ARG COREPACK_VERSION=0.36.0
+ARG YARN_VERSION=1.22.22
+RUN npm install -g --no-fund --no-audit "corepack@${COREPACK_VERSION}" \
+    && rm -f /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    && npm install -g --no-fund --no-audit "yarn@${YARN_VERSION}" \
+    && corepack --version && yarn --version
 
 # mise (polyglot tool-version manager). Uses the official multi-arch
 # installer so amd64 + arm64 image builds both succeed. Phase 2 (#568)

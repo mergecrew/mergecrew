@@ -191,7 +191,7 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
    ```sh
    RUNNER_SANDBOX=docker
    # optional:
-   RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:20
+   RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26
    RUNNER_OCI_RUNTIME=runsc           # gVisor; default 'runc' is fine for most
    RUNNER_DOCKER_BIN=podman           # for rootless/podman setups
    RUNNER_DOCKER_GID=988              # override the entrypoint's socket-GID stat (rare)

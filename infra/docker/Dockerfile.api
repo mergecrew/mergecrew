@@ -8,14 +8,14 @@
 # This image also runs the `migrate` (prisma migrate deploy) and, in
 # docker-compose.full.yml, `seed` one-shots, so the Prisma CLI, the
 # schema/migrations and packages/db/dist/seed.js are part of the runtime.
-ARG NODE_VERSION=22-bookworm-slim
+ARG NODE_VERSION=26-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
 WORKDIR /repo
-# Resolve the pinned pnpm (package.json#packageManager) once, here, so
-# every stage below reuses it instead of downloading it again.
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
 COPY package.json ./
-RUN corepack enable && corepack install
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 # Every workspace package.json, and nothing else, so the install layers
 # below stay cached until a manifest (or the lockfile) changes.
@@ -30,7 +30,7 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
 COPY --from=manifests /manifests/ ./
 # pnpm's content-addressable store mounted as a BuildKit cache mount.
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false --filter "@mergecrew/api..."
+    pnpm install --frozen-lockfile --filter "@mergecrew/api..."
 
 FROM deps AS build
 COPY . .
@@ -50,7 +50,7 @@ FROM base AS prod-deps
 COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false --prod --filter "@mergecrew/api..."
+    pnpm install --frozen-lockfile --prod --filter "@mergecrew/api..."
 # Drop files nothing reads at runtime (~330 MB of this tree):
 #  - source maps and TypeScript declarations (the typescript package
 #    keeps its lib/*.d.ts, which its compiler API needs if loaded);
@@ -78,7 +78,6 @@ WORKDIR /app
 # node:bookworm-slim doesn't ship it.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
-RUN corepack enable
 # Same layout as before: the root node_modules (pnpm virtual store),
 # apps/api/node_modules and packages/*/node_modules (symlinks into it),
 # so Node's resolution from /app/apps/api/dist/main.js is unchanged.
