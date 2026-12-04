@@ -454,12 +454,20 @@ export async function sweepOpenIssues(args: {
    * them are released in the same pass. Omitted: not checked.
    */
   mergeCandidates?: () => Promise<MergeCandidate[]>;
+  /**
+   * Issues just read as closed or deleted (the webhook's own issue, or the
+   * closed issues the reconcile pass read). GitHub's open-issue list can
+   * still show an issue for a moment after it closes; these count as
+   * closed regardless, so their dependents aren't held again.
+   */
+  knownClosed?: Set<number>;
   logger?: Logger;
 }): Promise<{ created: number; cancelled: number; reranked: number; closed: number } | null> {
   const { target, client, store } = args;
   if (!client.listOpenIssuesRaw) return null;
   const { issues, complete } = await client.listOpenIssuesRaw();
   const numbers = new Set(issues.map((i) => i.number));
+  for (const n of args.knownClosed ?? []) numbers.delete(n);
   // Best-effort: a failure here (GitHub or the database) must not stop the sweep.
   let closed: number[] = [];
   if (args.mergeCandidates) {
@@ -641,7 +649,13 @@ export async function handleIssuesWebhook(
       isOpen: openLookup(client),
     });
     const swept = sweep
-      ? await sweepOpenIssues({ target, client, store, skip: new Set([number]) })
+      ? await sweepOpenIssues({
+          target,
+          client,
+          store,
+          skip: new Set([number]),
+          knownClosed: issue.state === 'open' ? undefined : new Set([number]),
+        })
       : null;
     deps.logger.info(
       {
@@ -718,6 +732,7 @@ export async function reconcileProjectIssues(args: {
     client,
     store,
     skip: new Set(issues.filter((i) => i.state === 'open').map((i) => i.number)),
+    knownClosed: new Set(issues.filter((i) => i.state !== 'open').map((i) => i.number)),
     mergeCandidates: () => (deps.mergeCandidatesFor ?? prismaMergeCandidates)(target),
     logger: deps.logger,
   });
