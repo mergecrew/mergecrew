@@ -255,7 +255,7 @@ export function RepoForm({
         <span className="font-medium">Issues source: GitHub Issues.</span> We&apos;ll wire{' '}
         <code>tracker.list_issues</code> / <code>tracker.create_issue</code> to this repo&apos;s
         Issues tab on connect — Discovery and BugTriage agents call those every run. Switch to
-        Linear later from the project&apos;s Integrations page.
+        Linear later in this page&apos;s Issue tracker section.
       </div>
 
       <div className="flex flex-wrap gap-2">

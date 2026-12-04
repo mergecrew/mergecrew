@@ -5,6 +5,7 @@ import { landingPath, type LandingTarget } from '@/lib/landing';
 import { PreOrgNav } from '@/components/pre-org-nav';
 import { CreateOrgForm } from '@/components/create-org-form';
 import { createOrgAction } from './orgs/new/actions';
+import { ONBOARDING_STEPS, STOCK_LIFECYCLE_TEMPLATES } from '@mergecrew/domain';
 import { Nav } from '@/components/landing/nav';
 import { Mast } from '@/components/landing/mast';
 import { Hero } from '@/components/landing/hero';
@@ -70,6 +71,8 @@ function Landing() {
 }
 
 function NewOrgFlow() {
+  // New projects get the `roster` template (project create, #480).
+  const defaultTemplate = STOCK_LIFECYCLE_TEMPLATES.find((t) => t.id === 'roster');
   return (
     <div className="min-h-screen bg-bg text-ink">
       <PreOrgNav />
@@ -95,13 +98,23 @@ function NewOrgFlow() {
               projects page.
             </li>
             <li>
-              An onboarding wizard for LLM provider → repo → deploy target → lifecycle template.
+              A setup wizard, {ONBOARDING_STEPS.length} steps from here to your first run:
+              <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                {ONBOARDING_STEPS.map((step) => (
+                  <li key={step.key}>{step.label}</li>
+                ))}
+              </ol>
             </li>
             <li>
-              Four stock lifecycle templates (<code className="font-mono text-xs">generic-careful</code>,{' '}
-              <code className="font-mono text-xs">nextjs-vercel</code>,{' '}
-              <code className="font-mono text-xs">python-render</code>,{' '}
-              <code className="font-mono text-xs">go-fly</code>).
+              <strong className="text-ink">Bring your own runner.</strong> Agents edit and test your
+              code on a runner you control: one container on any machine with Docker and outbound
+              HTTPS. The wizard shows the command, and your first run waits until the runner checks
+              in.
+            </li>
+            <li>
+              {STOCK_LIFECYCLE_TEMPLATES.length} stock lifecycle templates. New projects start on{' '}
+              <span className="text-ink">{defaultTemplate?.name ?? 'the full roster'}</span>; switch
+              to a simpler Planner → Coder → Reviewer flow from a project&apos;s Lifecycle page.
             </li>
           </ul>
         </section>

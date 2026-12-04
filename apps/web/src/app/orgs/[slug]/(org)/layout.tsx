@@ -29,10 +29,24 @@ export default async function OrgChromeLayout({
   // spend snapshot. Anything failing falls back to the slug — page
   // bodies still own the canonical error path.
   let org: OrgSummary | null = null;
+  let setup: { done: number; total: number } | null = null;
   try {
     const session = await getSession();
     if (session) {
-      org = await api<OrgSummary>(`/v1/orgs/${slug}`, { session });
+      const [orgRes, onboarding] = await Promise.all([
+        api<OrgSummary>(`/v1/orgs/${slug}`, { session }),
+        // Setup progress for the sidebar's "Setup" entry (#879).
+        api<{ steps: Array<{ status: string }>; complete: boolean }>(`/v1/orgs/${slug}/onboarding`, {
+          session,
+        }).catch(() => null),
+      ]);
+      org = orgRes;
+      if (onboarding && !onboarding.complete) {
+        setup = {
+          done: onboarding.steps.filter((s) => s.status === 'complete').length,
+          total: onboarding.steps.length,
+        };
+      }
     }
   } catch {
     /* fall through */
@@ -58,6 +72,7 @@ export default async function OrgChromeLayout({
           projectCount={org?.projectCount}
           mtdSpend={formatUsd(org?.mtdSpendUsd)}
           monthlyCap={formatUsd(org?.monthlyCapUsd)}
+          setup={setup}
         />
       }
     >

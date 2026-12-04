@@ -10,6 +10,7 @@ export * from './messages.js';
 export * from './tools.js';
 export * from './errors.js';
 export * from './slugs.js';
+export * from './onboarding-steps.js';
 export * from './auto-promote.js';
 export * from './parse-package-diff.js';
 export * from './blast-radius.js';
