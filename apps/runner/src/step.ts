@@ -45,7 +45,6 @@ import {
   type AutoPromoteRule as AutoPromoteRuleType,
   type BlastRadiusLimits,
   type MergecrewConfig,
-  type ModelCapability,
   type PackageJsonVersionChange,
   type StepOutcome,
   type TestSummary,
@@ -64,8 +63,9 @@ import {
   estimateUsd,
   priceFor,
   promptTokens,
-  normalizePreferenceOrder,
+  llmProfileFromRow,
   providerConfigFromRow,
+  selectDefaultProfile,
   type LlmProfile,
 } from '@mergecrew/llm';
 import {
@@ -400,32 +400,35 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     tx.llmProvider.findMany({ where: { organizationId } }),
   );
   const profiles = await withTenant(organizationId, (tx) =>
-    tx.llmProfile.findMany({ where: { organizationId } }),
+    tx.llmProfile.findMany({ where: { organizationId }, orderBy: { createdAt: 'asc' } }),
+  );
+  const orgDefaults = await withTenant(organizationId, (tx) =>
+    tx.organization.findUnique({
+      where: { id: organizationId },
+      select: { defaultLlmProfileId: true },
+    }),
   );
 
   // Credentials — and for Bedrock the region — come from the tenant's
   // provider row only. A Bedrock provider without stored credentials fails
-  // closed instead of using this host's ambient AWS credentials.
+  // closed instead of using this host's ambient AWS credentials. The
+  // provider's model list and per-model capability declarations come
+  // from the row too.
   const registry = new ProviderRegistry(
-    llmProviders.map((p) => ({
-      ...providerConfigFromRow(
+    llmProviders.map((p) =>
+      providerConfigFromRow(
         p,
         brokered ? () => brokered!.llmProviders[p.id] ?? '' : decryptDevOnly,
       ),
-      capabilityOverrides: undefined,
-    })),
+    ),
   );
   const router = new CapabilityRouter(registry, new CircuitBreaker());
 
-  const profile: LlmProfile = profiles[0]
-    ? {
-        id: profiles[0].id,
-        name: profiles[0].name,
-        // Rows written by older bootstrap scripts hold { providerId, modelId }
-        // objects; the router only reads "<providerId>/<modelId>" strings.
-        preferenceOrder: normalizePreferenceOrder(profiles[0].preferenceOrder),
-        capabilityRouting: profiles[0].capabilityRouting as Record<string, ModelCapability>,
-      }
+  // The org's default profile (selectDefaultProfile): the same one
+  // nightly evals use.
+  const profileRow = selectDefaultProfile(profiles, orgDefaults?.defaultLlmProfileId);
+  const profile: LlmProfile = profileRow
+    ? llmProfileFromRow(profileRow)
     : { id: 'default', name: 'default', preferenceOrder: [], capabilityRouting: {} };
 
   // Per-run shared workspace. In dev defaults to a tmp dir; in prod set

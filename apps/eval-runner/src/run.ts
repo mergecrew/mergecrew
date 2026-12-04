@@ -6,7 +6,8 @@
 
 import { createDecipheriv } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { withSystem, withTenant } from '@mergecrew/db';
+import { orgSpendLimitStatus, spendLimitStopReason, withSystem, withTenant } from '@mergecrew/db';
+import { PLANNER_SYSTEM_PROMPT, REVIEWER_SYSTEM_PROMPT } from '@mergecrew/agent-runtime';
 import {
   compareSnapshot,
   listFixtures,
@@ -21,9 +22,12 @@ import {
   priceFor,
   normalizePreferenceOrder,
   providerConfigFromRow,
+  selectDefaultProfile,
   type ProviderConfig,
 } from '@mergecrew/llm';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
+import { resolveEvalModel } from './model-ref.js';
+import { scorePlan, scoreReview, scoringFor, type CaseScore } from './score.js';
 
 export interface RunEvalsArgs {
   orgSlug: string;
@@ -62,7 +66,49 @@ function decryptDevOnly(blob: Uint8Array): string {
   return Buffer.concat([dec.update(ct), dec.final()]).toString('utf8');
 }
 
-function buildPrompt(fixture: LoadedFixture, treeSummary: string): { system: string; human: string } {
+const NO_TOOLS_NOTE =
+  'This is an evaluation case: you have no tools. Everything you need is in this message. Reply with your final output only.';
+
+/** The prompt for one case; what it asks for follows the fixture's scoring. */
+function buildPrompt(
+  fixture: LoadedFixture,
+  treeSummary: string,
+  fileContents: string,
+): { system: string; human: string } {
+  const m = fixture.manifest;
+  const scoring = scoringFor(m);
+  if (scoring === 'plan') {
+    return {
+      system: `${PLANNER_SYSTEM_PROMPT}\n\n${NO_TOOLS_NOTE}`,
+      human: [
+        `# Task`,
+        m.intent,
+        ``,
+        `# Working tree`,
+        treeSummary,
+        ``,
+        `# Files`,
+        fileContents,
+      ].join('\n'),
+    };
+  }
+  if (scoring === 'verdict') {
+    return {
+      system: `${REVIEWER_SYSTEM_PROMPT}\n\n${NO_TOOLS_NOTE}`,
+      human: [
+        `# Task`,
+        m.intent,
+        ``,
+        `# Plan`,
+        m.planMarkdown ?? '',
+        ``,
+        `# Diff`,
+        '```diff',
+        (m.diffMarkdown ?? '').trimEnd(),
+        '```',
+      ].join('\n'),
+    };
+  }
   const system = [
     'You are an autonomous coding agent running an evaluation case.',
     'You will be given an intent and a brief summary of the working tree.',
@@ -72,17 +118,39 @@ function buildPrompt(fixture: LoadedFixture, treeSummary: string): { system: str
   ].join('\n');
   const human = [
     `# Intent`,
-    fixture.manifest.intent,
+    m.intent,
     ``,
+    // Coder fixtures carry the plan a planner would have written.
+    ...(m.planMarkdown ? [`# Plan`, m.planMarkdown, ``] : []),
     `# Working tree (top-level)`,
     treeSummary,
     ``,
     `# Required files`,
-    fixture.manifest.expectedFiles.length > 0
-      ? fixture.manifest.expectedFiles.map((f) => `- ${f}`).join('\n')
+    m.expectedFiles.length > 0
+      ? m.expectedFiles.map((f) => `- ${f}`).join('\n')
       : '(no specific files required — let the intent guide you)',
   ].join('\n');
   return { system, human };
+}
+
+/** Cap on the file contents a planner case sends (fixtures are small). */
+const PLANNER_FILES_MAX_CHARS = 40_000;
+
+/** The fixture's files with their contents, for planner cases. */
+async function readTreeFiles(workspacePath: string, tree: string): Promise<string> {
+  const path = await import('node:path');
+  const parts: string[] = [];
+  let used = 0;
+  for (const rel of tree.split('\n')) {
+    if (!rel || rel.endsWith('/')) continue;
+    const body = await fs.readFile(path.join(workspacePath, rel), 'utf8').catch(() => null);
+    if (body === null) continue;
+    const block = ['## ' + rel, '```', body.trimEnd(), '```'].join('\n');
+    if (used + block.length > PLANNER_FILES_MAX_CHARS) break;
+    parts.push(block);
+    used += block.length;
+  }
+  return parts.join('\n\n') || '(no files)';
 }
 
 async function listTreeTop(workspacePath: string): Promise<string> {
@@ -140,14 +208,16 @@ export async function runFixturesForProfile(input: RunForProfileInput): Promise<
   const { organizationId, configs, registry, profileRow, fixtureIds, source, log } = input;
   const pref = normalizePreferenceOrder(profileRow.preferenceOrder);
   const firstPref = pref[0];
-  if (!firstPref || !firstPref.includes('/')) {
+  if (!firstPref) {
     throw new Error(`profile ${profileRow.id} has no usable preferenceOrder`);
   }
-  const [providerKind, modelId] = firstPref.split('/');
-  const providerCfg = configs.find((c) => c.kind === providerKind);
-  if (!providerCfg) {
-    throw new Error(`no provider config matching kind ${providerKind} (from ${firstPref})`);
+  const resolved = resolveEvalModel(configs, firstPref);
+  if (!resolved) {
+    throw new Error(
+      `no provider matches ${firstPref}, the first entry of profile ${profileRow.name}`,
+    );
   }
+  const { provider: providerCfg, modelId } = resolved;
 
   const evalRun = await withTenant(organizationId, (tx) =>
     tx.evalRun.create({
@@ -159,7 +229,9 @@ export async function runFixturesForProfile(input: RunForProfileInput): Promise<
       },
     }),
   );
-  log(`evalRun ${evalRun.id}: ${fixtureIds.length} fixtures, profile=${profileRow.name}, provider=${providerKind}/${modelId}`);
+  log(
+    `evalRun ${evalRun.id}: ${fixtureIds.length} fixtures, profile=${profileRow.name}, provider=${providerCfg.kind}/${modelId}`,
+  );
 
   let passCount = 0;
   let failCount = 0;
@@ -170,23 +242,60 @@ export async function runFixturesForProfile(input: RunForProfileInput): Promise<
   for (const id of fixtureIds) {
     const caseStart = Date.now();
     try {
+      // Eval calls count toward the org's monthly spend limit; once it's
+      // reached the remaining cases aren't sent.
+      const spend = await withTenant(organizationId, (tx) =>
+        orgSpendLimitStatus(tx, organizationId),
+      );
+      if (spend.reached) throw new Error(spendLimitStopReason(spend));
       const fixture = await loadFixture(id);
+      const scoring = scoringFor(fixture.manifest);
       const tree = await listTreeTop(fixture.workspacePath);
-      const { system, human } = buildPrompt(fixture, tree);
+      const files = scoring === 'plan' ? await readTreeFiles(fixture.workspacePath, tree) : '';
+      const { system, human } = buildPrompt(fixture, tree, files);
       const result = await chat({
         registry,
         providerId: providerCfg.id,
-        modelId: modelId!,
+        modelId,
         messages: [new SystemMessage(system), new HumanMessage(human)],
         maxTokens: 2000,
       });
       // Unpriced models are charged at a conservative stand-in rate, never $0.
-      const priced = await priceFor(organizationId, providerCfg.kind, modelId!, new Date());
+      const priced = await priceFor(organizationId, providerCfg.kind, modelId, new Date());
       const usd = estimateUsd(priced.price, result.usage);
       totalUsd += usd;
       totalLatencyMs += result.latencyMs;
-      const expectedDiff = await fs.readFile(fixture.expectedDiffPath, 'utf8');
-      const verdict = compareSnapshot(result.content, expectedDiff, fixture.manifest.tolerances);
+      // The org's spend ledger: limits and cost pages count eval calls too.
+      // Evals belong to no project or run.
+      await withTenant(organizationId, (tx) =>
+        tx.llmInvocation.create({
+          data: {
+            organizationId,
+            projectId: null,
+            providerId: providerCfg.id,
+            modelId,
+            inputTokens: result.usage.inputTokens,
+            outputTokens: result.usage.outputTokens,
+            cacheReadTokens: result.usage.cacheReadTokens ?? 0,
+            cacheWriteTokens: result.usage.cacheWriteTokens ?? 0,
+            thinkingTokens: result.usage.thinkingTokens ?? null,
+            latencyMs: result.latencyMs,
+            usdEstimate: usd,
+          },
+        }),
+      );
+      let verdict: CaseScore;
+      if (scoring === 'plan') {
+        verdict = scorePlan(result.content, fixture.manifest.expectedFiles);
+      } else if (scoring === 'verdict') {
+        verdict = scoreReview(result.content, fixture.manifest.expectedVerdict);
+      } else {
+        const expectedDiff = await fs.readFile(fixture.expectedDiffPath, 'utf8');
+        const snapshot = compareSnapshot(result.content, expectedDiff, fixture.manifest.tolerances);
+        verdict = snapshot.pass
+          ? { pass: true }
+          : { pass: false, detail: summarizeMismatches(snapshot.mismatches) };
+      }
       let status: 'pass' | 'fail';
       let errorMessage: string | undefined;
       if (verdict.pass) {
@@ -195,7 +304,7 @@ export async function runFixturesForProfile(input: RunForProfileInput): Promise<
       } else {
         failCount++;
         status = 'fail';
-        errorMessage = summarizeMismatches(verdict.mismatches);
+        errorMessage = verdict.detail;
       }
       await withTenant(organizationId, (tx) =>
         tx.evalCase.create({
@@ -277,16 +386,17 @@ export async function runEvalsForOrg(
     throw new Error(`no LLM providers registered for org ${args.orgSlug}`);
   }
 
-  const configs: ProviderConfig[] = providers.map((p) => ({
-    ...providerConfigFromRow(p, decryptDevOnly),
-    capabilityOverrides: undefined,
-  }));
+  const configs: ProviderConfig[] = providers.map((p) => providerConfigFromRow(p, decryptDevOnly));
   const registry = new ProviderRegistry(configs);
 
+  // Without --profile: the org's default profile, the one runs use.
   const profileRow = args.profileId
     ? await withTenant(organizationId, (tx) => tx.llmProfile.findUnique({ where: { id: args.profileId! } }))
-    : await withTenant(organizationId, (tx) =>
-        tx.llmProfile.findFirst({ where: { organizationId }, orderBy: { createdAt: 'asc' } }),
+    : selectDefaultProfile(
+        await withTenant(organizationId, (tx) =>
+          tx.llmProfile.findMany({ where: { organizationId } }),
+        ),
+        org.defaultLlmProfileId,
       );
   if (!profileRow) {
     throw new Error(`no LLM profile available for org ${args.orgSlug}`);
@@ -329,9 +439,6 @@ export async function buildOrgRegistry(orgSlug: string): Promise<{
   const providers = await withTenant(organizationId, (tx) =>
     tx.llmProvider.findMany({ where: { organizationId } }),
   );
-  const configs: ProviderConfig[] = providers.map((p) => ({
-    ...providerConfigFromRow(p, decryptDevOnly),
-    capabilityOverrides: undefined,
-  }));
+  const configs: ProviderConfig[] = providers.map((p) => providerConfigFromRow(p, decryptDevOnly));
   return { organizationId, configs, registry: new ProviderRegistry(configs) };
 }

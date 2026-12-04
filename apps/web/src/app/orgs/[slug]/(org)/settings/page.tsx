@@ -511,7 +511,7 @@ export default async function OrgSettingsPage({
           id="profiles"
           anchor="LLM · 004"
           title="LLM profiles"
-          desc="Capability → model bindings (planner / coder / reviewer / scanner) with fallover order. Profiles are how the agent loop picks which provider to bill against per step."
+          desc="Capability → model bindings (planner / coder / reviewer / scanner) with fallover order. Runs and nightly evals use the default profile: the one named “default”, else the oldest."
         >
           <Card className="p-5">
             <LlmProfilesCard
@@ -799,9 +799,9 @@ export default async function OrgSettingsPage({
           title="Nightly evals"
           desc={
             <>
-              Auto-runs the eval fixture corpus once per day against the org&apos;s default LLM
-              profile. Each tick costs a few dollars at typical profile pricing — off by default.
-              Pair with a tight monthly spend cap while you&apos;re tuning thresholds.{' '}
+              Runs the eval fixtures once a day on the first model of the org&apos;s default LLM
+              profile (the one named &quot;default&quot;, else the oldest), the same profile runs
+              use. Off by default. Eval spend counts toward the monthly spend limit.{' '}
               <a
                 href="https://github.com/mergecrew/mergecrew/blob/main/docs/evals.md"
                 target="_blank"

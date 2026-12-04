@@ -56,6 +56,12 @@ const PM_KIND = 'PM';
 import { emailEnabledFromEnv } from '@mergecrew/adapters-comms';
 import { defaultConfig } from '@mergecrew/config-yaml';
 import { syncLifecycleFromRepo } from './lifecycle-sync.js';
+import {
+  MAX_CONSECUTIVE_RATE_LIMIT_PAUSES,
+  consecutiveRateLimitPauses,
+  rateLimitRetriesExhaustedReason,
+  rateLimitWake,
+} from './rate-limit-pause.js';
 import { dispatchSlackDigest } from './digest-slack.js';
 import { dispatchEmailDigest } from './digest-email.js';
 import { handleSlackInteractivity } from './slack-interactivity.js';
@@ -1368,7 +1374,8 @@ export class Orchestrator {
       | { kind: 'cancelled' }
       | { kind: 'budget_exhausted'; reason?: string };
   }): Promise<void> {
-    const { organizationId, projectId, runId, workflowRunId, stepId, outcome } = data;
+    const { organizationId, projectId, runId, workflowRunId, stepId } = data;
+    let { outcome } = data;
     // Every step write below is conditional on this dispatch still being
     // the step's current one; a stale reply changes nothing.
     const dispatch: StepDispatch = { stepId, generation: dispatchGeneration(data) };
@@ -1402,6 +1409,19 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'rate_limited') {
+      // A step that keeps getting rate-limited with no model call going
+      // through fails instead of pausing forever (handled as `failed` below).
+      const pauses = await withTenant(organizationId, (tx) =>
+        consecutiveRateLimitPauses(tx, stepId),
+      );
+      if (pauses >= MAX_CONSECUTIVE_RATE_LIMIT_PAUSES) {
+        outcome = { kind: 'failed', reason: rateLimitRetriesExhaustedReason(pauses) };
+      }
+    }
+    if (outcome.kind === 'rate_limited') {
+      // The jittered wake time is both the pause's `wakeAt` and the wake
+      // job's delay.
+      const wake = rateLimitWake(outcome.retryAfterMs);
       const current = await withTenant(organizationId, async (tx) => {
         if (!(await lockStepIfCurrent(tx, dispatch))) return false;
         await tx.runPause.create({
@@ -1410,7 +1430,7 @@ export class Orchestrator {
             dailyRunId: runId,
             stepId,
             kind: 'rate_limit',
-            wakeAt: new Date(Date.now() + outcome.retryAfterMs + Math.floor(Math.random() * 30_000)),
+            wakeAt: wake.wakeAt,
           },
         });
         await tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_rate_limit' } });
@@ -1430,7 +1450,7 @@ export class Orchestrator {
       await this.wake.add(
         'wake',
         { runId, stepId, organizationId, projectId, workflowRunId },
-        { delay: outcome.retryAfterMs + 1000, removeOnComplete: 1000 },
+        { delay: wake.delayMs, removeOnComplete: 1000 },
       );
       return;
     }

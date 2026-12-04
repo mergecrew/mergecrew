@@ -877,10 +877,13 @@ model ModelTurn {
   @@map("model_turns")
 }
 
+/// One row per model call: the org's spend ledger. Daily and monthly
+/// spend limits, budgets and cost pages all sum `usd_estimate` here.
 model LlmInvocation {
   id               String   @id @default(uuid()) @db.Uuid
   organizationId   String   @map("organization_id") @db.Uuid
-  projectId        String   @map("project_id") @db.Uuid
+  /// Null for org-level calls that belong to no project (eval runs).
+  projectId        String?  @map("project_id") @db.Uuid
   runId            String?  @map("run_id") @db.Uuid
   agentStepId      String?  @map("agent_step_id") @db.Uuid
   providerId       String   @map("provider_id") @db.Uuid

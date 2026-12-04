@@ -43,9 +43,9 @@ On Bedrock, the Claude models are served through `global.` inference profiles, w
 
 Three pieces decide which model an agent's turn runs on.
 
-**The profile.** A profile is an ordered list of `provider/model` entries, edited under **Org settings → LLM profiles**. When you add your first provider, Mergecrew creates a profile called `default` listing that provider's models in order. Once a profile exists it's yours to edit; adding more providers doesn't change it, so add their models to the list yourself. Runs use one profile per org, so keep a single profile.
+**The profile.** A profile is an ordered list of `provider/model` entries, edited under **Org settings → LLM profiles**. When you add your first provider, Mergecrew creates a profile called `default` listing that provider's models in order. Once a profile exists it's yours to edit; adding more providers doesn't change it, so add their models to the list yourself. Runs and nightly evals use one profile per org, the default profile: the one named `default`, or the oldest profile when none has that name. Keep a single profile, or keep the one you want runs to use named `default`.
 
-**Capability routing.** Each agent needs certain capabilities: tool use, a long enough context window, vision for the design reviewer, and so on. Mergecrew walks the profile from the top and takes the first model that has them. The optional per-agent capability routing in the profile (raw JSON) adds requirements for one agent kind:
+**Capability routing.** Each agent needs certain capabilities: tool use, a long enough context window, vision for the design reviewer, and so on. Mergecrew walks the profile from the top and takes the first model, among the models declared on its provider, that has them. Capabilities come from the model catalog, unless the provider declares them for a model in `capabilityOverrides` (useful for a local model the catalog doesn't know). The optional per-agent capability routing in the profile (raw JSON) adds requirements for one agent kind:
 
 ```json
 { "planner": { "tools": true, "longContext": 200000 } }
@@ -65,6 +65,8 @@ If that model isn't declared on any provider, or lacks a capability the agent ne
 
 Mergecrew doesn't switch providers when a call errors. A failed call fails the step, except for rate limits, below.
 
+Provider failures show on the step with a plain explanation: `provider_out_of_credit` when the account is out of credit, `rate_limit_retries_exhausted` when the rate limit never cleared.
+
 ## How are my keys stored?
 
 Keys and Bedrock credentials are encrypted at rest with envelope encryption: each value gets its own data key, wrapped with `KMS_MASTER_KEY` (AES-256-GCM). The API never returns a stored key; it only says whether one is set. In production the runner doesn't hold `KMS_MASTER_KEY`; it gets the decrypted keys it needs for one step from the API.
@@ -73,20 +75,22 @@ Generate the master key with `echo "base64:$(openssl rand -base64 32)"`. The API
 
 ## What happens when a provider rate-limits me?
 
-A rate limit never fails a run. When a call comes back rate-limited (HTTP 429, Anthropic `rate_limit_error`, OpenAI `rate_limit_exceeded`, Bedrock `ThrottlingException`) or overloaded (HTTP 529 or 503):
+When a call comes back rate-limited (HTTP 429, Anthropic `rate_limit_error`, OpenAI `rate_limit_exceeded`, Bedrock `ThrottlingException`) or overloaded (HTTP 529 or 503):
 
 1. The step stops and the run shows as paused, with a rate-limit pause on its timeline.
-2. Mergecrew waits for the provider's `retry-after`, or 60 seconds (30 for overload) when it doesn't send one.
+2. Mergecrew waits for the provider's `retry-after`, or 60 seconds (30 for overload) when it doesn't send one, plus up to 30 seconds of random delay so paused runs don't all retry at once.
 3. The run resumes and the step starts again from the top.
+
+A step that is rate-limited 10 times in a row, with no model call going through in between, fails with `rate_limit_retries_exhausted` instead of pausing again.
 
 Rate limits don't move the step to another provider. If you hit them often, raise your provider tier or put a model from a different provider earlier in the profile.
 
 ## What happens when I run out of credit?
 
-It depends on how the provider reports it:
+The step fails right away; waiting wouldn't help. Add credit or check billing with the provider, or put a model from another provider first in the profile, then run it again.
 
-- **Anthropic** reports a low credit balance as a request error, so the step fails with the provider's message.
-- **OpenAI** reports exhausted quota as a 429, so Mergecrew treats it as a rate limit and keeps pausing and retrying until you add credit or change the profile.
+- **OpenAI** reports exhausted quota as a 429 with the `insufficient_quota` code. Mergecrew tells it apart from a rate limit and fails the step with `provider_out_of_credit`.
+- **Anthropic** billing errors (`billing_error`, HTTP 402) fail the step the same way. A low credit balance comes back as an ordinary request error, so the step fails with the provider's message; the run page explains it as out of credit.
 - **Bedrock** quota limits arrive as throttling and are handled as rate limits.
 
 To cap what Mergecrew itself spends, set the org's daily and monthly LLM limits in **Org settings**. See [guardrails](guardrails.md).

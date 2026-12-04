@@ -19,6 +19,7 @@ import {
   type Usage,
   DEFAULT_RETRY_AFTER_MS,
   classifyProviderError,
+  outOfCreditReason,
   estimateUsd,
   extractUsage,
   isTruncatedReply,
@@ -326,6 +327,16 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       // Rate limits and overloads are classified by the SDK error's typed
       // fields (status, error type, AWS exception name), not its message.
       const err = classifyProviderError(e);
+      // Out of credit (OpenAI `insufficient_quota` arrives as a 429):
+      // waiting doesn't help, so fail now instead of pausing for a rate limit.
+      if (err.kind === 'out_of_credit') {
+        return {
+          outcome: {
+            kind: 'failed',
+            reason: outOfCreditReason(cfg.kind, err, String(e?.message ?? e)),
+          },
+        };
+      }
       if (err.kind === 'rate_limited' || err.kind === 'overloaded') {
         return {
           outcome: {

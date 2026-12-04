@@ -9,12 +9,22 @@
  *   529 `overloaded_error`, HTTP 503, Bedrock `ServiceUnavailableException`
  *   / `ModelNotReadyException`).
  *
- * Both are worth retrying later; `retryAfterMs` comes from the
- * `retry-after-ms` or `retry-after` response header when the provider
- * sent one.
+ * - `out_of_credit`: the account has no credit or quota left (OpenAI
+ *   `insufficient_quota`, which arrives as a 429; Anthropic
+ *   `billing_error` / HTTP 402). Checked before `rate_limited`: waiting
+ *   doesn't fix it, so the step fails instead of pausing.
+ *
+ * `rate_limited` and `overloaded` are worth retrying later;
+ * `retryAfterMs` comes from the `retry-after-ms` or `retry-after`
+ * response header when the provider sent one.
+ *
+ * Anthropic reports a low credit balance as a plain 400
+ * `invalid_request_error`, with nothing typed to tell it apart from other
+ * bad requests, so it stays `other`: the step fails at once with the
+ * provider's message.
  */
 
-export type ProviderErrorKind = 'rate_limited' | 'overloaded' | 'other';
+export type ProviderErrorKind = 'rate_limited' | 'overloaded' | 'out_of_credit' | 'other';
 
 export interface ProviderErrorInfo {
   kind: ProviderErrorKind;
@@ -29,6 +39,16 @@ const RATE_LIMIT_TYPES = new Set([
   'rate_limit_exceeded',
   'ThrottlingException',
   'TooManyRequestsException',
+]);
+/**
+ * Exhausted credit or quota. `InsufficientQuotaError` is the name
+ * LangChain gives an OpenAI `insufficient_quota` error when it stops
+ * retrying it.
+ */
+const OUT_OF_CREDIT_TYPES = new Set([
+  'insufficient_quota',
+  'billing_error',
+  'InsufficientQuotaError',
 ]);
 const OVERLOADED_TYPES = new Set([
   'overloaded_error',
@@ -47,6 +67,8 @@ type ErrorLike = {
   name?: unknown;
   error?: unknown;
   lc_error_code?: unknown;
+  /** Set by LangChain's retry wrapper, e.g. `insufficient_quota`. */
+  rateLimitReason?: unknown;
   cause?: unknown;
 };
 
@@ -82,7 +104,7 @@ function errorTypeOf(e: ErrorLike): string | undefined {
   const body = e.error as
     | { type?: unknown; code?: unknown; error?: { type?: unknown; code?: unknown } }
     | undefined;
-  for (const v of [
+  const candidates = [
     e.type,
     body?.error?.type,
     body?.type,
@@ -90,11 +112,14 @@ function errorTypeOf(e: ErrorLike): string | undefined {
     body?.code,
     e.code,
     e.name,
-  ]) {
-    if (typeof v === 'string' && (RATE_LIMIT_TYPES.has(v) || OVERLOADED_TYPES.has(v))) return v;
-  }
-  for (const v of [e.type, body?.error?.type, body?.type]) if (typeof v === 'string') return v;
-  return undefined;
+    e.rateLimitReason,
+  ].filter((v): v is string => typeof v === 'string');
+  // Out of credit wins: OpenAI sends `insufficient_quota` on a 429.
+  return (
+    candidates.find((v) => OUT_OF_CREDIT_TYPES.has(v)) ??
+    candidates.find((v) => RATE_LIMIT_TYPES.has(v) || OVERLOADED_TYPES.has(v)) ??
+    [e.type, body?.error?.type, body?.type].find((v): v is string => typeof v === 'string')
+  );
 }
 
 function classifyOne(e: ErrorLike): ProviderErrorInfo {
@@ -110,6 +135,9 @@ function classifyOne(e: ErrorLike): ProviderErrorInfo {
     ...(errorType ? { errorType } : {}),
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
   };
+  if (status === 402 || (errorType && OUT_OF_CREDIT_TYPES.has(errorType))) {
+    return { kind: 'out_of_credit', ...base };
+  }
   if (
     status === 429 ||
     (errorType && RATE_LIMIT_TYPES.has(errorType)) ||
@@ -137,7 +165,33 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 }
 
 /** Wait used when a rate-limited / overloaded provider sends no retry-after. */
-export const DEFAULT_RETRY_AFTER_MS: Record<Exclude<ProviderErrorKind, 'other'>, number> = {
+export const DEFAULT_RETRY_AFTER_MS: Record<'rate_limited' | 'overloaded', number> = {
   rate_limited: 60_000,
   overloaded: 30_000,
 };
+
+/** Reason prefix for a step that failed because its provider is out of credit. */
+export const PROVIDER_OUT_OF_CREDIT = 'provider_out_of_credit';
+
+/**
+ * The step failure reason for an `out_of_credit` error, e.g.
+ * `provider_out_of_credit: openai insufficient_quota (HTTP 429): You
+ * exceeded your current quota…`.
+ */
+export function outOfCreditReason(
+  providerKind: string,
+  info: Pick<ProviderErrorInfo, 'status' | 'errorType'>,
+  message: string,
+): string {
+  const what = [
+    providerKind,
+    info.errorType,
+    info.status !== undefined ? `(HTTP ${info.status})` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    `${PROVIDER_OUT_OF_CREDIT}: ${what}: ${message.trim() || 'out of credit'} ` +
+    '(add credit or check billing with the provider, or put another provider first in the LLM profile)'
+  );
+}
