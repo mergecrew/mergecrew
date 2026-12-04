@@ -15,7 +15,9 @@
 ARG NODE_TAG=20-bookworm-slim
 FROM node:${NODE_TAG}
 
-ARG MISE_VERSION=v2025.5.0
+ARG MISE_VERSION=v2026.11.14
+ARG MISE_SHA256_AMD64=6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+ARG MISE_SHA256_ARM64=7bd3b2d5ffff077a7662ba186c09600e5b40c1eee9df0c264ed67642ce0a8698
 
 # Tooling. `curl` is needed for the mise install and is generally useful
 # for build skills; `git` is required by repo.git.* skills; `tini` reaps
@@ -30,15 +32,23 @@ RUN apt-get update \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
-# mise (polyglot tool-version manager). Uses the official multi-arch
-# installer so amd64 + arm64 image builds both succeed. Phase 2 (#568)
-# wires `mise install` into the workspace bootstrap so .tool-versions /
-# .mise.toml is honored.
+# mise (polyglot tool-version manager): the pinned release binary for
+# the build architecture (amd64 / arm64), checked against its SHA-256.
+# Phase 2 (#568) wires `mise install` into the workspace bootstrap so
+# .tool-versions / .mise.toml is honored. Bump MISE_VERSION and both
+# checksums together (the release's SHASUMS256.txt lists them).
 ENV MISE_VERSION=${MISE_VERSION}
-RUN curl -fsSL https://mise.run | MISE_VERSION="${MISE_VERSION}" sh \
-    && mv /root/.local/bin/mise /usr/local/bin/mise \
-    && chmod +x /usr/local/bin/mise \
-    && mise --version
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha="${MISE_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sha="${MISE_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /usr/local/bin/mise \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-${arch}"; \
+    echo "${sha}  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/mise; \
+    mise --version
 
 # Dedicated unprivileged user. uid 1001 matches DockerDriver's
 # `--user 1001:1001` flag. Home is on the writable tmpfs the driver

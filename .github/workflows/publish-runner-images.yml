@@ -7,10 +7,13 @@ name: Publish runner workspace images
 #
 # Stacks (#558 + #567):
 #   runner-node       — Node 20
-#   runner-python     — Python 3.12 + uv + poetry + ruff + mypy + pytest
-#   runner-go         — Go 1.22 + golangci-lint
-#   runner-java       — Temurin 21 + Maven + Gradle
+#   runner-python     — Python 3.14 + uv + poetry + ruff + mypy + pytest
+#   runner-go         — Go 1.27 + golangci-lint v2
+#   runner-java       — Temurin 25 (LTS) + Maven + Gradle
 #   runner-polyglot   — fallback (Node + Python preinstalled; Go / Java via mise)
+#
+# Each Dockerfile pins its base image tag and every tool version (with
+# checksums for downloaded binaries); bump them there.
 #
 # Triggers:
 #   * tag `runner-<stack>-v*` → publish that tag verbatim
@@ -63,13 +66,13 @@ jobs:
             default_tag: '20'
             max_size_mb: 250
           - stack: python
-            default_tag: '3.12'
+            default_tag: '3.14'
             max_size_mb: 800
           - stack: go
-            default_tag: '1.22'
+            default_tag: '1.27'
             max_size_mb: 800
           - stack: java
-            default_tag: '21'
+            default_tag: '25'
             max_size_mb: 800
           - stack: polyglot
             default_tag: 'lts'
@@ -206,7 +209,7 @@ jobs:
               docker run --rm "$IMG" node --version
               ;;
             python)
-              docker run --rm "$IMG" sh -c 'python3 --version && uv --version && poetry --version && ruff --version'
+              docker run --rm "$IMG" sh -c 'python3 --version && uv --version && poetry --version && ruff --version && mypy --version && pytest --version && black --version'
               ;;
             go)
               docker run --rm "$IMG" sh -c 'go version && golangci-lint --version'
@@ -215,6 +218,6 @@ jobs:
               docker run --rm "$IMG" sh -c 'java -version 2>&1 && mvn -version 2>&1 && gradle --version | head -5'
               ;;
             polyglot)
-              docker run --rm "$IMG" sh -c 'node --version && python3 --version'
+              docker run --rm "$IMG" sh -c 'node --version && python3 --version && pnpm --version && yarn --version && uv --version'
               ;;
           esac

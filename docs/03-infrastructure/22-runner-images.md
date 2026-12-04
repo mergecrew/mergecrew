@@ -12,10 +12,16 @@ When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its
 | Image | Stack | Source |
 | --- | --- | --- |
 | `ghcr.io/mergecrew/runner-node:20` | Node 20 | `infra/images/runner-node/Dockerfile` |
-| `ghcr.io/mergecrew/runner-python:3.12` | Python 3.12 + uv + poetry + ruff + mypy + pytest + black | `infra/images/runner-python/Dockerfile` |
-| `ghcr.io/mergecrew/runner-go:1.22` | Go 1.22 + golangci-lint | `infra/images/runner-go/Dockerfile` |
-| `ghcr.io/mergecrew/runner-java:21` | Temurin 21 + Maven 3.9 + Gradle 8 | `infra/images/runner-java/Dockerfile` |
-| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 20 + Python (uv / poetry / ruff / mypy / pytest) preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
+| `ghcr.io/mergecrew/runner-python:3.14` | Python 3.14 + uv + poetry + ruff + mypy + pytest + black | `infra/images/runner-python/Dockerfile` |
+| `ghcr.io/mergecrew/runner-go:1.27` | Go 1.27 + golangci-lint v2 | `infra/images/runner-go/Dockerfile` |
+| `ghcr.io/mergecrew/runner-java:25` | Temurin 25 (LTS) + Maven 3.10 + Gradle 9 | `infra/images/runner-java/Dockerfile` |
+| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 20 + Python 3.13 (uv / poetry / ruff / mypy / pytest) + pnpm + yarn preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
+
+`runner-polyglot:lts` is the documented default image wherever one is needed and nothing more specific applies (`RUNNER_DEFAULT_IMAGE`, `RUNNER_K8S_DEFAULT_IMAGE`, the Kubernetes and Fargate examples). No runner image publishes a `:latest` tag.
+
+**Versions are pinned.** Each Dockerfile pins its base image to a release tag (`golang:1.27.4-trixie`, `python:3.14.10-slim-trixie`, `eclipse-temurin:25.0.5.1_2-jdk-noble`, `debian:trixie-20261123-slim`) and every tool it installs: Python tools with `==` versions, pnpm / yarn with exact versions, and mise, golangci-lint, Maven and Gradle as release downloads checked against a SHA-256 / SHA-512 kept next to the version `ARG`. To bump a tool, change the version and its checksum(s) together; the release's checksum file lists them. Older tags (`runner-python:3.12`, `runner-go:1.22`, `runner-java:21`) stay in the registry but are no longer rebuilt.
+
+**golangci-lint v2.** `runner-go` ships golangci-lint v2, which reads a new config format. A repo with a v1 `.golangci.yml` should run `golangci-lint migrate`, or pin v1 for now with `golangci-lint 1.64.8` in `.tool-versions` (mise installs it).
 
 ## The contract every workspace image must meet
 

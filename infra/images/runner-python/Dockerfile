@@ -4,15 +4,17 @@
 # /workspace writable, required tools).
 
 # Docker Hub's python tag pattern puts `slim` BEFORE the distro
-# codename (`python:3.12-slim-bookworm`), unlike Node which uses
-# `node:20-bookworm-slim`. Getting these reversed yields a "not
+# codename (`python:3.14.10-slim-trixie`), unlike Node which uses
+# `node:<major>-<codename>-slim`. Getting these reversed yields a "not
 # found" from the registry — caught when the publish-runner-images
 # workflow tried to ship the python image on 2026-05-26 (run
 # 26431592221).
-ARG PYTHON_TAG=3.12-slim-bookworm
+ARG PYTHON_TAG=3.14.10-slim-trixie
 FROM python:${PYTHON_TAG}
 
-ARG MISE_VERSION=v2025.5.0
+ARG MISE_VERSION=v2026.11.14
+ARG MISE_SHA256_AMD64=6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+ARG MISE_SHA256_ARM64=7bd3b2d5ffff077a7662ba186c09600e5b40c1eee9df0c264ed67642ce0a8698
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -24,22 +26,37 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Python toolchain: uv (Astral's fast resolver), poetry, plus the
-# linters / typecheckers the cookbook references.
-RUN pip install --no-cache-dir --upgrade pip \
+# linters / typecheckers the cookbook references. Pinned so a rebuild
+# doesn't silently change what tenant builds run with.
+ARG PIP_VERSION=26.3
+ARG UV_VERSION=0.13.12
+ARG POETRY_VERSION=2.5.2
+ARG MYPY_VERSION=2.4.1
+ARG RUFF_VERSION=0.17.6
+ARG PYTEST_VERSION=9.2.0
+ARG BLACK_VERSION=26.10.1
+RUN pip install --no-cache-dir "pip==${PIP_VERSION}" \
     && pip install --no-cache-dir \
-        uv \
-        poetry \
-        mypy \
-        ruff \
-        pytest \
-        black
+        "uv==${UV_VERSION}" \
+        "poetry==${POETRY_VERSION}" \
+        "mypy==${MYPY_VERSION}" \
+        "ruff==${RUFF_VERSION}" \
+        "pytest==${PYTEST_VERSION}" \
+        "black==${BLACK_VERSION}"
 
-# mise (multi-arch). Uses the official installer which auto-detects arch.
+# mise: pinned release binary for the build architecture, checksum-verified.
 ENV MISE_VERSION=${MISE_VERSION}
-RUN curl -fsSL https://mise.run | MISE_VERSION="${MISE_VERSION}" sh \
-    && mv /root/.local/bin/mise /usr/local/bin/mise \
-    && chmod +x /usr/local/bin/mise \
-    && mise --version
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha="${MISE_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sha="${MISE_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /usr/local/bin/mise \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-${arch}"; \
+    echo "${sha}  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/mise; \
+    mise --version
 
 RUN groupadd --system --gid 1001 mergecrew \
     && useradd --system --uid 1001 --gid 1001 \

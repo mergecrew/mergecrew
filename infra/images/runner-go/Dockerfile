@@ -1,11 +1,18 @@
 # Per-run workspace image for Go stacks (#567).
 # See docs/03-infrastructure/22-runner-images.md for the contract.
 
-ARG GO_TAG=1.22-bookworm
+ARG GO_TAG=1.27.4-trixie
 FROM golang:${GO_TAG}
 
-ARG MISE_VERSION=v2025.5.0
-ARG GOLANGCI_LINT_VERSION=v1.61.0
+ARG MISE_VERSION=v2026.11.14
+ARG MISE_SHA256_AMD64=6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+ARG MISE_SHA256_ARM64=7bd3b2d5ffff077a7662ba186c09600e5b40c1eee9df0c264ed67642ce0a8698
+# golangci-lint v2 (v1 is end-of-life). v2 reads a new config format:
+# repos with a v1 `.golangci.yml` need `golangci-lint migrate`, or can
+# pin v1 through mise in `.tool-versions`.
+ARG GOLANGCI_LINT_VERSION=2.15.0
+ARG GOLANGCI_LINT_SHA256_AMD64=9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+ARG GOLANGCI_LINT_SHA256_ARM64=b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -16,16 +23,37 @@ RUN apt-get update \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
-# golangci-lint — multi-arch via the official installer script.
-RUN curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
-    | sh -s -- -b /usr/local/bin "${GOLANGCI_LINT_VERSION}"
+# golangci-lint: the release tarball for the build architecture,
+# checked against its SHA-256 (from the release's checksums file).
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha="${GOLANGCI_LINT_SHA256_AMD64}" ;; \
+      arm64) sha="${GOLANGCI_LINT_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    name="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${arch}"; \
+    curl -fsSLo /tmp/golangci-lint.tar.gz \
+      "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${name}.tar.gz"; \
+    echo "${sha}  /tmp/golangci-lint.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/golangci-lint.tar.gz -C /tmp; \
+    install -m 0755 "/tmp/${name}/golangci-lint" /usr/local/bin/golangci-lint; \
+    rm -rf /tmp/golangci-lint.tar.gz "/tmp/${name}"; \
+    golangci-lint --version
 
-# mise
+# mise: pinned release binary for the build architecture, checksum-verified.
 ENV MISE_VERSION=${MISE_VERSION}
-RUN curl -fsSL https://mise.run | MISE_VERSION="${MISE_VERSION}" sh \
-    && mv /root/.local/bin/mise /usr/local/bin/mise \
-    && chmod +x /usr/local/bin/mise \
-    && mise --version
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha="${MISE_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sha="${MISE_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /usr/local/bin/mise \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-${arch}"; \
+    echo "${sha}  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/mise; \
+    mise --version
 
 RUN groupadd --system --gid 1001 mergecrew \
     && useradd --system --uid 1001 --gid 1001 \
@@ -38,7 +66,7 @@ RUN mkdir -p /workspace \
 
 # Pre-create GOPATH so the unprivileged user can write to it on first
 # `go mod download` without falling back to a tmpfs $HOME.
-RUN mkdir -p /go/{pkg,bin,src} \
+RUN mkdir -p /go/pkg /go/bin /go/src \
     && chown -R 1001:1001 /go
 
 USER mergecrew

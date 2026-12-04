@@ -152,7 +152,7 @@ export class K8sDriver implements SandboxDriver {
   constructor(opts: K8sDriverOpts) {
     this.api = opts.api;
     this.namespace = opts.namespace;
-    this.defaultImage = opts.defaultImage ?? 'ghcr.io/mergecrew/runner-polyglot:latest';
+    this.defaultImage = opts.defaultImage ?? 'ghcr.io/mergecrew/runner-polyglot:lts';
     this.podReadyTimeoutMs = opts.podReadyTimeoutMs ?? 60_000;
     this.ttl = opts.ttlSecondsAfterFinished ?? 300;
     this.logger = opts.logger;

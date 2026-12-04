@@ -4,10 +4,12 @@
 # Size budget is intentionally generous (≤ 1.5 GB compressed) — single-
 # stack images are the right choice when cold-start matters.
 
-ARG DEBIAN_TAG=bookworm-slim
+ARG DEBIAN_TAG=trixie-20261123-slim
 FROM debian:${DEBIAN_TAG}
 
-ARG MISE_VERSION=v2025.5.0
+ARG MISE_VERSION=v2026.11.14
+ARG MISE_SHA256_AMD64=6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+ARG MISE_SHA256_ARM64=7bd3b2d5ffff077a7662ba186c09600e5b40c1eee9df0c264ed67642ce0a8698
 ARG NODE_MAJOR=20
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -22,34 +24,54 @@ RUN apt-get update \
         tini \
         unzip \
         build-essential \
-        python3.11 \
-        python3.11-venv \
+        python3 \
+        python3-venv \
         python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Node via NodeSource.
+# Node via NodeSource, plus pinned package managers. pnpm stays on the
+# 10.x line while this image ships Node 20 (pnpm 11 needs Node >= 22.13).
+ARG PNPM_VERSION=10.34.9
+ARG YARN_VERSION=1.22.22
 RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install -g pnpm yarn \
-    && node --version && pnpm --version
+    && npm install -g "pnpm@${PNPM_VERSION}" "yarn@${YARN_VERSION}" \
+    && node --version && pnpm --version && yarn --version
 
 # Python tooling (uv + poetry + linters) for the same out-of-the-box
-# experience as runner-python.
-RUN pip install --no-cache-dir --break-system-packages \
-        uv \
-        poetry \
-        mypy \
-        ruff \
-        pytest
+# experience as runner-python, pinned to the same versions. Debian's
+# python3 (3.13 on trixie) is externally managed, hence the flag, and
+# ships its own `packaging` without pip metadata, which pip can't
+# upgrade in place: --ignore-installed puts the tools' dependencies in
+# /usr/local next to Debian's copies instead.
+ARG UV_VERSION=0.13.12
+ARG POETRY_VERSION=2.5.2
+ARG MYPY_VERSION=2.4.1
+ARG RUFF_VERSION=0.17.6
+ARG PYTEST_VERSION=9.2.0
+RUN pip install --no-cache-dir --break-system-packages --ignore-installed \
+        "uv==${UV_VERSION}" \
+        "poetry==${POETRY_VERSION}" \
+        "mypy==${MYPY_VERSION}" \
+        "ruff==${RUFF_VERSION}" \
+        "pytest==${PYTEST_VERSION}"
 
-# mise (multi-arch); Go / Java are installed by the workspace bootstrap
-# when `.tool-versions` calls for them (#568).
+# mise (pinned release binary, checksum-verified); Go / Java are
+# installed by the workspace bootstrap when `.tool-versions` calls for
+# them (#568).
 ENV MISE_VERSION=${MISE_VERSION}
-RUN curl -fsSL https://mise.run | MISE_VERSION="${MISE_VERSION}" sh \
-    && mv /root/.local/bin/mise /usr/local/bin/mise \
-    && chmod +x /usr/local/bin/mise \
-    && mise --version
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha="${MISE_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sha="${MISE_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /usr/local/bin/mise \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-${arch}"; \
+    echo "${sha}  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/mise; \
+    mise --version
 
 RUN groupadd --system --gid 1001 mergecrew \
     && useradd --system --uid 1001 --gid 1001 \
