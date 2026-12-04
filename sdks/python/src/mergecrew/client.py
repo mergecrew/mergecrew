@@ -13,7 +13,8 @@ this repo just for that.
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Optional
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 import httpx
 
@@ -43,7 +44,7 @@ class Mergecrew:
         api_key: str,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
-        transport: Optional[httpx.BaseTransport] = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("api_key is required")
@@ -70,8 +71,8 @@ class Mergecrew:
         method: str,
         path: str,
         *,
-        path_params: Optional[Mapping[str, str]] = None,
-        params: Optional[Mapping[str, Any]] = None,
+        path_params: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
         json: Any = None,
     ) -> Any:
         """Generic typed-string-template request.
