@@ -40,7 +40,7 @@ export class WorkspacePathError extends Error {
 }
 
 /** Characters HFS+/NTFS ignore when comparing names — strip before matching `.git`. */
-const IGNORABLE_CHARS = /[​-‏‪-‮⁠-⁤⁪-⁯﻿]/g;
+const IGNORABLE_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u206A-\u206F\uFEFF]/g;
 
 function normalizeSegment(seg: string): string {
   return seg.replace(IGNORABLE_CHARS, '').toLowerCase();

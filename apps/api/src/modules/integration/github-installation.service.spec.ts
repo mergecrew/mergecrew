@@ -49,7 +49,12 @@ function collection<T extends object>(rows: T[], scope: string | null) {
     findMany: async ({ where }: any) => visible().filter((r) => matches(r, where)),
     updateMany: async ({ where, data }: any) => {
       let count = 0;
-      for (const r of visible()) if (matches(r, where)) (Object.assign(r, data), count++);
+      for (const r of visible()) {
+        if (matches(r, where)) {
+          Object.assign(r, data);
+          count++;
+        }
+      }
       return { count };
     },
     deleteMany: async ({ where }: any) => {
