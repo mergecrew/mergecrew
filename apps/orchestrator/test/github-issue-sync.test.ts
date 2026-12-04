@@ -732,3 +732,65 @@ describe('run order from the priority order', () => {
     expect(mem.rows).toHaveLength(3);
   });
 });
+
+describe('issues of merged pull requests', () => {
+  function setup(mergedPrs: Record<number, string | null>) {
+    const old = '2025-01-01T00:00:00Z';
+    const issues = new Map<number, RawGitHubIssue>([
+      [127, { ...approved(127), updated_at: old }],
+      [128, { ...approved(128), body: 'Next step.\n\nDepends on: #127', updated_at: old }],
+    ]);
+    const base = fakeGitHub(issues, { 127: labeledByMaintainer, 128: labeledByMaintainer });
+    const closedWith: Array<[number, string]> = [];
+    const client: IssueSyncClient = {
+      ...base.client,
+      async listOpenIssuesRaw() {
+        return {
+          issues: [...issues.values()].filter((i) => i.state === 'open').map((i) => ({ ...i })),
+          complete: true,
+        };
+      },
+      async pullRequestMergedAt(n) {
+        return mergedPrs[n] ?? null;
+      },
+      async closeIssueAsCompleted(n, comment) {
+        closedWith.push([n, comment]);
+        issues.set(n, { ...issues.get(n)!, state: 'closed' });
+      },
+    };
+    return { issues, gh: { ...base, client }, closedWith };
+  }
+  const since = new Date('2026-01-01T00:00:00Z');
+
+  it('closes the issue of a merged PR and releases the issues waiting on it in the same pass', async () => {
+    const { issues, gh, closedWith } = setup({ 250: '2026-12-04T21:04:39Z' });
+    const mem = memoryStore();
+    const t = target();
+    const d = {
+      ...deps(t, gh, mem),
+      mergeCandidatesFor: async () => [{ issueNumber: 127, prNumber: 250 }],
+    };
+    const r = await reconcileProjectIssues({ target: t, since, deps: d });
+    expect(closedWith.map(([n]) => n)).toEqual([127]);
+    expect(closedWith[0]![1]).toContain('#250');
+    expect(issues.get(127)?.state).toBe('closed');
+    expect(r?.closed).toBe(1);
+    // #127 is done; #128 no longer waits.
+    expect(mem.rows.map((row) => row.issueNumber)).toEqual([128]);
+  });
+
+  it('leaves the issue open while its PR is open or closed unmerged', async () => {
+    const { issues, gh, closedWith } = setup({ 250: null });
+    const mem = memoryStore();
+    const t = target();
+    const d = {
+      ...deps(t, gh, mem),
+      mergeCandidatesFor: async () => [{ issueNumber: 127, prNumber: 250 }],
+    };
+    await reconcileProjectIssues({ target: t, since, deps: d });
+    expect(closedWith).toEqual([]);
+    expect(issues.get(127)?.state).toBe('open');
+    // #127 itself is approved and ready; #128 still waits on it.
+    expect(mem.rows.map((row) => row.issueNumber)).toEqual([127]);
+  });
+});

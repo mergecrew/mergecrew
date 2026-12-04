@@ -123,6 +123,15 @@ use the same order.
 
 ## Runs and the issue
 
+- **Closing the issue on merge.** The pull request a run opens says
+  `Closes #n`, but GitHub doesn't act on that for every merge: not for a
+  merge made by a GitHub Actions workflow's token, for example. So the
+  reconcile pass also checks the issues this project's runs worked on in
+  the last 30 days: if one is still open and the pull request its run
+  opened has merged, mergecrew closes it as completed, with a comment
+  naming the pull request. The issues that depend on it are released in
+  the same pass. At most 10 pull requests are checked per pass; nothing
+  is closed for a pull request that is open or was closed unmerged.
 - **Claim re-check.** When a run's Planner / PM claims an issue-backed
   task, mergecrew re-reads the issue before touching it. If it was
   closed (or deleted) in the meantime, or someone else took it (it has
