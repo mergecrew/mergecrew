@@ -7,6 +7,7 @@ import {
   issueStepDispatch,
   lockStepIfCurrent,
   orgSpendLimitStatus,
+  QUEUED_TASK_ORDER,
   spendLimitReachedMessage,
   updateStepIfCurrent,
   withTenant,
@@ -542,7 +543,7 @@ export class Orchestrator {
       const intent = await withTenant(organizationId, (tx) =>
         tx.intentInboxItem.findFirst({
           where: { projectId, status: INTENT_STATUS_QUEUED },
-          orderBy: { createdAt: 'asc' },
+          orderBy: QUEUED_TASK_ORDER,
           select: { id: true, body: true },
         }),
       );

@@ -1,4 +1,4 @@
-import { withTenant } from '@mergecrew/db';
+import { QUEUED_TASK_ORDER, withTenant } from '@mergecrew/db';
 import type { Logger } from 'pino';
 import type { Eventlog } from '@mergecrew/eventlog';
 import {
@@ -28,8 +28,9 @@ const INTENT_SELECT = {
  * Take a queued intent for this run: `queued → picked_up` with
  * `pickedUpRunId = runId`. The task saved on the run when it started
  * (`daily_runs.task_intent_id`: the task a "Run now" was clicked on, or
- * the oldest queued one) is taken first while it's still queued;
- * otherwise the oldest queued intent. The flip is conditional on the
+ * the next queued one) is taken first while it's still queued;
+ * otherwise the next queued intent in run order (`QUEUED_TASK_ORDER`:
+ * the tracker's priority order, then oldest first). The flip is conditional on the
  * row still being queued, so a task cancelled from the UI (or taken by
  * a parallel run) between the read and the write is never picked up;
  * the next queued one is tried instead. Returns null when nothing is
@@ -61,7 +62,7 @@ export async function claimQueuedIntent(
       (await withTenant(organizationId, (tx) =>
         tx.intentInboxItem.findFirst({
           where: { projectId, status: INTENT_STATUS_QUEUED },
-          orderBy: { createdAt: 'asc' },
+          orderBy: QUEUED_TASK_ORDER,
           select: INTENT_SELECT,
         }),
       ));

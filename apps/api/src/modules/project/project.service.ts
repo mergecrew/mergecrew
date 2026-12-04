@@ -10,6 +10,9 @@ import {
   isValidApprovalLabel,
   isValidIssueLabel,
   MAX_ISSUES_PER_RUN_LIMIT,
+  PRIORITY_ENTRY_MAX,
+  PRIORITY_ORDER_MAX,
+  priorityOrderOrDefault,
   DEFAULT_APPROVAL_LABEL,
   DEFAULT_PROPOSED_LABEL,
   DEFAULT_IN_PROGRESS_LABEL,
@@ -732,6 +735,7 @@ export class ProjectService {
         inProgressLabel: _ip,
         autoQueueMaintainerIssues: _a,
         maxIssuesPerRun: _m,
+        priorityOrder: _po,
         ...rest
       } = input.config;
       // Store GitHub's canonical casing.
@@ -1126,13 +1130,18 @@ const ISSUE_SETTING_KEYS = [
   'inProgressLabel',
   'autoQueueMaintainerIssues',
   'maxIssuesPerRun',
+  'priorityOrder',
 ] as const;
 
 /** The issue-backlog settings of a stored tracker config, to keep across a repo reconnect. */
 export function keptIssueSettings(config: unknown): Record<string, unknown> {
   const c = (config ?? {}) as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const k of ISSUE_SETTING_KEYS) if (c[k] !== undefined && c[k] !== null && c[k] !== '') out[k] = c[k];
+  for (const k of ISSUE_SETTING_KEYS) {
+    const v = c[k];
+    if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+      out[k] = v;
+  }
   return out;
 }
 
@@ -1141,6 +1150,7 @@ type IssueBacklogSettingsInput = {
   inProgressLabel?: string;
   autoQueueMaintainerIssues?: boolean;
   maxIssuesPerRun?: number;
+  priorityOrder?: string[];
 };
 
 /**
@@ -1188,6 +1198,30 @@ export function parseIssueBacklogSettings(
       throw new ValidationError(`maxIssuesPerRun must be a whole number from 0 to ${MAX_ISSUES_PER_RUN_LIMIT}`);
     }
     out.maxIssuesPerRun = n;
+  }
+  const order = config?.priorityOrder;
+  if (order !== undefined && order !== null && order !== '') {
+    const entries = Array.isArray(order)
+      ? order
+      : typeof order === 'string'
+        ? order.split(/\r?\n/)
+        : null;
+    if (!entries || entries.some((e) => typeof e !== 'string')) {
+      throw new ValidationError('priorityOrder must be a list of milestone titles or label names');
+    }
+    const named = entries.map((e) => (e as string).trim()).filter(Boolean);
+    if (named.length > PRIORITY_ORDER_MAX) {
+      throw new ValidationError(
+        `priorityOrder can name at most ${PRIORITY_ORDER_MAX} milestones or labels`,
+      );
+    }
+    if (named.some((e) => e.length > PRIORITY_ENTRY_MAX)) {
+      throw new ValidationError(
+        `Each priorityOrder entry must be at most ${PRIORITY_ENTRY_MAX} characters`,
+      );
+    }
+    const normalized = priorityOrderOrDefault(named);
+    if (normalized.length > 0) out.priorityOrder = normalized;
   }
   return out;
 }

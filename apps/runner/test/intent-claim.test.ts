@@ -41,7 +41,7 @@ async function seed(suffix: string) {
 async function intent(
   s: { organizationId: string; projectId: string },
   body: string,
-  opts: { status?: string; contextPaths?: string[]; at: number },
+  opts: { status?: string; contextPaths?: string[]; at: number; queueRank?: number },
 ) {
   return prisma.intentInboxItem.create({
     data: {
@@ -51,6 +51,7 @@ async function intent(
       status: opts.status ?? 'queued',
       contextPaths: opts.contextPaths ?? [],
       createdAt: new Date(opts.at),
+      ...(opts.queueRank !== undefined ? { queueRank: opts.queueRank } : {}),
     },
   });
 }
@@ -84,6 +85,24 @@ describe.skipIf(!hasDb)('claimQueuedIntent', () => {
     const next = await claimQueuedIntent(s.organizationId, s.projectId, s.runId);
     expect(next?.body).toBe('later task');
     expect(next?.contextPaths).toEqual([]);
+  });
+
+  it('takes ranked tasks first, lowest rank first, then unranked ones oldest first', async () => {
+    const s = await seed('ranked');
+    await intent(s, 'old hand-typed task', { at: 1_000 });
+    await intent(s, 'later epic, low issue number', { at: 2_000, queueRank: 1_000_005 });
+    await intent(s, 'first epic, high issue number', { at: 3_000, queueRank: 140 });
+    await intent(s, 'first epic, low issue number', { at: 4_000, queueRank: 127 });
+    const order: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      order.push((await claimQueuedIntent(s.organizationId, s.projectId, s.runId))!.body);
+    }
+    expect(order).toEqual([
+      'first epic, low issue number',
+      'first epic, high issue number',
+      'later epic, low issue number',
+      'old hand-typed task',
+    ]);
   });
 
   it("records the claimed task on the run, and keeps the run's first task on a second claim", async () => {
