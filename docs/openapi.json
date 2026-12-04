@@ -215,6 +215,20 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/readiness": {
+      "get": {
+        "operationId": "OrgController_readiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Org"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/onboarding": {
       "get": {
         "operationId": "OrgController_onboarding",

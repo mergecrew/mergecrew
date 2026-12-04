@@ -7,6 +7,7 @@ import { FirstRunEmptyState } from '@/components/first-run-empty-state';
 import { OrgSetupCard } from '@/components/org-setup-card';
 import { PauseRunsControl } from '@/components/pause-runs-control';
 import { relativeTime, runStatusToDot } from '@/lib/format';
+import { orgStatusTile, type RunReadiness } from '@/lib/run-readiness';
 
 type OrgDetail = {
   id: string;
@@ -55,7 +56,7 @@ export default async function OrgHomePage({
   const { slug } = await params;
   const session = await requireSession();
 
-  const [orgRes, projectsRes, inboxRes, activityRes, spendCapRes, evalsRes, onboardingRes] =
+  const [orgRes, projectsRes, inboxRes, activityRes, spendCapRes, evalsRes, onboardingRes, readinessRes] =
     await Promise.all([
       safe(() => api<OrgDetail>(`/v1/orgs/${slug}`, { session })),
       safe(() => api<{ items: Project[] }>(`/v1/orgs/${slug}/projects`, { session })),
@@ -94,6 +95,8 @@ export default async function OrgHomePage({
           complete: boolean;
         }>(`/v1/orgs/${slug}/onboarding`, { session }),
       ),
+      // Org-wide run readiness: pause, runner profile, LLM provider.
+      safe(() => api<RunReadiness>(`/v1/orgs/${slug}/readiness`, { session })),
     ]);
 
   const projects = projectsRes?.items ?? [];
@@ -124,6 +127,7 @@ export default async function OrgHomePage({
 
   const projectIdToSlug = new Map(projects.map((p) => [p.id, p.slug] as const));
   const orgPaused = Boolean(orgRes?.runsPausedAt);
+  const statusTile = orgStatusTile(readinessRes);
 
   const pauseOrgRunsAction = async (reason: string | null) => {
     'use server';
@@ -208,9 +212,10 @@ export default async function OrgHomePage({
         />
         <Tile
           k="Status"
-          v={orgPaused ? 'paused' : 'running'}
-          energy={orgPaused}
-          positive={!orgPaused}
+          v={statusTile.value}
+          n={statusTile.note}
+          energy={statusTile.tone === 'energy'}
+          positive={statusTile.tone === 'positive'}
         />
         <Tile
           k="Eval pass-rate"

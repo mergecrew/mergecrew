@@ -7,7 +7,9 @@ import {
   NotFoundError,
   RUN_INSTRUCTION_MAX,
   RUN_USD_CAP_MAX,
+  RunNotReadyError,
   ValidationError,
+  firstRunBlockerMessage,
   runBatchOf,
   runTaskColumns,
   splitTaskBody,
@@ -20,7 +22,7 @@ import { TenantContextService } from '../../common/tenant-context.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
-import { isTrustedOrgId } from '../../common/trusted-orgs.js';
+import { projectRunReadiness } from '../../common/run-readiness.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
@@ -452,70 +454,6 @@ export class RunService {
     return run;
   }
 
-  /**
-   * Why runs can't start for this project right now, or null when they
-   * can: runs paused (org or project), no usable runner profile, no
-   * connected repo, no dev deploy target, no lifecycle. "Run now" and
-   * the Run-now dialog's options share it, so the dialog says the same
-   * thing the button would.
-   */
-  private async startBlocker(
-    organizationId: string,
-    project: {
-      id: string;
-      runsPausedAt: Date | null;
-      runsPauseReason: string | null;
-      organization: { runsPausedAt: Date | null; runsPauseReason: string | null };
-      connectedRepo: unknown;
-      deployTargets: Array<{ kind: string }>;
-    },
-  ): Promise<string | null> {
-    // Operator kill switch (#625). Org-scope pause beats project-scope —
-    // it would still be blocked at the orchestrator's defensive check
-    // either way, but raising here keeps the error close to the click
-    // and shows the reason in the UI tooltip.
-    if (project.organization.runsPausedAt) {
-      return `runs paused org-wide${
-        project.organization.runsPauseReason ? `: ${project.organization.runsPauseReason}` : ''
-      }`;
-    }
-    if (project.runsPausedAt) {
-      return `runs paused for this project${project.runsPauseReason ? `: ${project.runsPauseReason}` : ''}`;
-    }
-    // Per-org runner profile gate (V2.af / ADR-0008, V2.ag / #786).
-    // The orchestrator also fails closed for unsupported kinds, but
-    // rejecting at the API keeps the error close to the click and
-    // avoids a one-step run landing in `failed` with no obvious
-    // explanation. `instance_builtin`, `agent`, and `fargate_byo`
-    // have working consumers; `github_actions` (#772) is planned.
-    const profile = await this.prisma.withTenant(organizationId, (tx) =>
-      tx.runnerProfile.findUnique({
-        where: { organizationId },
-        select: { kind: true },
-      }),
-    );
-    const profileKind = profile?.kind ?? 'none';
-    // The orchestrator re-checks this at dispatch; rejecting here keeps
-    // the error close to the click (ADR-0006, trust keyed on org UUID).
-    if (profileKind === 'instance_builtin' && !isTrustedOrgId(organizationId)) {
-      return 'this org is not trusted for the built-in runner — configure a runner profile from Settings → Runner';
-    }
-    const supportedKinds = new Set(['instance_builtin', 'agent', 'fargate_byo', 'github_actions']);
-    if (!supportedKinds.has(profileKind)) {
-      return profileKind === 'none'
-        ? 'configure a runner profile from Settings → Runner before starting runs'
-        : `runner profile '${profileKind}' is not yet supported`;
-    }
-    if (!project.connectedRepo) {
-      return 'project is paused — connect a GitHub repo from Settings → Integrations to enable runs';
-    }
-    const hasDevTarget = project.deployTargets.some((dt) => dt.kind === 'dev');
-    if (!hasDevTarget) {
-      return 'project is paused — add a dev deploy target from Settings → Deploy targets to enable runs';
-    }
-    return null;
-  }
-
   private async runProject(organizationId: string, projectSlug: string) {
     const project = await this.prisma.withTenant(organizationId, (tx) =>
       tx.project.findFirst({
@@ -543,8 +481,11 @@ export class RunService {
   async runNowOptions(projectSlug: string) {
     const t = this.tenant.require();
     const project = await this.runProject(t.organizationId, projectSlug);
-    const [blockedReason, lifecycle, queued] = await Promise.all([
-      this.startBlocker(t.organizationId, project),
+    // Why runs can't start (pause, runner, LLM, setup), shared with the
+    // project status and "Run now" so the dialog says what the button would.
+    const readiness = await projectRunReadiness(this.prisma, t.organizationId, project.id);
+    if (!readiness) throw new NotFoundError();
+    const [lifecycle, queued] = await Promise.all([
       this.prisma.withTenant(t.organizationId, (tx) =>
         tx.lifecycle.findFirst({
           where: { projectId: project.id },
@@ -564,7 +505,8 @@ export class RunService {
     const cfg = (lifecycle?.parsed ?? null) as Partial<MergecrewConfig> | null;
     const planner = planningAgentKind(project, cfg);
     return {
-      blockedReason: blockedReason ?? (lifecycle ? null : 'project has no lifecycle — save a mergecrew.yaml from the Lifecycle page to enable runs'),
+      blockedReason: firstRunBlockerMessage(readiness),
+      blockers: readiness.blockers,
       queued: queued.map((q) => {
         const { budgetTag, title } = splitTaskBody(q.body);
         return { id: q.id, title: firstLine(title) ?? '', budgetTag, createdAt: q.createdAt };
@@ -598,8 +540,10 @@ export class RunService {
    *   back to the queue.
    *
    * Preconditions are checked here rather than letting the orchestrator
-   * silently skip: runs not paused, a usable runner profile, a connected
-   * repo, a dev deploy target and a lifecycle (#229, #252, #625).
+   * silently skip or the run fail at its first step: the shared run
+   * readiness check (pause, runner profile and check-in, LLM provider,
+   * repo, dev deploy target, lifecycle). A project that isn't ready is
+   * refused with a 409 RUN_NOT_READY carrying every blocker.
    * Every run is pre-created as `pending` so the API can return ids
    * (#407); only the first is queued, the orchestrator starts the next
    * one when it ends.
@@ -608,13 +552,12 @@ export class RunService {
     const t = this.tenant.require();
     const req = parseRunNowRequest(body);
     const project = await this.runProject(t.organizationId, projectSlug);
-    const blocked = await this.startBlocker(t.organizationId, project);
-    if (blocked) throw new ValidationError(blocked);
-    // Lifecycle precondition (#252). The orchestrator's run.due handler
-    // also bails when no lifecycle exists; rejecting at the API instead
-    // gives a clear error to the operator rather than a silent skip.
-    // The version is captured at enqueue time so a mid-run YAML edit
-    // doesn't shift this run's graph.
+    const readiness = await projectRunReadiness(this.prisma, t.organizationId, project.id);
+    if (!readiness) throw new NotFoundError();
+    if (!readiness.runnable) throw new RunNotReadyError(readiness);
+    // The lifecycle version is captured at enqueue time so a mid-run
+    // YAML edit doesn't shift this run's graph. (Readiness already
+    // required one; this read can only miss on a concurrent delete.)
     const lifecycle = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId: project.id }, orderBy: { version: 'desc' } }),
     );

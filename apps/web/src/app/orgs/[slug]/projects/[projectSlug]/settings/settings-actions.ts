@@ -17,7 +17,7 @@ export async function updateProjectAction(
     deniedPaths?: string[];
     autoMergeThreshold?: number;
     sensitivePaths?: string[];
-    graphProfile?: 'fast' | 'careful' | 'custom';
+    graphProfile?: 'fast' | 'careful' | 'roster' | 'custom';
     graphYaml?: string | null;
     egressAllowlist?: string[] | null;
   },

@@ -4,6 +4,8 @@ jest.mock('@mergecrew/db', () => ({
   withSystem: jest.fn(),
   getPrisma: jest.fn(),
   effectiveBaseBranch: jest.fn(),
+  // The real run readiness loader, over the in-memory store below.
+  ...jest.requireActual('@mergecrew/db/run-readiness'),
 }));
 jest.mock('@mergecrew/adapters-vcs', () => ({ getGitHubAppCredentials: jest.fn(() => null) }));
 
@@ -61,7 +63,8 @@ function memoryDb() {
   const runs: Row[] = [];
   const tx = {
     organization: {
-      findUnique: async ({ where }: any) => orgs.find((o) => o.slug === where.slug) ?? null,
+      findUnique: async ({ where }: any) =>
+        orgs.find((o) => (where.id ? o.id === where.id : o.slug === where.slug)) ?? null,
       create: async ({ data }: any) => {
         const row = { id: randomUUID(), deletedAt: null, runsPausedAt: null, runsPauseReason: null, ...data };
         orgs.push(row);
@@ -70,7 +73,18 @@ function memoryDb() {
     },
     membership: { create: async () => ({}) },
     auditLogEntry: { create: async () => ({}) },
-    runnerAgent: { findMany: async () => [] },
+    runnerAgent: {
+      findMany: async () => [],
+      // One self-hosted runner has checked in.
+      count: async () => 1,
+    },
+    // A usable LLM provider, routed by the org's profile.
+    llmProvider: {
+      findMany: async () => [
+        { id: 'prov', kind: 'anthropic', endpoint: null, credentialCiphertext: new Uint8Array([1]), capabilityOverrides: { models: ['m'] } },
+      ],
+    },
+    llmProfile: { findMany: async () => [{ preferenceOrder: ['prov/m'] }] },
     runnerProfile: {
       create: async ({ data }: any) => {
         const row = { id: randomUUID(), ...data };
@@ -92,9 +106,16 @@ function memoryDb() {
     },
     project: {
       findFirst: async ({ where }: any) => {
-        const p = projects.find((x) => x.slug === where.slug && x.organizationId === where.organizationId);
+        const p = projects.find(
+          (x) => (where.id ? x.id === where.id : x.slug === where.slug) && x.organizationId === where.organizationId,
+        );
         if (!p) return null;
-        return { ...p, organization: orgs.find((o) => o.id === p.organizationId) };
+        return {
+          ...p,
+          demo: false,
+          lifecycles: lifecycles.filter((l) => l.projectId === p.id),
+          organization: orgs.find((o) => o.id === p.organizationId),
+        };
       },
     },
     lifecycle: {
@@ -228,7 +249,7 @@ describe('runNow answers with a run or a clear 4xx, never an empty body', () => 
   it.each([
     ['no runner profile configured', 'none', /configure a runner profile/],
     ['a stale instance_builtin row for an untrusted org', 'instance_builtin', /not trusted for the built-in runner/],
-  ])('refuses with a 400 JSON error when there is %s', async (_label, kind, message) => {
+  ])('refuses with a 409 JSON error when there is %s', async (_label, kind, message) => {
     const db = memoryDb();
     const created = await services(db, randomUUID()).orgs.create(USER_A, 'Acme', 'acme');
     db.profiles.find((p) => p.organizationId === created.id)!.kind = kind;
@@ -238,14 +259,14 @@ describe('runNow answers with a run or a clear 4xx, never an empty body', () => 
     const err = await rejection(svc.runs.runNow('web'));
     expect(err).toBeInstanceOf(MergecrewError);
     const res = httpResponseFor(err);
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('VALIDATION_FAILED');
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('RUN_NOT_READY');
     expect(res.body.error.message).toMatch(message);
     expect(db.runs).toHaveLength(0);
     expect(svc.add).not.toHaveBeenCalled();
   });
 
-  it('refuses with a 400 JSON error when the project has no repo, and 404 for an unknown project', async () => {
+  it('refuses with a 409 JSON error when the project has no repo, and 404 for an unknown project', async () => {
     const db = memoryDb();
     const created = await services(db, randomUUID()).orgs.create(USER_A, 'Acme', 'acme');
     const svc = services(db, created.id);
@@ -254,8 +275,11 @@ describe('runNow answers with a run or a clear 4xx, never an empty body', () => 
     db.projects.find((p) => p.id === projectId)!.connectedRepo = null;
 
     const noRepo = httpResponseFor(await rejection(svc.runs.runNow('web')));
-    expect(noRepo.status).toBe(400);
+    expect(noRepo.status).toBe(409);
     expect(noRepo.body.error.message).toMatch(/connect a GitHub repo/);
+    expect(noRepo.body.error.details.blockers).toEqual([
+      expect.objectContaining({ code: 'repo_not_connected', area: 'repo', scope: 'project' }),
+    ]);
 
     const missing = httpResponseFor(await rejection(svc.runs.runNow('nope')));
     expect(missing.status).toBe(404);

@@ -5,8 +5,10 @@
  */
 
 export type RunNowOptions = {
-  /** Why runs can't start right now (pause, setup), or null. */
+  /** Why runs can't start right now (pause, runner, LLM, setup), or null. */
   blockedReason: string | null;
+  /** Every reason runs can't start (the project's run readiness). */
+  blockers?: Array<{ code: string; message: string }>;
   queued: Array<{ id: string; title: string; budgetTag: string | null; createdAt: string }>;
   budgetProfiles: Array<{ name: string; runUsd: number | null; runTokens: number | null }>;
   planOnly: { supported: boolean; agentKind: string | null };

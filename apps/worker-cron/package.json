@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@mergecrew/db": "workspace:*",
+    "@mergecrew/domain": "workspace:*",
     "@mergecrew/eval-runner": "workspace:*",
     "@mergecrew/eventlog": "workspace:*",
     "@mergecrew/telemetry": "workspace:*",
