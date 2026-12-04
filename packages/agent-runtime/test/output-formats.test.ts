@@ -89,7 +89,9 @@ describe('built-in prompts carry the shared format text', () => {
 
 describe('default lifecycle prompts ask for the parsed formats', () => {
   const roster = MergecrewConfig.parse(findStockLifecycleTemplate('roster')!.parsed);
-  const parsedAgents = Object.entries(roster.agents).filter(([, a]) => a.kind in AGENT_OUTPUT_FORMATS);
+  const parsedAgents = Object.entries(roster.agents).filter(
+    ([, a]) => a.kind in AGENT_OUTPUT_FORMATS,
+  );
 
   it('covers every parsed kind except Reviewer (the roster has no reviewer)', () => {
     expect(new Set(parsedAgents.map(([, a]) => a.kind))).toEqual(
@@ -169,7 +171,15 @@ describe('custom systemPrompt overrides', () => {
   });
 
   it('kinds whose output is not parsed are left alone', () => {
-    for (const kind of ['Planner', 'Coder', 'BackendEngineer', 'SRE', 'PM', 'Discovery', 'MyCustomKind']) {
+    for (const kind of [
+      'Planner',
+      'Coder',
+      'BackendEngineer',
+      'SRE',
+      'PM',
+      'Discovery',
+      'MyCustomKind',
+    ]) {
       expect(resolveSystemPrompt(agent(kind, 'Custom prompt.'))).toBe('Custom prompt.');
     }
   });

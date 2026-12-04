@@ -296,7 +296,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // A custom systemPrompt on a kind whose final message is parsed gets its
   // output format appended by the runtime when the prompt doesn't ask for
   // it (resolveSystemPrompt), so the step's output still parses.
-  if (agentDef.systemPrompt !== undefined && !promptAsksForOutputFormat(agentDef.kind, agentDef.systemPrompt)) {
+  if (
+    agentDef.systemPrompt !== undefined &&
+    !promptAsksForOutputFormat(agentDef.kind, agentDef.systemPrompt)
+  ) {
     logger.info(
       { event: 'runner.output_format_appended', stepId, agentRef, kind: agentDef.kind },
       `agent "${agentRef}" (kind ${agentDef.kind}) has a custom systemPrompt without its output format; appending it`,
