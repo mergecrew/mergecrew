@@ -35,6 +35,9 @@ export function SourceYamlEditor({ initialYaml, readOnly, onSave }: Props) {
 
   const result = useMemo(() => safeParseMergecrewYaml(debouncedYaml), [debouncedYaml]);
   const issues: YamlIssue[] = result.ok ? [] : result.issues;
+  // Warnings never block a save: the lifecycle runs, the flagged skill
+  // bindings just never reach the agent.
+  const warnings: YamlIssue[] = result.ok ? result.warnings : [];
   const dirty = yaml !== initialYaml;
   const canSave = !readOnly && dirty && issues.length === 0 && yaml.trim().length > 0;
 
@@ -141,6 +144,30 @@ export function SourceYamlEditor({ initialYaml, readOnly, onSave }: Props) {
                     </div>
                   )}
                 </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {warnings.length > 0 && (
+        <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs dark:border-amber-900/40 dark:bg-amber-900/20">
+          <div className="font-medium text-amber-900 dark:text-amber-200">
+            {warnings.length === 1 ? 'Warning' : 'Warnings'} (saving still works)
+          </div>
+          <ul className="mt-1 space-y-1">
+            {warnings.map((w, i) => (
+              <li key={`warning-${i}`} className="flex items-start gap-2">
+                <button
+                  type="button"
+                  onClick={() => jumpToLine(w.line)}
+                  className="shrink-0 rounded border border-amber-400/50 px-1.5 py-0.5 font-mono text-[10px] text-amber-900 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-900/40 disabled:opacity-50"
+                  disabled={w.line == null}
+                  title={w.line == null ? 'No line information for this warning' : `Jump to line ${w.line}`}
+                >
+                  {w.line == null ? '?' : `L${w.line}`}
+                </button>
+                <div className="min-w-0 flex-1 font-mono text-amber-900 dark:text-amber-100">{w.message}</div>
               </li>
             ))}
           </ul>

@@ -58,12 +58,12 @@ The daily budget is checked at *step entry*. The monthly limit is also checked b
 
 **Symptom.** Step ends with `outcome.kind: 'gated_reject'` and a reason field of `sensitive_path` (or similar). The agent never wrote any code; the run-detail page shows a policy decision against a tool call.
 
-**Likely cause.** The agent tried to edit a file matched by either the agent's own `do_not_touch` patterns or the project-wide `human_gates.sensitive_path_patterns` list. Defaults block `apps/*/src/auth/**`, `apps/*/src/billing/**`, `**/migrations/**`, `**/.env*`.
+**Likely cause.** The agent tried to edit a file matched by the agent's own `do_not_touch` patterns, the project-wide `human_gates.sensitive_path_patterns` list (empty by default), or a [built-in path rule](10-blast-radius.md#built-in-path-rules): env files, keys and credentials are never writable; CI, containers, IaC, migrations, auth and billing code need a human approval.
 
 **Recovery.** Two paths depending on intent:
 
 1. **The change really is sensitive and a human should review it.** Open a tracker issue describing what the agent wanted to do, do the change manually, and merge. Mergecrew's policy is "automate the easy 80%, escalate the rest."
-2. **The pattern is too aggressive for this project.** Edit `lifecycle.human_gates.sensitive_path_patterns` in `mergecrew.yaml` (or the per-agent `do_not_touch` list) and save. The next run picks up the relaxed policy.
+2. **The pattern is too aggressive for this project.** Edit `lifecycle.human_gates.sensitive_path_patterns` in `mergecrew.yaml` (or the per-agent `do_not_touch` list) and save. The next run picks up the relaxed policy. Built-in rules can't be relaxed per project.
 
 **Source.** `apps/runner/src/step.ts` (look for `projectSensitivePatterns`). Policy engine: `packages/agent-runtime/src/policy.ts`.
 

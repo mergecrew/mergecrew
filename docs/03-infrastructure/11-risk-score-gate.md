@@ -32,22 +32,13 @@ Calibration:
 
 ## Sensitive paths
 
-`Project.sensitivePaths` is an OR-list of picomatch globs. The defaults match the kinds of files where a single touch usually deserves a second look:
-
-```
-**/config/**     # Application config — env-shaped knobs, feature flags
-**/auth/**       # Auth code (sessions, JWT, OAuth flows)
-**/*.sql         # Hand-written SQL, including schema changes outside migrations/
-```
+`Project.sensitivePaths` is an OR-list of picomatch globs. New projects start with the `review` and `risk` rules from the [built-in path rules](10-blast-radius.md#built-in-path-rules): CI config, Dockerfiles and compose files, IaC, database migrations, auth and billing code, lockfiles, `config/` and `*.sql`.
 
 Add patterns to fit your codebase:
 
 ```
-**/billing/**     # Anything money-touching
-**/payments/**    # Same
 **/permissions/** # Access-control rules
-infra/**          # Terraform / Pulumi / etc.
-**/Dockerfile     # Container build
+infra/**          # Terraform / Pulumi / etc. in your own layout
 ```
 
 Removing a default glob is fine if it doesn't apply to your codebase (e.g. no `auth/` directory). Removing all of them just makes the gate fire on diff size alone.

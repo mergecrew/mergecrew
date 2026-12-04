@@ -10,8 +10,15 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@mergecrew/llm', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@mergecrew/llm')>();
-  // No price row: the turn's cost is only the web searches.
-  return { ...actual, priceFor: async () => null };
+  // A zero token price: the turn's cost is only the web searches.
+  return {
+    ...actual,
+    priceFor: async () => ({
+      price: { inputPerMillionUsd: 0, outputPerMillionUsd: 0, cacheReadPerMillionUsd: null, cacheWritePerMillionUsd: null },
+      source: 'table',
+      matchedModelId: 'claude-sonnet-5-5',
+    }),
+  };
 });
 
 const { buildChatModel } = await import('@mergecrew/llm');

@@ -87,7 +87,7 @@ The first-run experience is **inverted**: instead of asking Theo to wire up an L
 ## J8 — Configuration: changing a single agent's model (Mira)
 
 1. Mira opens the project's **Agents** panel.
-2. She finds "Frontend Engineer" agent → "Default model" → switches from Claude Sonnet to GPT-5 Codex.
+2. She finds "Frontend Engineer" agent → "Default model" → switches from Claude Opus to GPT-6.2 Astra.
 3. The change is versioned in `mergecrew.yaml`. Tomorrow's run uses the new config; today's in-flight run continues with the old config (no mid-run config swap).
 
 ## J9 — Adding a custom skill (Mira)

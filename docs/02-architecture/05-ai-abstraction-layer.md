@@ -37,28 +37,20 @@ interface ProviderConfig {
 
 ## Building a chat model
 
-`buildChatModel(cfg, modelId, opts)` returns a fresh LangChain `BaseChatModel` per call:
+`buildChatModel(cfg, modelId, opts)` (`packages/llm/src/models.ts`) returns a fresh LangChain `BaseChatModel` per call. The request shape depends on the model family:
 
-```ts
-// packages/llm/src/models.ts:30-68
-switch (cfg.kind) {
-  case 'anthropic':
-    return new ChatAnthropic({
-      apiKey: cfg.apiKey, model: modelId,
-      temperature: opts.temperature ?? 0.2,
-      maxTokens: opts.maxTokens ?? 4096,
-      ...(opts.thinkingBudgetTokens
-          ? { thinking: { type: 'enabled', budget_tokens: opts.thinkingBudgetTokens } }
-          : {}),
-    });
-  case 'openai':
-    return new ChatOpenAI({ apiKey: cfg.apiKey, model: modelId, temperature, maxTokens });
-  case 'bedrock':
-    return new ChatBedrockConverse({ region: cfg.awsRegion ?? 'us-east-1', model: modelId, temperature, maxTokens });
-  case 'ollama':
-    return new ChatOllama({ baseUrl: cfg.endpoint ?? 'http://localhost:11434', model: modelId, temperature, numPredict: maxTokens });
-}
-```
+| Provider / family | Client | Sampling | Output limit | Thinking / reasoning |
+|---|---|---|---|---|
+| Anthropic Claude Opus 4.7+ and every 5.x (`isAdaptiveThinkingClaude`) | `ChatAnthropic` (Messages API) | none sent: these models 400 on `temperature` / `top_p` / `top_k` | `max_tokens`, at least 16,000 (thinking counts toward it) | `thinking: { type: 'adaptive' }` |
+| Older Claude | `ChatAnthropic` | `temperature` (default 0.2) | `max_tokens` (default 4096) | `budget_tokens` only when asked |
+| OpenAI reasoning models: GPT-5, GPT-6, o-series (`isOpenAIReasoningModel`) | `ChatOpenAI` on the **Responses API** (`useResponsesApi`): GPT-6 supports function calling only there | none sent | `max_output_tokens`, at least 16,000 (reasoning tokens count toward it) | model default effort |
+| Older OpenAI chat models (`gpt-4o`, `gpt-4.1`) | `ChatOpenAI` on Chat Completions | `temperature` (default 0.2) | `max_tokens` (default 4096) | none |
+| Bedrock | `ChatBedrockConverse` with the provider row's region and credentials | dropped for adaptive Claude, as on Anthropic | `maxTokens`, same floors | Converse sends no thinking config; adaptive Claude runs adaptive |
+| Ollama | `ChatOllama` via the safe fetch | `temperature` | `numPredict` | none |
+
+Every Responses API request sends `store: false`, so OpenAI keeps no copy of the response. Earlier turns are replayed statelessly, with `include: ["reasoning.encrypted_content"]` so a tool-calling turn keeps its reasoning without anything stored.
+
+`packages/llm/test/claude-models.test.ts` and `openai-models.test.ts` assert these request bodies.
 
 The runner constructs a `ProviderRegistry` per agent step, so BYOK API keys do not live in memory across requests (`packages/llm/src/registry.ts:9-13`).
 
@@ -80,12 +72,28 @@ export const ModelCapability = z.object({
 });
 ```
 
-`capabilitiesFor(cfg, modelId)` (`packages/llm/src/models.ts:75-117`) returns a `ModelCapability` either from `cfg.capabilityOverrides` (per-org override stored in the DB) or from a small built-in catalog keyed by provider kind + model prefix:
+`capabilitiesFor(cfg, modelId)` (`packages/llm/src/models.ts`) returns a `ModelCapability` from `cfg.capabilityOverrides` (per-org override stored in the DB), else from the model catalog, else from prefix rules.
 
-- `anthropic` `claude-{opus,sonnet,haiku}` → `tools, parallelTools, vision, promptCache, longContext: 200_000`; `thinking` for opus/sonnet.
-- `openai` `gpt-4` / `gpt-5` / `o*` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*` and `gpt-5*`.
+**Model catalog** (`packages/llm/src/model-catalog.ts`, reviewed date in `MODEL_CATALOG_REVIEWED`; a test fails once it is 180 days old). Each listed model has its context window, max output tokens, thinking mode (`adaptive-only`, `adaptive`, `budget`, `none`), whether thinking can be turned off, whether it accepts sampling params, vision, and the minimum cacheable prompt length. Claude IDs resolve through aliases, dated IDs and Bedrock / Vertex forms (`claudeFamilyId`).
+
+| Models | Context | Max output | Thinking | Min cacheable prompt |
+|---|---|---|---|---|
+| Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Fable 5 / 5.1 | 1M | 128K | adaptive only | 512 tokens |
+| Claude Fable 5.2 | 1M | 128K | adaptive only | not published |
+| Claude Opus 4.8 / Sonnet 5 | 1M | 128K | adaptive only | 1024 |
+| Claude Opus 4.7 | 1M | 128K | adaptive only | 2048 |
+| Claude Opus 4.6 / Sonnet 4.6 | 1M | 128K | adaptive (budget deprecated) | 4096 / 1024 |
+| Claude Opus 4.5 / Sonnet 4.5 / Haiku 4.5 | 200K | 64K | budget | 4096 / 1024 / 4096 |
+| GPT-6.2 Astra / Sol, GPT-6.1 Terra, GPT-6 Luna | 1.05M | 128K | reasoning (effort) | not tracked |
+
+Catalogued models get `tools, parallelTools, vision, thinking`, `reasoning` when they think adaptively, `longContext: 1_000_000` for 1M-context models (else `200_000`), plus `promptCache` on Anthropic and `responseJsonSchema` on OpenAI.
+
+Prefix rules for models the catalog doesn't list:
+
+- `anthropic` `claude-{opus,sonnet,haiku,fable,mythos}` → `tools, parallelTools, vision, promptCache, longContext: 200_000`; `thinking` for opus/sonnet and adaptive-thinking models.
+- `openai` `gpt-4` / `gpt-5` / `gpt-6` / `o<digit>` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*`, `gpt-5*` and `gpt-6*`; `reasoning` for reasoning models.
 - `bedrock` claude models → `tools, parallelTools, vision, longContext: 200_000`.
-- `ollama` `qwen3*` → `tools, longContext: 200_000`. `nomic-embed*` → `embedding`. `llama3*` → `tools: false`.
+- `ollama` `qwen3*` and `llama3.1+` → `tools, longContext: 200_000`. `llama3` (3.0) → `tools: false`. `nomic-embed*` → `embedding`.
 
 ## Capability routing
 
@@ -110,7 +118,7 @@ satisfies(have: ModelCapability, need: ModelCapability): boolean {
 }
 ```
 
-`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-sonnet-4-6", "bedrock-1/anthropic.claude-sonnet-4-6", "openai-1/gpt-5"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
+`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-sonnet-5-5", "bedrock-1/global.anthropic.claude-sonnet-5-5", "openai-1/gpt-6.2-sol"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
 
 ## Circuit breaker
 
@@ -155,7 +163,13 @@ interface Usage {
 
 `extractUsage()` (`packages/llm/src/chat.ts`, used by both `chat()` and the agent loop) builds it from LangChain's `usage_metadata`. LangChain reports `input_tokens` as the whole prompt (it adds Anthropic's cache reads and writes back in; OpenAI's `prompt_tokens` already includes cached tokens), so `extractUsage` subtracts them: `inputTokens` is the uncached remainder, and `inputTokens + cacheReadTokens + cacheWriteTokens` is the prompt size (`promptTokens(usage)`).
 
-`priceFor(orgId, providerKind, modelId, occurredAt)` (`packages/llm/src/pricing.ts`) reads the latest matching row from `model_price_table` (versioned by `effectiveAt`). `estimateUsd(price, usage)` prices each input bucket once: uncached input at the input rate, cache reads at `cache_read_per_million_usd` (~0.1x input on Anthropic) and cache writes at `cache_write_per_million_usd` (1.25x, 5-minute TTL). A row without a cache rate charges those tokens at the input rate. Historical cost is computed against the price effective at the time of invocation.
+`priceFor(orgId, providerKind, modelId, occurredAt)` (`packages/llm/src/pricing.ts`) returns a price and where it came from. It tries the model ID as given, then without a date or version suffix (`claude-haiku-4-5-20251001` and `claude-haiku-4-5` price the same), and on Bedrock the global inference profile of a geo, regional or bare ID with the 10% regional premium on top. For each of those IDs it reads the `model_price_table` row in effect at `occurredAt` (versioned by `effectiveAt`), then falls back to the built-in price list (`packages/db/src/model-prices.ts`). Table reads, misses included, are cached for five minutes, so a row added at runtime is used within that window.
+
+A model that matches nothing is **unpriced**. Its turns are never recorded as $0: they are charged at a conservative stand-in rate, the highest input, output and cache-write rates of any model the provider lists (cache reads at full input price). USD budgets, the per-run USD cap and the org monthly cap therefore trip early rather than never, and the step's timeline gets one `MODEL_PRICE_MISSING` event per unpriced model. Ollama models are self-hosted and priced at $0 by design. To price a model, add a `model_price_table` row or a built-in list entry.
+
+`estimateUsd(price, usage)` prices each input bucket once: uncached input at the input rate, cache reads at `cache_read_per_million_usd` and cache writes at `cache_write_per_million_usd` (1.25x input, 5-minute TTL). A row without a cache rate charges those tokens at the input rate. A row can have a prompt-length tier (`long_context_*` columns): when the whole prompt is over its threshold (100K tokens on Claude Haiku 5.5, 272K on GPT-6 models), every bucket of that call uses the long-context rates. Historical cost is computed against the price effective at the time of invocation.
+
+The seed writes the built-in list to `model_price_table`. Re-seeding never rewrites a row: a changed price is inserted as a new row with its own `effectiveAt`, so earlier turns keep the rate they ran at. `PRICES_LAST_VERIFIED` records when the list was last checked against the provider price pages; a test fails once it is 180 days old as a reminder to re-check.
 
 `model_turns` / `llm_invocations` store the three input buckets in `input_tokens`, `cache_read_tokens` and `cache_write_tokens`. `agent_steps.total_input_tokens` counts the whole prompt.
 

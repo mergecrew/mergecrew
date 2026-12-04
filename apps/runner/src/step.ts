@@ -27,6 +27,12 @@ import {
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
+  agentKindWritablePaths,
+  lifecycleSkillWarnings,
+  DEFAULT_MAX_STEPS_PER_RUN,
+  DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+  DEFAULT_DENIED_PATHS,
+  DEFAULT_RISK_SENSITIVE_PATHS,
   ValidationError,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -277,9 +283,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     skills: [],
     do_not_touch: [],
     fallback: [],
-    maxStepsPerRun: 12,
-    maxToolCallsPerStep: 8,
+    maxStepsPerRun: DEFAULT_MAX_STEPS_PER_RUN,
+    maxToolCallsPerStep: DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   }) as AgentDefinition;
+  // Bindings the runtime will drop (a write skill on a read-only kind,
+  // an unknown skill name). The step still runs without them.
+  for (const w of lifecycleSkillWarnings({ agents: { [agentRef]: agentDef }, skills: cfg.skills ?? {} })) {
+    logger.warn({ event: 'runner.skill_binding_dropped', stepId, agentRef, path: w.path }, w.message);
+  }
 
   const llmProviders = await withTenant(organizationId, (tx) =>
     tx.llmProvider.findMany({ where: { organizationId } }),
@@ -864,11 +875,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
 
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
+    // Kinds limited to part of the repo (DocWriter: docs only).
+    agentWritablePaths: agentKindWritablePaths(agentDef.kind),
     projectSensitivePatterns: cfg.lifecycle?.human_gates?.sensitive_path_patterns ?? [],
-    // `.git/**`, `.gitmodules`, `.gitattributes` and `**/.env*` are
-    // built-in hard blocks in the PolicyEngine; CI / Docker / IaC paths
-    // are built-in sensitive (approval) paths.
-    projectHardBlocked: ['**/.env*'],
+    // Git metadata and the secret-level path rules (env files, keys,
+    // credentials, Terraform state) are built-in hard blocks in the
+    // PolicyEngine; CI / containers / IaC / migrations / auth / billing are
+    // built-in approval paths. See PATH_RULES in @mergecrew/domain.
+    projectHardBlocked: [],
     // Commit gate on the real staged diff (safe-git), not on the paths
     // the agent claims to be committing.
     stagedPathsProvider: () => gitStageAllAndList(workspacePath),
@@ -2705,7 +2719,7 @@ async function loadBlastRadiusLimits(
     maxLinesChanged: row?.maxLinesChanged ?? 1000,
     deniedPaths: Array.isArray(row?.deniedPaths)
       ? (row.deniedPaths as string[])
-      : ['**/migration*', '**/secrets*', '**/.env*', '**/*.pem', '**/*.key'],
+      : [...DEFAULT_DENIED_PATHS],
   };
 }
 
@@ -2728,7 +2742,7 @@ async function loadRiskScoreConfig(
     autoMergeThreshold: row?.autoMergeThreshold ?? 50,
     sensitivePaths: Array.isArray(row?.sensitivePaths)
       ? (row.sensitivePaths as string[])
-      : ['**/config/**', '**/auth/**', '**/*.sql'],
+      : [...DEFAULT_RISK_SENSITIVE_PATHS],
   };
 }
 
@@ -3057,7 +3071,7 @@ async function synthesizeAgentInput(
       runId,
       agentRef,
       instruction:
-        'You are the Observation agent. Run web.smoke_check against the supplied dev URL, assert HTTP 2xx, and emit the structured VERDICT block prescribed by your system prompt. When the dev URL is null, emit the no-deploy fallback verdict. If the smoke check fails, file a synthetic intent describing the failure before terminating.',
+        'You are the Observation agent. Run web.smoke_check against the supplied dev URL, assert HTTP 2xx, and emit the structured VERDICT block prescribed by your system prompt. When the dev URL is null, emit the no-deploy fallback verdict. If the smoke check fails and you have tracker.create_issue, file an issue describing the failure before terminating.',
       devUrl,
     };
   }

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { NotFoundError, GateRequiredError, ValidationError, type DecisionKind } from '@mergecrew/domain';
+import { NotFoundError, GateRequiredError, ValidationError, matchPathRule, type DecisionKind } from '@mergecrew/domain';
 import {
   getGitHubAppCredentials,
   type PullRequestDetail,
@@ -610,8 +610,9 @@ export class ChangesetService {
    * rolled_back and writes an audit entry. The detail page reads the
    * stamped `revertPrNumber + revertPrUrl` to render a link.
    *
-   * Migrations caveat: if any path in the original PR matches
-   * `**\/migration*` we surface the warning in the response so the UI
+   * Migrations caveat: if any path in the original PR is a database
+   * migration (the `migrations` path rules in @mergecrew/domain) we
+   * surface the warning in the response so the UI
    * shows the operator before they click confirm — but we don't refuse
    * the action, only document the consequence.
    */
@@ -663,7 +664,7 @@ export class ChangesetService {
       const files = await provider.getPullRequestFiles(repoRef, cs.prNumber);
       migrationFiles = files
         .map((f) => f.path)
-        .filter((p) => /(^|\/)migrations?\//i.test(p) || /\/prisma\/migrations\//i.test(p));
+        .filter((p) => matchPathRule(p, { categories: ['migrations'] }) !== undefined);
     } catch {
       /* swallow — caveat detection is non-essential */
     }

@@ -1,5 +1,5 @@
 import YAML, { LineCounter } from 'yaml';
-import { MergecrewConfig, ValidationError } from '@mergecrew/domain';
+import { MergecrewConfig, ValidationError, lifecycleSkillWarnings } from '@mergecrew/domain';
 
 export interface ParsedConfig {
   source: string;
@@ -13,11 +13,12 @@ export interface YamlIssue {
   line: number | null;
   /** Dot-separated path into the parsed shape, e.g. "agents.discovery.kind". Empty for YAML-parse errors. */
   path: string;
-  kind: 'yaml' | 'schema';
+  /** `warning` never blocks a save (e.g. a skill binding the runtime will drop). */
+  kind: 'yaml' | 'schema' | 'warning';
 }
 
 export type SafeParseResult =
-  | { ok: true; parsed: MergecrewConfig }
+  | { ok: true; parsed: MergecrewConfig; warnings: YamlIssue[] }
   | { ok: false; issues: YamlIssue[] };
 
 /**
@@ -51,19 +52,28 @@ export function safeParseMergecrewYaml(source: string): SafeParseResult {
   }
 
   const raw = doc.toJS();
-  const result = MergecrewConfig.safeParse(raw);
-  if (result.success) return { ok: true, parsed: result.data };
-
-  const issues: YamlIssue[] = result.error.issues.map((iss) => {
-    const path = iss.path.map((p) => String(p)).join('.');
-    let line: number | null = null;
+  const lineOf = (path: ReadonlyArray<PropertyKey>): number | null => {
     try {
-      const node = doc.getIn(iss.path, true) as { range?: [number, number, number] } | undefined;
-      if (node?.range) line = lc.linePos(node.range[0]).line;
+      const node = doc.getIn(path as unknown[], true) as { range?: [number, number, number] } | undefined;
+      if (node?.range) return lc.linePos(node.range[0]).line;
     } catch {
       /* fall through with null */
     }
-    return { message: iss.message, line, path, kind: 'schema' };
+    return null;
+  };
+
+  const result = MergecrewConfig.safeParse(raw);
+  if (result.success) {
+    const warnings: YamlIssue[] = lifecycleSkillWarnings(result.data).map((w) => {
+      const segments = w.path.split('.').map((seg) => (/^\d+$/.test(seg) ? Number(seg) : seg));
+      return { message: w.message, line: lineOf(segments), path: w.path, kind: 'warning' };
+    });
+    return { ok: true, parsed: result.data, warnings };
+  }
+
+  const issues: YamlIssue[] = result.error.issues.map((iss) => {
+    const path = iss.path.map((p) => String(p)).join('.');
+    return { message: iss.message, line: lineOf(iss.path), path, kind: 'schema' };
   });
   return { ok: false, issues };
 }

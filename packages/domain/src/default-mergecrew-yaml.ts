@@ -76,12 +76,26 @@ lifecycle:
       out: []
   human_gates:
     production_promote: require-approval
-    sensitive_path_patterns:
-      - "apps/*/src/auth/**"
-      - "apps/*/src/billing/**"
-      - "**/migrations/**"
-      - "**/.env*"
+    # Built-in path rules always apply: agents can never write env files,
+    # keys or credentials, and need a human approval to change CI,
+    # Dockerfiles, infrastructure, migrations, auth or billing code. Add
+    # project-specific paths here, e.g. "services/ledger/**".
+    sensitive_path_patterns: []
 agents:
+  # Tools: an agent gets the skills listed under skills:, except that
+  # read-only kinds (Planner, Reviewer, Discovery, PM, QA, DesignReviewer,
+  # Observation, BugTriage) only receive read skills plus a short per-kind
+  # list: QA may also run build.run_install, and the post-deploy reporters
+  # (Observation, DesignReviewer, BugTriage) may file issues with
+  # tracker.create_issue. The lifecycle editor warns about any other
+  # binding on those kinds, since the agent would never receive it. A
+  # DocWriter may only write docs (docs/**, Markdown, reStructuredText,
+  # AsciiDoc).
+  #
+  # Loop limits: maxStepsPerRun is the number of model turns in one agent
+  # step and maxToolCallsPerStep the tool calls across them. Agents that
+  # leave them out get 16 and 40. Budgets cap spend separately.
+  #
   # Conditional agents: give any agent a runWhen and it only runs when the
   # run's changed paths (run branch vs base, repo-relative picomatch globs)
   # match; otherwise its step is recorded as skipped with no model call.
@@ -131,6 +145,8 @@ agents:
       Do not propose code. Do not write to the repo. If signals are missing
       or sparse, say so explicitly rather than inventing work.
     skills: [tracker.list_issues, errors.list_recent, memory.recall, llm.summarize]
+    maxStepsPerRun: 8
+    maxToolCallsPerStep: 16
   pm:
     kind: PM
     description: |
@@ -146,10 +162,12 @@ agents:
         - one paragraph of scope (what changes, what does not)
         - acceptance criteria (3–5 bullet points, testable)
 
-      Store the resulting specs in memory so downstream agents can recall
-      them. Stay grounded in the supplied intents — do not invent work the
-      Discovery agent did not surface.
-    skills: [llm.draft_spec, memory.recall, memory.store]
+      Write the specs as your final message; the engineers receive them as
+      their input. Stay grounded in the supplied intents — do not invent
+      work the Discovery agent did not surface.
+    skills: [llm.draft_spec, memory.recall]
+    maxStepsPerRun: 6
+    maxToolCallsPerStep: 12
   backend_engineer:
     kind: BackendEngineer
     description: |
@@ -161,7 +179,7 @@ agents:
       one of PM's specs.
 
       Workflow:
-        1. Recall the spec from memory.
+        1. Read the spec from your input.
         2. Read the relevant files. Understand the existing patterns before
            proposing changes.
         3. Make the smallest correct change. Do not refactor unrelated code.
@@ -172,8 +190,8 @@ agents:
         - You cannot edit files under apps/*/src/auth/** or
           apps/*/src/billing/payments/**. Those paths are reserved for
           human review.
-        - If the spec is ambiguous, store a question in memory and stop —
-          do not guess.
+        - If the spec is ambiguous, output a short question and stop — do
+          not guess.
       Follow-ups: when you find work outside this task (a bug, deferred
       scope, a missing test or doc), file it with tracker.create_issue:
       one short, product-level issue per item, with no secrets,
@@ -197,6 +215,8 @@ agents:
       - repo.git.create_branch
       - changeset.resolve_comment
       - tracker.create_issue
+    maxStepsPerRun: 30
+    maxToolCallsPerStep: 80
   frontend_engineer:
     kind: FrontendEngineer
     description: |
@@ -208,7 +228,7 @@ agents:
       PM's specs.
 
       Workflow:
-        1. Recall the spec from memory.
+        1. Read the spec from your input.
         2. Read existing components in the area to understand the design
            system in use.
         3. Make the smallest correct change. Reuse existing UI primitives
@@ -216,8 +236,8 @@ agents:
         4. Run typecheck and unit tests after each meaningful edit.
         5. Commit on a feature branch with a descriptive message.
 
-      If the spec implies a backend change, coordinate via memory rather
-      than touching server code yourself.
+      If the spec implies a backend change, note the dependency in your
+      output rather than touching server code yourself.
       Follow-ups: when you find work outside this task (a bug, deferred
       scope, a missing test or doc), file it with tracker.create_issue:
       one short, product-level issue per item, with no secrets,
@@ -238,6 +258,8 @@ agents:
       - repo.git.create_branch
       - changeset.resolve_comment
       - tracker.create_issue
+    maxStepsPerRun: 30
+    maxToolCallsPerStep: 80
   qa:
     kind: QA
     description: |
@@ -265,6 +287,8 @@ agents:
       - build.run_lint
       - build.run_unit_tests
       - build.run_integration_tests
+    maxStepsPerRun: 10
+    maxToolCallsPerStep: 16
   sre:
     kind: SRE
     description: |
@@ -292,13 +316,16 @@ agents:
       - deploy.url_for_branch
       - repo.git.open_pr
       - repo.git.comment_pr
+    # Polling deploy.status is one tool call per poll.
+    maxStepsPerRun: 20
+    maxToolCallsPerStep: 30
   observation:
     kind: Observation
     description: |
       Watches the dev deploy after it lands. Resolves the deployed URL, runs
-      a smoke check, and files a synthetic intent if the page is unhealthy
-      (non-2xx, missing expected text, error string in body). Read-only — the
-      next run reacts to the intent, not this one.
+      a smoke check, and files a tracker issue if the page is unhealthy
+      (non-2xx, missing expected text, error string in body). Never writes
+      to the repo; a maintainer decides whether the issue becomes work.
     systemPrompt: |
       You are the Observation agent. Run after a successful dev deploy.
 
@@ -308,11 +335,9 @@ agents:
         2. Run web.smoke_check against that URL. Assert HTTP 2xx. If the
            project supplied keyword expectations in memory, pass them as
            mustContain / mustNotContain.
-        3. If the smoke check fails, file a synthetic intent describing the
-           failure (URL, status, failure list, first 400 bytes of body) so
-           tomorrow's discovery run can act on it.
-        4. Store a "last smoke" memory note so subsequent runs know whether
-           the deploy was healthy.
+        3. If the smoke check fails, file an issue with tracker.create_issue
+           describing the failure (HTTP status and the failed checks) so
+           a maintainer can queue the fix.
 
       Do not retry forever. Do not log the body of healthy responses — the
       brief summary is enough.
@@ -321,7 +346,8 @@ agents:
       - web.smoke_check
       - tracker.create_issue
       - memory.recall
-      - memory.store
+    maxStepsPerRun: 6
+    maxToolCallsPerStep: 8
   design_reviewer:
     kind: DesignReviewer
     description: |
@@ -339,10 +365,8 @@ agents:
         2. Capture a screenshot via web.screenshot_url at desktop viewport.
         3. Pass the resulting dataUrl to design.review_screenshot, including
            any project-specific criteria you found in memory.
-        4. For each finding with severity >= "major", file a tracker issue
-           with the area, severity, finding text, and a link to the dev URL.
-        5. Store the screenshot dataUrl + findings count in memory so the
-           next run can compare.
+        4. For each finding with severity >= "major", file an issue with
+           tracker.create_issue: the area, severity and finding text.
 
       Constraints:
         - Skip silently when no vision-capable model is configured for the
@@ -355,7 +379,8 @@ agents:
       - design.review_screenshot
       - tracker.create_issue
       - memory.recall
-      - memory.store
+    maxStepsPerRun: 6
+    maxToolCallsPerStep: 10
   # BugTriage files issues as the mergecrew App, so the issues it opens
   # pass trusted-only intake and come back to Discovery. Issues opened by
   # outside users are never picked up until a maintainer applies the
@@ -377,19 +402,19 @@ agents:
       regressions early.
 
       Workflow:
-        1. List errors from the last hour.
-        2. Compare fingerprints against memory of known errors.
-        3. For any new fingerprint or any existing error whose rate
-           increased meaningfully, file a tracker issue with: title,
-           one-paragraph context, fingerprint, sample stack trace.
-        4. Store the seen fingerprints in memory so future runs do not
-           refile them.
+        1. List errors from the last hour with errors.list_recent.
+        2. For any new fingerprint or any existing error whose rate
+           increased meaningfully, file an issue with tracker.create_issue:
+           title, one-paragraph context, fingerprint, and the top frames of
+           the stack trace.
 
-      Do not file duplicates. If nothing is new, say so and exit.
+      Do not file duplicates: an issue whose title matches an open issue
+      is not filed. If nothing is new, say so and exit.
     skills:
       - errors.list_recent
       - tracker.create_issue
-      - memory.store
+    maxStepsPerRun: 8
+    maxToolCallsPerStep: 16
   doc_writer:
     kind: DocWriter
     description: |
@@ -406,8 +431,9 @@ agents:
         3. Make the minimal update. Preserve existing tone and structure.
         4. Commit with a short message referencing the changeset.
 
-      You only edit documentation files. If a change has no documentation
-      surface, do not invent one.
+      You only edit documentation files (docs/**, Markdown,
+      reStructuredText, AsciiDoc); writes anywhere else are refused. If a
+      change has no documentation surface, do not invent one.
       Follow-ups: when you find work outside this task (a bug, deferred
       scope, a missing test or doc), file it with tracker.create_issue:
       one short, product-level issue per item, with no secrets,
@@ -423,6 +449,8 @@ agents:
       - llm.draft_release_notes
       - repo.git.commit
       - tracker.create_issue
+    maxStepsPerRun: 16
+    maxToolCallsPerStep: 32
 skills: {}
 # Budget profiles: per-task budgets. A task picks one with a leading tag in
 # its intent body ("[research] Compare queue libraries"); untagged tasks use

@@ -182,6 +182,7 @@ export default async function ProjectOverview({
     <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-9 sm:py-7">
       {isDemo && <DemoProjectTour orgSlug={slug} />}
       <PageHead
+        dataTour="project-header"
         crumb={[
           { label: slug, href: `/orgs/${slug}` },
           { label: 'Projects', href: `/orgs/${slug}/projects` },
@@ -250,7 +251,7 @@ export default async function ProjectOverview({
 
       <div className="space-y-6">
         {isDemo && (
-          <Card className="border-energy bg-energy-soft p-5" data-tour="setup-cta">
+          <Card className="border-energy bg-energy-soft p-5" dataTour="setup-cta">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <div className="font-medium text-energy-deep">
@@ -371,12 +372,14 @@ export default async function ProjectOverview({
                 ? relativeTime(latestRun.startedAt ?? latestRun.scheduledAt)
                 : 'No runs yet'
             }
+            dataTour="latest-run"
           />
           <Tile
             k="Pending approvals"
             v={String(approvals.length)}
             n={approvals.length > 0 ? 'awaiting decision' : 'none'}
             energy={approvals.length > 0}
+            dataTour="approvals"
           />
           <Tile
             k="Open changesets"
@@ -471,7 +474,7 @@ export default async function ProjectOverview({
             </Card>
           </div>
 
-          <div>
+          <div data-tour="changesets">
             <div className="mb-3 flex items-center justify-between">
               <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
                 Recent changesets

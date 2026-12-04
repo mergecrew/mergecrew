@@ -41,7 +41,7 @@ const NAV = [
     label: 'Preferences',
     items: [
       { id: 'prefs', label: 'Display' },
-      { id: 'orgs', label: 'Organisations' },
+      { id: 'orgs', label: 'Organizations' },
     ],
   },
   {
@@ -252,8 +252,8 @@ export default async function AccountSettingsPage() {
 
           <Section
             id="orgs"
-            anchor="08 · ORGANISATIONS"
-            title="Organisations"
+            anchor="08 · ORGANIZATIONS"
+            title="Organizations"
             desc="Workspaces this account belongs to."
           >
             <Card>
