@@ -9,6 +9,7 @@ import {
   shouldUseSecureCookies,
 } from '../src/lib/auth-cookies';
 import { loginCookieWrites, postLoginPath, signOutCookieWrites } from '../src/lib/login-cookies';
+import { sessionCookieNames } from '../src/lib/auth-cookies';
 import {
   resolveVerifiedEmail,
   verifiedGithubEmail,
@@ -131,5 +132,35 @@ describe('web production secrets', () => {
   it('never falls back to the dev trust token in production', () => {
     expect(bffTrustToken({ NODE_ENV: 'production' })).toBe('');
     expect(bffTrustToken({})).toBe('dev-trust-token');
+  });
+});
+
+describe('session cookie names', () => {
+  it('use __Host- names on https deployments', () => {
+    const n = sessionCookieNames({ WEB_BASE_URL: 'https://app.example.com' });
+    expect(n.hostPrefix).toBe(true);
+    expect([n.jwt, n.user, n.mfaPending, n.magicLinkState, n.nextAuthSession]).toEqual([
+      '__Host-mergecrew_jwt',
+      '__Host-mergecrew_user',
+      '__Host-mergecrew_mfa_pending',
+      '__Host-mergecrew_ml_state',
+      '__Host-authjs.session-token',
+    ]);
+    // The old names are swept, never read.
+    expect(n.legacy).toEqual(
+      expect.arrayContaining(['mergecrew_jwt', '__Secure-authjs.session-token']),
+    );
+  });
+
+  it('defaults to __Host- names in production when the origin is unknown', () => {
+    expect(sessionCookieNames({ NODE_ENV: 'production' }).jwt).toBe('__Host-mergecrew_jwt');
+  });
+
+  it('keep bare names on plain-http trial stacks', () => {
+    const n = sessionCookieNames({ WEB_BASE_URL: 'http://localhost:3000', NODE_ENV: 'production' });
+    expect(n.hostPrefix).toBe(false);
+    expect(n.jwt).toBe('mergecrew_jwt');
+    expect(n.nextAuthSession).toBe('authjs.session-token');
+    expect(n.legacy).toEqual([]);
   });
 });

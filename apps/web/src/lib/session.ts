@@ -3,8 +3,10 @@ import { redirect } from 'next/navigation';
 import { getToken } from 'next-auth/jwt';
 import type { Session } from './api';
 import {
+  HOST_PREFIX_COOKIES,
   JWT_OVERRIDE_COOKIE,
   MFA_PENDING_COOKIE,
+  NEXTAUTH_SESSION_COOKIE,
   SIGNED_OUT_COOKIE,
   USER_OVERRIDE_COOKIE,
   clientIpFromHeaders,
@@ -129,6 +131,21 @@ async function readNextAuthToken(): Promise<NextAuthToken | null> {
   // Only the cookie header — never let a client-supplied Authorization
   // header stand in for the session cookie.
   const req = { headers: new Headers({ cookie }) };
+  if (HOST_PREFIX_COOKIES) {
+    // https deployment: only the `__Host-` cookie (see src/auth.ts). The
+    // unprefixed names could have been set by another host.
+    try {
+      const t = await getToken({
+        req,
+        secret,
+        secureCookie: true,
+        cookieName: NEXTAUTH_SESSION_COOKIE,
+      });
+      return (t as NextAuthToken | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
   for (const secureCookie of [true, false]) {
     try {
       const t = await getToken({ req, secret, secureCookie });

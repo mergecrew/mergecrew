@@ -35,6 +35,9 @@ Covered fully in `docs/02-architecture/03-multi-tenancy.md`. Five layers (RLS, N
 ## Authentication
 
 - Sessions: NextAuth, JWT-shaped session cookies, 14-day rolling, signed with a rotating key.
+- Session cookies are httpOnly and SameSite=Lax. On https deployments they use `__Host-` names (`__Host-mergecrew_jwt`, `__Host-authjs.session-token`, …), so no other host, a sibling subdomain included, can set or overwrite them; the older names are cleared and never read, so the switch signs everyone out once. Plain-http localhost trials keep the bare names.
+- Cookie-authenticated writes (the `/api/v1` proxy, server actions, route handlers) must come from this site: `Sec-Fetch-Site: same-origin`, or else an `Origin` that names this host (`apps/web/src/lib/request-origin.ts`). Requests with their own `Authorization` header (API keys) are not cookie-authenticated and skip the check.
+- Response headers (`apps/web/next.config.mjs`): an enforced CSP limited to `frame-ancestors 'none'`, `base-uri 'self'` and `object-src 'none'`, the full CSP in report-only mode, HSTS, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
 - OAuth providers: GitHub today; Google Planned.
 - Email + password: bcrypt-hashed; email verification (Planned).
 - Login throttling: per-IP and per-email exponential backoff (Planned).
