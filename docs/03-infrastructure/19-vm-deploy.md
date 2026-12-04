@@ -143,12 +143,13 @@ Deployments created before this layout ran system queries as the migrator, and e
   - a read-only root filesystem. Writable paths are tmpfs or named volumes.
 - **Service uids.** Services run as dedicated uids that no host account should use:
 
-  | uid | Services |
-  |---|---|
+  | uid   | Services                                |
+  | ----- | --------------------------------------- |
   | 10001 | api, orchestrator, worker-cron, migrate |
-  | 10002 | web |
-  | 10003 | runner and its sandbox containers |
-  | 10004 | redis |
+  | 10002 | web                                     |
+  | 10003 | runner and its sandbox containers       |
+  | 10004 | redis                                   |
+
 - **`prepare-volumes`.** A one-shot service that runs before the others. It hands the data directories to these uids:
   - `redis_data`;
   - `transcripts`;

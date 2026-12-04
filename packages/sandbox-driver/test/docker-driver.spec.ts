@@ -372,7 +372,13 @@ describe('DockerDriver', () => {
 
   it('start() refuses an image reference that looks like a flag', async () => {
     await expect(
-      driver.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace, image: '--privileged' }),
+      driver.start({
+        runId: 'r',
+        projectId: 'p',
+        organizationId: 'o',
+        workspacePath: workspace,
+        image: '--privileged',
+      }),
     ).rejects.toThrow(/invalid image reference/);
     expect(execaCalls).toHaveLength(0);
   });
@@ -408,7 +414,9 @@ describe('DockerDriver', () => {
       projectId: 'p',
       organizationId: 'o',
       workspacePath: workspace,
-      cacheMounts: [{ hostPath: '/var/mergecrew/cache/o/p/npm', containerPath: '/home/mergecrew/.npm' }],
+      cacheMounts: [
+        { hostPath: '/var/mergecrew/cache/o/p/npm', containerPath: '/home/mergecrew/.npm' },
+      ],
     });
     expect(execaCalls[0]!.args).toContain('/var/mergecrew/cache/o/p/npm:/home/mergecrew/.npm:rw');
   });
@@ -484,7 +492,11 @@ describe('DockerDriver', () => {
               }
             : c,
         );
-        scriptSweep(render(containers), containers.map((c) => c.name), [0, 0, 0]);
+        scriptSweep(
+          render(containers),
+          containers.map((c) => c.name),
+          [0, 0, 0],
+        );
 
         const result = await driver.purgeOrphans({ now });
 
@@ -549,7 +561,11 @@ describe('DockerDriver', () => {
         id: hex(i + 1), name: `mergecrew-run-${i}-aaaaaaaa`, status: 'exited',
         created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS,
       }));
-      scriptSweep(inspectCurrent(containers), containers.map((c) => c.name), [0, 0, 0]);
+      scriptSweep(
+        inspectCurrent(containers),
+        containers.map((c) => c.name),
+        [0, 0, 0],
+      );
 
       const result = await driver.purgeOrphans({ now, maxRemovals: 3 });
 
@@ -565,7 +581,11 @@ describe('DockerDriver', () => {
         { id: hex(1), name: 'mergecrew-run-a-aaaa1111', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
         { id: hex(2), name: 'mergecrew-run-b-bbbb2222', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
       ];
-      scriptSweep(inspect2010(containers), containers.map((c) => c.name), [1, 0]);
+      scriptSweep(
+        inspect2010(containers),
+        containers.map((c) => c.name),
+        [1, 0],
+      );
 
       const result = await d.purgeOrphans({ now });
 

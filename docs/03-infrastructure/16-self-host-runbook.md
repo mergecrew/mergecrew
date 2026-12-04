@@ -6,23 +6,23 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 ## Symptoms → page
 
-| Symptom | Where |
-|---|---|
-| `pnpm bootstrap` fails on a fresh install | [Bootstrap fails](#bootstrap-fails) |
-| Web returns 500 right after `docker compose up` | [Migrate didn't finish before app started](#migrate-race) |
-| `evals_last_ran_at column does not exist` in worker-cron logs | [Migration drift](#migration-drift) |
-| Provider credential decrypt errors after a deploy | [KMS_MASTER_KEY mismatch](#kms-mismatch) |
-| `Run now` hangs; runner logs show OOM | [Redis or runner OOM](#oom) |
-| Ollama path: agent steps fail "no LLM response" | [Ollama timeout / model not loaded](#ollama) |
-| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes) |
-| Need to rotate `KMS_MASTER_KEY` | [Rotate KMS](#rotate-kms) |
-| Need to backup the DB | [Backup + restore Postgres](#backup-postgres) |
-| Migrating from Ollama to Anthropic mid-project | [Switch LLM provider](#switch-llm) |
-| Configure outbound email (digests, magic-link) | [Configure outbound email](#configure-email) |
-| Worker stuck, want to restart safely | [Restart a worker without losing in-flight runs](#safe-restart) |
-| Switch the runner to the docker sandbox driver | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker) |
-| Stand up a fresh deployment on an AWS EC2 (Amazon Linux 2023) box | [Deploy to AWS EC2](#deploy-ec2) |
-| Understand the Docker API proxy and what it enforces | [Docker socket security](37-runner-docker-sock-security.md) |
+| Symptom                                                           | Where                                                           |
+| ----------------------------------------------------------------- | --------------------------------------------------------------- |
+| `pnpm bootstrap` fails on a fresh install                         | [Bootstrap fails](#bootstrap-fails)                             |
+| Web returns 500 right after `docker compose up`                   | [Migrate didn't finish before app started](#migrate-race)       |
+| `evals_last_ran_at column does not exist` in worker-cron logs     | [Migration drift](#migration-drift)                             |
+| Provider credential decrypt errors after a deploy                 | [KMS_MASTER_KEY mismatch](#kms-mismatch)                        |
+| `Run now` hangs; runner logs show OOM                             | [Redis or runner OOM](#oom)                                     |
+| Ollama path: agent steps fail "no LLM response"                   | [Ollama timeout / model not loaded](#ollama)                    |
+| GitHub App auth fails: "Resource not accessible by integration"   | [GitHub App scopes too narrow](#github-scopes)                  |
+| Need to rotate `KMS_MASTER_KEY`                                   | [Rotate KMS](#rotate-kms)                                       |
+| Need to backup the DB                                             | [Backup + restore Postgres](#backup-postgres)                   |
+| Migrating from Ollama to Anthropic mid-project                    | [Switch LLM provider](#switch-llm)                              |
+| Configure outbound email (digests, magic-link)                    | [Configure outbound email](#configure-email)                    |
+| Worker stuck, want to restart safely                              | [Restart a worker without losing in-flight runs](#safe-restart) |
+| Switch the runner to the docker sandbox driver                    | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker)          |
+| Stand up a fresh deployment on an AWS EC2 (Amazon Linux 2023) box | [Deploy to AWS EC2](#deploy-ec2)                                |
+| Understand the Docker API proxy and what it enforces              | [Docker socket security](37-runner-docker-sock-security.md)     |
 
 ---
 
@@ -385,14 +385,14 @@ Create the three database roles first with `infra/sql/native-bootstrap.sql` (hos
 
 **6. Verify.**
 
-| Check | Command | Expected |
-|---|---|---|
-| All services healthy | `docker compose -f docker-compose.prod.yml ps` | every app row `healthy` (each has a `/healthz` healthcheck) |
-| No migrator creds at runtime | `docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' \| grep DATABASE_` | `DATABASE_URL` + `DATABASE_SYSTEM_URL` only |
-| Docker API through the proxy | `docker exec mergecrew-runner docker ps` | lists the running containers; `docker exec mergecrew-runner docker inspect mergecrew-api` is refused |
-| Sandbox driver active | `docker logs mergecrew-runner \| grep -i sandbox` | `sandbox driver: docker (per-run container isolation enabled)` — **not** the multi-line `UNSANDBOXED RUNNER MODE` banner |
-| Orphan sweep ran | same logs | `orphan sweep complete` info entry (zero candidates on a fresh box) |
-| Per-step sandbox lands | trigger a run, then `docker ps` on the host | a `mergecrew-<runId>-<8 hex>` container appears for the duration of the step |
+| Check                        | Command                                                                                                  | Expected                                                                                                                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| All services healthy         | `docker compose -f docker-compose.prod.yml ps`                                                           | every app row `healthy` (each has a `/healthz` healthcheck)                                                              |
+| No migrator creds at runtime | `docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' \| grep DATABASE_` | `DATABASE_URL` + `DATABASE_SYSTEM_URL` only                                                                              |
+| Docker API through the proxy | `docker exec mergecrew-runner docker ps`                                                                 | lists the running containers; `docker exec mergecrew-runner docker inspect mergecrew-api` is refused                     |
+| Sandbox driver active        | `docker logs mergecrew-runner \| grep -i sandbox`                                                        | `sandbox driver: docker (per-run container isolation enabled)` — **not** the multi-line `UNSANDBOXED RUNNER MODE` banner |
+| Orphan sweep ran             | same logs                                                                                                | `orphan sweep complete` info entry (zero candidates on a fresh box)                                                      |
+| Per-step sandbox lands       | trigger a run, then `docker ps` on the host                                                              | a `mergecrew-<runId>-<8 hex>` container appears for the duration of the step                                             |
 
 **7. Multi-tenancy gate (already shipped — [ADR-0006](../adrs/0006-trusted-org-gating.md)).**
 

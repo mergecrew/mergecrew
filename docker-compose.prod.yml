@@ -219,7 +219,10 @@ services:
     logging: *logging
     <<: *hardening
     user: '65534:65534'
-    group_add: ['${DOCKER_GID:?set DOCKER_GID in .env to the group id of /var/run/docker.sock (stat -c %g /var/run/docker.sock)}']
+    group_add:
+      [
+        '${DOCKER_GID:?set DOCKER_GID in .env to the group id of /var/run/docker.sock (stat -c %g /var/run/docker.sock)}',
+      ]
     command:
       - -listenip=0.0.0.0
       - -allowfrom=runner

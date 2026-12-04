@@ -29,16 +29,16 @@ The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, neve
 
 ### Which layer enforces what
 
-| Rule | Docker API proxy (server side) | Sandbox driver (`run-args-policy.ts`, before any API call) |
-|---|---|---|
-| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | **yes** (method + path allowlist; everything else returns 403 / 405) | n/a |
-| Exec, inspect, kill and remove only on sandbox containers (by name), not on the api / runner / redis containers | **yes** | yes (it only knows sandbox names) |
-| No image builds, volumes, networks, swarm, plugins, system endpoints | **yes** | n/a |
-| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache` | **yes** (`-allowbindmountfrom`; also refuses `VolumesFrom`) | yes (step workspace, cache root, workspace root; normalised, no `..`) |
-| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount` | no (the proxy doesn't read those fields) | **yes** (flag allowlist) |
-| Network is `none` or the operator's egress network, never `host` / `container:` | no | **yes** |
-| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present | no | **yes** |
-| Image reference is a plain image reference (no leading `-`, no spaces) | no | **yes** |
+| Rule                                                                                                                       | Docker API proxy (server side)                                       | Sandbox driver (`run-args-policy.ts`, before any API call)            |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | **yes** (method + path allowlist; everything else returns 403 / 405) | n/a                                                                   |
+| Exec, inspect, kill and remove only on sandbox containers (by name), not on the api / runner / redis containers            | **yes**                                                              | yes (it only knows sandbox names)                                     |
+| No image builds, volumes, networks, swarm, plugins, system endpoints                                                       | **yes**                                                              | n/a                                                                   |
+| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                              | **yes** (`-allowbindmountfrom`; also refuses `VolumesFrom`)          | yes (step workspace, cache root, workspace root; normalised, no `..`) |
+| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`                       | no (the proxy doesn't read those fields)                             | **yes** (flag allowlist)                                              |
+| Network is `none` or the operator's egress network, never `host` / `container:`                                            | no                                                                   | **yes**                                                               |
+| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | no                                                                   | **yes**                                                               |
+| Image reference is a plain image reference (no leading `-`, no spaces)                                                     | no                                                                   | **yes**                                                               |
 
 The proxy does not read the privileged, capability, device or namespace fields of a container create; the driver checks those on every request it makes. For limits on those fields that the daemon itself enforces, regardless of the client, add one of:
 
@@ -87,16 +87,16 @@ The driver passes this through unchanged (`packages/sandbox-driver/src/docker-dr
 - **gVisor** (`runsc`): syscalls inside the sandbox are intercepted by a Go-implemented userspace kernel. A kernel exploit inside the sandbox sees gVisor's surface, not Linux's. Tradeoff: ~5-20% syscall overhead, some syscalls unsupported (rarely matters for build steps). [Install on AL2023](https://gvisor.dev/docs/user_guide/install/).
 - **sysbox-runc**: lets the sandbox itself spawn nested containers safely (useful if a build step needs `docker build` inside). Slightly heavier than `runc` but with proper uid namespacing.
 
-This doesn't address the supervisor compromise directly — it makes lateral movement from a *compromised sandbox* into host kernel space much harder. Combine it with the proxy and Mitigation 2 for defense in depth.
+This doesn't address the supervisor compromise directly — it makes lateral movement from a _compromised sandbox_ into host kernel space much harder. Combine it with the proxy and Mitigation 2 for defense in depth.
 
 ## Recommendations by deployment shape
 
-| Deployment | Recommended hardening |
-|---|---|
-| Any `docker-compose.prod.yml` deploy | The shipped Docker API proxy plus the driver checks (default). |
-| Multi-tenant signups, or code you don't fully trust | + Mitigation 3 (gVisor on sandboxes), and keep the host kernel patched. |
+| Deployment                                                      | Recommended hardening                                                                                                      |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Any `docker-compose.prod.yml` deploy                            | The shipped Docker API proxy plus the driver checks (default).                                                             |
+| Multi-tenant signups, or code you don't fully trust             | + Mitigation 3 (gVisor on sandboxes), and keep the host kernel patched.                                                    |
 | Multi-operator, or external untrusted users beyond the org gate | + a daemon authorization plugin or Mitigation 2 (rootless docker), so privileged creates are refused by the daemon itself. |
-| Regulated (PCI / HIPAA / FedRAMP-adjacent) | Mitigation 2 (rootless docker) **as the default**, plus 3. Document in your compliance posture. |
+| Regulated (PCI / HIPAA / FedRAMP-adjacent)                      | Mitigation 2 (rootless docker) **as the default**, plus 3. Document in your compliance posture.                            |
 
 ## Verification
 

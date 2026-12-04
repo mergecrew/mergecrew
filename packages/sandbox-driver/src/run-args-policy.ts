@@ -87,14 +87,21 @@ export function isInsideRoot(child: string, root: string): boolean {
 
 function assertMountSource(src: string, policy: RunArgsPolicy): void {
   if (!path.posix.isAbsolute(src)) {
-    throw new SandboxPolicyError(`bind-mount source must be an absolute host path: ${JSON.stringify(src)}`);
+    throw new SandboxPolicyError(
+      `bind-mount source must be an absolute host path: ${JSON.stringify(src)}`,
+    );
   }
   const trimmed = src.length > 1 ? src.replace(/\/+$/, '') : src;
   if (src.split('/').includes('..') || path.posix.normalize(trimmed) !== trimmed) {
     throw new SandboxPolicyError(`bind-mount source must be normalised: ${JSON.stringify(src)}`);
   }
-  if (src === '/' || !policy.allowedMountRoots.some((root) => root !== '/' && isInsideRoot(src, root))) {
-    throw new SandboxPolicyError(`bind-mount source outside the sandbox roots: ${JSON.stringify(src)}`);
+  if (
+    src === '/' ||
+    !policy.allowedMountRoots.some((root) => root !== '/' && isInsideRoot(src, root))
+  ) {
+    throw new SandboxPolicyError(
+      `bind-mount source outside the sandbox roots: ${JSON.stringify(src)}`,
+    );
   }
 }
 
@@ -160,7 +167,9 @@ export function assertSafeRunArgs(args: string[], policy: RunArgsPolicy): void {
   if (image === undefined) throw new SandboxPolicyError('no image');
   assertValidImageRef(image);
   if (!user || !/^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/.test(user)) {
-    throw new SandboxPolicyError(`--user must be a non-root numeric uid:gid, got ${JSON.stringify(user ?? null)}`);
+    throw new SandboxPolicyError(
+      `--user must be a non-root numeric uid:gid, got ${JSON.stringify(user ?? null)}`,
+    );
   }
   if (!readOnly) throw new SandboxPolicyError('--read-only is required');
   if (!capDropAll) throw new SandboxPolicyError('--cap-drop ALL is required');

@@ -7,16 +7,25 @@ import {
 } from '../src/run-args-policy.js';
 import { DockerDriver } from '../src/docker-driver.js';
 
-const policy = { allowedMountRoots: ['/var/mergecrew/work/run-1', '/var/mergecrew/cache'], allowedNetworks: ['none'] };
+const policy = {
+  allowedMountRoots: ['/var/mergecrew/work/run-1', '/var/mergecrew/cache'],
+  allowedNetworks: ['none'],
+};
 
 function baseArgs(): string[] {
-  return new DockerDriver({ allowedMountRoots: [] }).buildRunArgs('mergecrew-run-1-abcd1234', 'node:22', {
-    runId: 'run-1',
-    projectId: 'p',
-    organizationId: 'o',
-    workspacePath: '/var/mergecrew/work/run-1',
-    cacheMounts: [{ hostPath: '/var/mergecrew/cache/o/p/npm', containerPath: '/home/mergecrew/.npm' }],
-  });
+  return new DockerDriver({ allowedMountRoots: [] }).buildRunArgs(
+    'mergecrew-run-1-abcd1234',
+    'node:22',
+    {
+      runId: 'run-1',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: '/var/mergecrew/work/run-1',
+      cacheMounts: [
+        { hostPath: '/var/mergecrew/cache/o/p/npm', containerPath: '/home/mergecrew/.npm' },
+      ],
+    },
+  );
 }
 
 function withFlags(...flags: string[]): string[] {
@@ -57,12 +66,27 @@ describe('assertSafeRunArgs', () => {
   });
 
   it('refuses bind mounts outside the allowed roots or with traversal', () => {
-    for (const src of ['/', '/etc', '/var/run/docker.sock', '/var/mergecrew/work/run-2', '/var/mergecrew/cache/../work', 'relative/dir']) {
-      expect(() => assertSafeRunArgs(withFlags('--volume', `${src}:/x:rw`), policy)).toThrow(SandboxPolicyError);
+    for (const src of [
+      '/',
+      '/etc',
+      '/var/run/docker.sock',
+      '/var/mergecrew/work/run-2',
+      '/var/mergecrew/cache/../work',
+      'relative/dir',
+    ]) {
+      expect(() => assertSafeRunArgs(withFlags('--volume', `${src}:/x:rw`), policy)).toThrow(
+        SandboxPolicyError,
+      );
     }
-    expect(() => assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/x'), policy)).not.toThrow();
-    expect(() => assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/'), policy)).toThrow(/target/);
-    expect(() => assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/x:z'), policy)).toThrow(/mode/);
+    expect(() =>
+      assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/x'), policy),
+    ).not.toThrow();
+    expect(() =>
+      assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/'), policy),
+    ).toThrow(/target/);
+    expect(() =>
+      assertSafeRunArgs(withFlags('--volume', '/var/mergecrew/cache/o:/x:z'), policy),
+    ).toThrow(/mode/);
   });
 
   it('refuses a root or missing user, and missing hardening flags', () => {
@@ -73,9 +97,16 @@ describe('assertSafeRunArgs', () => {
     };
     expect(() => assertSafeRunArgs(swap('--user', '0:0'), policy)).toThrow(/--user/);
     expect(() => assertSafeRunArgs(swap('--user', 'root'), policy)).toThrow(/--user/);
-    expect(() => assertSafeRunArgs(swap('--security-opt', 'seccomp=unconfined'), policy)).toThrow(/security option/);
+    expect(() => assertSafeRunArgs(swap('--security-opt', 'seccomp=unconfined'), policy)).toThrow(
+      /security option/,
+    );
     expect(() => assertSafeRunArgs(swap('--cap-drop', 'NET_RAW'), policy)).toThrow(/cap-drop ALL/);
-    expect(() => assertSafeRunArgs(baseArgs().filter((a) => a !== '--read-only'), policy)).toThrow(/read-only/);
+    expect(() =>
+      assertSafeRunArgs(
+        baseArgs().filter((a) => a !== '--read-only'),
+        policy,
+      ),
+    ).toThrow(/read-only/);
   });
 
   it('refuses an image that is not a plain reference', () => {
@@ -96,10 +127,17 @@ describe('isValidImageRef', () => {
     'mergecrew-devcontainer/org:abc123',
   ])('accepts %s', (ref) => expect(isValidImageRef(ref)).toBe(true));
 
-  it.each(['', '--privileged', '-v', 'UPPER/case', 'a b', 'node:22 --rm', 'node:22\n', 'x@sha256:short', '../x'])(
-    'rejects %j',
-    (ref) => expect(isValidImageRef(ref)).toBe(false),
-  );
+  it.each([
+    '',
+    '--privileged',
+    '-v',
+    'UPPER/case',
+    'a b',
+    'node:22 --rm',
+    'node:22\n',
+    'x@sha256:short',
+    '../x',
+  ])('rejects %j', (ref) => expect(isValidImageRef(ref)).toBe(false));
 });
 
 describe('isInsideRoot', () => {

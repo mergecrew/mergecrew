@@ -115,9 +115,10 @@ export class DockerDriver implements SandboxDriver {
     this.dnsResolver = opts.dnsResolver;
     this.allowedMountRoots =
       opts.allowedMountRoots ??
-      [process.env.RUNNER_WORKSPACE_ROOT, process.env.RUNNER_CACHE_ROOT ?? '/var/mergecrew/cache'].filter(
-        (r): r is string => typeof r === 'string' && r.length > 0,
-      );
+      [
+        process.env.RUNNER_WORKSPACE_ROOT,
+        process.env.RUNNER_CACHE_ROOT ?? '/var/mergecrew/cache',
+      ].filter((r): r is string => typeof r === 'string' && r.length > 0);
     this.logger = opts.logger;
     this.cliEnv = dockerCliEnv(process.env);
   }
@@ -377,7 +378,11 @@ export class DockerDriver implements SandboxDriver {
     const inspected: InspectedContainer[] = [];
     for (let i = 0; i < ids.length; i += INSPECT_BATCH) {
       const batch = ids.slice(i, i + INSPECT_BATCH);
-      const inspect = await execa(this.bin, ['inspect', '--type', 'container', ...batch], this.cli());
+      const inspect = await execa(
+        this.bin,
+        ['inspect', '--type', 'container', ...batch],
+        this.cli(),
+      );
       // A container removed between `ps` and `inspect` makes inspect exit
       // non-zero while still printing the others; use whatever parses.
       const parsed = parseInspectOutput(String(inspect.stdout ?? ''));
