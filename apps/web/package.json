@@ -20,13 +20,13 @@
     "next": "^16.4.6",
     "next-auth": "5.0.0-beta.32",
     "qrcode": "^1.5.4",
-    "react": "^19.2.6",
+    "react": "^19.3.1",
     "react-dom": "^19.2.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/qrcode": "^1.5.5",
-    "@types/react": "^19.2.15",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.2.3",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.5.34",
