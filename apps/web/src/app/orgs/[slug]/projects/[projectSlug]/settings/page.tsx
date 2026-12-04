@@ -105,6 +105,7 @@ export default async function ProjectSettings({
     maxLinesChanged: number;
     deniedPaths: string[] | null;
     autoMergeThreshold: number;
+    autoMergePullRequests: boolean;
     sensitivePaths: string[] | null;
     graphProfile: 'fast' | 'careful' | 'roster' | 'custom';
     graphYaml: string | null;
@@ -454,6 +455,7 @@ export default async function ProjectSettings({
             slug={slug}
             projectSlug={projectSlug}
             initialThreshold={project.autoMergeThreshold}
+            initialAutoMerge={project.autoMergePullRequests}
             initialSensitivePaths={project.sensitivePaths ?? []}
             canEdit={canEdit}
           />

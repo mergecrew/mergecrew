@@ -279,6 +279,7 @@ export class ProjectService {
       maxLinesChanged?: number;
       deniedPaths?: string[];
       autoMergeThreshold?: number;
+      autoMergePullRequests?: boolean;
       sensitivePaths?: string[];
       graphProfile?: GraphProfile;
       graphYaml?: string | null;
@@ -295,6 +296,7 @@ export class ProjectService {
       maxLinesChanged?: number;
       deniedPaths?: any;
       autoMergeThreshold?: number;
+      autoMergePullRequests?: boolean;
       sensitivePaths?: any;
       graphProfile?: string;
       graphYaml?: string | null;
@@ -337,6 +339,12 @@ export class ProjectService {
         throw new ValidationError('autoMergeThreshold must be a non-negative integer');
       }
       data.autoMergeThreshold = patch.autoMergeThreshold;
+    }
+    if (patch.autoMergePullRequests !== undefined) {
+      if (typeof patch.autoMergePullRequests !== 'boolean') {
+        throw new ValidationError('autoMergePullRequests must be a boolean');
+      }
+      data.autoMergePullRequests = patch.autoMergePullRequests;
     }
     if (patch.sensitivePaths !== undefined) {
       if (!Array.isArray(patch.sensitivePaths) || patch.sensitivePaths.some((p) => typeof p !== 'string' || !p.trim())) {

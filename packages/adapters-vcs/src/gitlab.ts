@@ -218,6 +218,7 @@ export class GitLabProvider implements VcsProvider {
         squash: opts.method === 'squash',
         squash_commit_message: opts.commitMessage,
         merge_commit_message: opts.commitMessage,
+        sha: opts.sha,
       }),
     });
     return {
