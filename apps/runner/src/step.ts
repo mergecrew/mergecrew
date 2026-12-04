@@ -31,6 +31,7 @@ import {
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
+  runDryRunOf,
   agentKindWritablePaths,
   lifecycleSkillWarnings,
   promptAsksForOutputFormat,
@@ -290,7 +291,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // also checks at dispatch, but a queued job that was already in flight
   // when the user clicked cancel still arrives here.
   const runRow = await withTenant(organizationId, (tx) =>
-    tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
+    tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true, metadata: true } }),
   );
   if (runRow?.status === 'cancelled') {
     await writeStep({ status: 'cancelled', finishedAt: new Date(), heartbeatAt: null });
@@ -1002,8 +1003,11 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // egressAllowlist NULL = no restriction (back-compat); the skill
   // execution layer honors the value as-is.
   // dryRun TRUE = produce a changeset but skip the VCS push, PR-open
-  // and deploy stages so the operator can review without remote
-  // side-effects.
+  // and deploy stages, and skip agent tools whose effect would leave the
+  // run (SkillExecutor, `skippedInDryRun`), so the operator can review
+  // without remote side-effects. The value is the one recorded on the
+  // run when it started; the project's current setting only applies to
+  // runs started before it was recorded.
   const projectRow = await withTenant(organizationId, (tx) =>
     tx.project.findUnique({
       where: { id: projectId },
@@ -1011,7 +1015,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     }),
   );
   const egressAllowlist = (projectRow?.egressAllowlist as string[] | null | undefined) ?? null;
-  const dryRun = projectRow?.dryRun ?? false;
+  const dryRun = runDryRunOf(runRow?.metadata) ?? projectRow?.dryRun ?? false;
 
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
@@ -1097,6 +1101,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     },
     adapters: { vcs, deploy, tracker, comms },
     egressAllowlist,
+    dryRun,
     driver,
     sandbox,
     config: {
@@ -1936,9 +1941,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   //
   // Dry-run (#284) short-circuits the push/PR/deploy branches: the
   // changeset row still exists (with `isDryRun = true`) and its diff is
-  // visible in the UI, but no remote side-effect fires. An operator can
-  // later promote the changeset to do the actual push. The dry-run flag
-  // on each changeset is enough timeline signal — no extra event emit.
+  // visible in the UI, but no remote side-effect fires. To ship it, turn
+  // dry run off and run the task again. The dry-run flag on each
+  // changeset is enough timeline signal — no extra event emit.
   if (!dryRun && vcs && outcome.kind !== 'failed' && outcome.kind !== 'budget_exhausted') {
     // When the lifecycle includes a Reviewer agent (#420, V2.al), the
     // runner opens the PR as draft and only flips to ready-for-review

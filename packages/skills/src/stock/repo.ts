@@ -345,6 +345,8 @@ const repoCommit: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // A commit in the workspace; only open_pr pushes it.
+  runsInDryRun: true,
   capabilities: ['git.commit'],
   async execute(input: any, ctx) {
     if (!ctx.adapters.vcs || !ctx.workspacePath)

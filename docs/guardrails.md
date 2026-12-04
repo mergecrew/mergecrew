@@ -102,9 +102,9 @@ A blocked scheduled run is skipped and logged. Nothing is queued to run later.
 
 ## Dry run
 
-With dry run on, agents do all their work, but Mergecrew doesn't push the branch, open a pull request or deploy to dev. Use it during your first week on a repo, or after a big lifecycle change, to read what agents would do before anything reaches GitHub.
+With dry run on, agents do all their work, but nothing leaves Mergecrew: no push, no pull request, no deploy, no issue labels or comments, no messages. Use it during your first week on a repo, or after a big lifecycle change, to read what agents would do before anything reaches GitHub.
 
-**Where:** Project settings → Dry run. It's off by default, and operators can change it. The setting is read at the start of every agent step, so turning it on mid-run affects that run's later steps.
+**Where:** Project settings → Dry run. It's off by default, and operators can change it. A run keeps the setting it started with; changing it affects the next run.
 
 **What you get:** a changeset with a **DRY RUN** badge, its title, summary, test results and cost. The diff view needs a pull request, so it stays empty. To see what changed, read the run's timeline, which records every file the agents wrote and every command they ran.
 
@@ -112,8 +112,8 @@ With dry run on, agents do all their work, but Mergecrew doesn't push the branch
 
 - Dry run still spends money on model calls. Pair it with a low per-run cap.
 - The blast-radius and risk-score checks only run before a push, so they don't run in dry run.
-- Only Mergecrew's own push, pull request and deploy are skipped. An agent with tools that push, open pull requests, deploy or file issues can still use them. In the roster flow, the SRE agent has the deploy and open-pull-request tools. For a dry run with no remote effects, use the careful flow (Project settings → Agent graph), which doesn't bind those tools.
-- A task picked up from a GitHub issue still gets the in-progress label and a comment.
+- Agent tools that write outside Mergecrew (open or comment on a pull request, deploy, file or comment on an issue, post to Slack, send email, and custom HTTP skills marked `write_external` or `irreversible`) are skipped. The agent gets a "dry run: skipped" result and carries on. Commits stay in the run's workspace, and read-only web fetches still run.
+- A task picked up from a GitHub issue is still read, so a closed or already-claimed issue still cancels the run, but it gets no label or comment.
 - You can't turn a dry-run changeset into a real pull request later. Turn dry run off and run the task again.
 
 ## Blast-radius limits

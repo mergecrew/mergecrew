@@ -409,3 +409,36 @@ env.describe('org monthly spend limit (#888)', () => {
     expect(await runStatus(s.runId)).not.toBe('cancelled');
   });
 });
+
+env.describe('dry run is decided when the run starts', () => {
+  it("records the project's dry-run setting on the run as it starts", async () => {
+    const s = await seed('dry-run', {
+      status: 'pending',
+      metadata: { manual: true, runOptions: {} },
+    });
+    await prisma.project.update({ where: { id: s.projectId }, data: { dryRun: true } });
+    await orchestrator.handleRunDue({
+      organizationId: s.organizationId,
+      projectId: s.projectId,
+      runId: s.runId,
+      manual: true,
+    });
+    const run = await prisma.dailyRun.findUnique({ where: { id: s.runId } });
+    expect(run?.status).toBe('running');
+    expect(run?.metadata).toMatchObject({ manual: true, runOptions: {}, dryRun: true });
+    const started = recorded.find((e) => e.type === 'RUN_STARTED' && e.dailyRunId === s.runId);
+    expect(started?.payload).toMatchObject({ dryRun: true });
+  });
+
+  it('records false for a project not in dry run', async () => {
+    const s = await seed('not-dry-run', { status: 'pending' });
+    await orchestrator.handleRunDue({
+      organizationId: s.organizationId,
+      projectId: s.projectId,
+      runId: s.runId,
+      manual: true,
+    });
+    const run = await prisma.dailyRun.findUnique({ where: { id: s.runId } });
+    expect(run?.metadata).toMatchObject({ manual: true, dryRun: false });
+  });
+});

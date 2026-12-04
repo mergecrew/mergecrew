@@ -30,6 +30,8 @@ const webFetchUrl: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // GET requests only (read-only fetch).
+  runsInDryRun: true,
   capabilities: ['net.outbound'],
   timeoutMs: 30_000,
   async execute(input: any, ctx) {
@@ -68,6 +70,8 @@ const webScreenshotUrl: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // Loads the page the way a visitor's browser would.
+  runsInDryRun: true,
   capabilities: ['net.outbound'],
   timeoutMs: 60_000,
   async execute(input: any, ctx) {
@@ -148,6 +152,8 @@ const webLighthouse: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // GET requests only (read-only fetch).
+  runsInDryRun: true,
   capabilities: ['net.outbound'],
   timeoutMs: 90_000,
   async execute(input: any, ctx) {
@@ -196,6 +202,8 @@ const webSmokeCheck: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // GET requests only (read-only fetch).
+  runsInDryRun: true,
   capabilities: ['net.outbound'],
   timeoutMs: 60_000,
   async execute(input: any, ctx) {

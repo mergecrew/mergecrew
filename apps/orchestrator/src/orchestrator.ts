@@ -458,7 +458,15 @@ export class Orchestrator {
         run = await withTenant(organizationId, (tx) =>
           tx.dailyRun.update({
             where: { id: preCreated.id },
-            data: { status: 'running', startedAt: new Date() },
+            data: {
+              status: 'running',
+              startedAt: new Date(),
+              // Dry run is decided once, as the run starts (runDryRunOf).
+              metadata: {
+                ...((preCreated.metadata ?? {}) as Record<string, unknown>),
+                dryRun: project.dryRun,
+              } as any,
+            },
           }),
         );
       } else if (preCreated) {
@@ -491,7 +499,7 @@ export class Orchestrator {
             scheduledAt: new Date(),
             status: 'running',
             startedAt: new Date(),
-            metadata: { manual: !!data.manual },
+            metadata: { manual: !!data.manual, dryRun: project.dryRun },
           },
         }),
       );
@@ -509,7 +517,12 @@ export class Orchestrator {
       dailyRunId: run.id,
       type: 'RUN_STARTED',
       actor: { kind: 'system' },
-      payload: { manual: !!data.manual, lifecycleVersion: lc.version, ...this.runStartPayload(run) },
+      payload: {
+        manual: !!data.manual,
+        lifecycleVersion: lc.version,
+        ...(project.dryRun ? { dryRun: true } : {}),
+        ...this.runStartPayload(run),
+      },
     });
 
     const first = cfg.lifecycle.workflows[0];

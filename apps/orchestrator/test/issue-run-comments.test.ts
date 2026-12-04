@@ -31,8 +31,19 @@ const target: IssueSyncTarget = {
   settings: issueIntakeSettings({ repoFullName: 'Acme/Widgets' }),
 };
 
-function fixture(tasks: RunIssueTask[], status = 'running', opts: { issue?: Partial<RawGitHubIssue> | null } = {}) {
-  const run = { status, projectId: 'proj-1', orgSlug: 'acme', projectSlug: 'widgets', openedPr: false };
+function fixture(
+  tasks: RunIssueTask[],
+  status = 'running',
+  opts: { issue?: Partial<RawGitHubIssue> | null; dryRun?: boolean } = {},
+) {
+  const run = {
+    status,
+    projectId: 'proj-1',
+    orgSlug: 'acme',
+    projectSlug: 'widgets',
+    openedPr: false,
+    dryRun: opts.dryRun ?? false,
+  };
   const released: Array<{ taskId: string; reason: string }> = [];
   const heldElsewhere = { value: false };
   const store: RunCommentStore = {
@@ -266,6 +277,37 @@ describe('claim re-check', () => {
     await sync(gone);
     expect(gone.released).toEqual([{ taskId: 't-1', reason: 'issue_closed' }]);
     expect([...closed.ops(), ...gone.ops()]).toEqual(['get', 'get']);
+  });
+});
+
+describe('dry run', () => {
+  it('re-checks the issue but never labels or comments on it, through to the end of the run', async () => {
+    const f = fixture([task()], 'running', { dryRun: true });
+    const r = await sync(f);
+    expect(r[0]).toMatchObject({ label: 'dry_run', plan: 'none' });
+    expect(f.ops()).toEqual(['get']);
+    expect(f.tasks[0]).toMatchObject({ issueLabelState: 'skipped', issueCommentId: null });
+
+    f.run.status = 'failed';
+    await sync(f);
+    f.run.status = 'done';
+    await sync(f);
+    expect(f.ops()).toEqual(['get']);
+    expect(f.cancels).toEqual([]);
+  });
+
+  it('a taken issue still cancels a dry run', async () => {
+    const f = fixture([task()], 'running', { dryRun: true, issue: { state: 'closed' } });
+    const r = await sync(f);
+    expect(r[0]).toMatchObject({ label: 'conflict' });
+    expect(f.cancels).toEqual([{ runId: 'run-1', reason: 'issue_closed' }]);
+    expect(f.ops()).toEqual(['get']);
+  });
+
+  it('a dry run that ended before the claim posts no outcome comment', async () => {
+    const f = fixture([task()], 'failed', { dryRun: true });
+    await sync(f);
+    expect(f.ops()).toEqual([]);
   });
 });
 

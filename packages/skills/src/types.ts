@@ -60,6 +60,12 @@ export interface SkillExecutionContext {
    */
   egressAllowlist?: string[] | null;
   /**
+   * The project is in dry run for this run (snapshot taken when the run
+   * started). The executor skips skills whose effect would leave the run
+   * (see `skippedInDryRun`) and returns a "skipped" result instead.
+   */
+  dryRun?: boolean;
+  /**
    * Sandbox driver for shell execution and workspace file I/O. The runner
    * supervisor builds this once at startup (see RUNNER_SANDBOX env) and
    * threads it through every skill execution. Shell-based skills
@@ -93,6 +99,14 @@ export interface SkillDefinition<I = unknown, O = unknown> {
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   sideEffectClass: SideEffectClass;
+  /**
+   * A `write_external` skill whose effect stays inside the run (a commit
+   * in the workspace, a Mergecrew-only record) or that only reads from
+   * the network: it still runs when the project is in dry run. Every
+   * other `write_external` skill, and every `irreversible` one, is
+   * skipped in dry run.
+   */
+  runsInDryRun?: boolean;
   capabilities: SkillCapability[];
   /** Default timeout in ms; can be overridden per call. */
   timeoutMs?: number;
