@@ -5,7 +5,7 @@
  * the Responses API. Older chat models keep the Chat Completions shape.
  */
 import { describe, expect, it } from 'vitest';
-import { HumanMessage } from '@langchain/core/messages';
+import { HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { buildChatModel, isOpenAIReasoningModel } from '../src/index.js';
 
 const openai = { id: 'o', kind: 'openai' as const, apiKey: 'sk-test', models: [] };
@@ -133,5 +133,65 @@ describe('buildChatModel request shape for OpenAI', () => {
     expect(body.temperature).toBe(0);
     expect(body.max_tokens).toBe(4096);
     expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+});
+
+/**
+ * `store: false` keeps nothing on OpenAI's side, so a tool loop can't
+ * chain turns with `previous_response_id`. Instead each request replays
+ * the earlier output items, encrypted reasoning included, as OpenAI's
+ * reasoning guide describes for stateless use.
+ */
+describe('stateless multi-turn tool loop on a reasoning model', () => {
+  const TURN_1_REPLY = {
+    ...RESPONSES_REPLY,
+    id: 'resp_turn1',
+    output: [
+      {
+        type: 'reasoning',
+        id: 'rs_turn1',
+        summary: [],
+        encrypted_content: 'enc-reasoning-turn-1',
+      },
+      {
+        type: 'function_call',
+        id: 'fc_turn1',
+        call_id: 'call_1',
+        name: 'repo_read_file',
+        arguments: '{"path":"README.md"}',
+        status: 'completed',
+      },
+    ],
+  };
+
+  it("sends turn 1's reasoning item back in turn 2's input, with the call and its output", async () => {
+    const m = buildChatModel(openai, 'gpt-6.2-sol') as any;
+    const requests = captureRequests(m, TURN_1_REPLY);
+    const bound = m.bindTools([TOOL]);
+
+    const human = new HumanMessage('read the readme');
+    const turn1 = await bound.invoke([human]);
+    expect(turn1.tool_calls).toEqual([expect.objectContaining({ id: 'call_1', name: 'repo_read_file' })]);
+
+    await bound.invoke([human, turn1, new ToolMessage({ tool_call_id: 'call_1', content: '# Hello' })]);
+
+    expect(requests).toHaveLength(2);
+    for (const { body } of requests) {
+      expect(body.store).toBe(false);
+      expect(body.include).toEqual(['reasoning.encrypted_content']);
+      expect(body).not.toHaveProperty('previous_response_id');
+    }
+    const input = requests[1]!.body.input as any[];
+    const types = input.map((i) => i.type ?? i.role);
+    // Order matters: reasoning, then the call it led to, then the call's output.
+    expect(types.indexOf('reasoning')).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf('reasoning')).toBeLessThan(types.indexOf('function_call'));
+    expect(types.indexOf('function_call')).toBeLessThan(types.indexOf('function_call_output'));
+    expect(input.find((i) => i.type === 'reasoning')).toMatchObject({
+      id: 'rs_turn1',
+      encrypted_content: 'enc-reasoning-turn-1',
+    });
+    expect(input.find((i) => i.type === 'function_call')).toMatchObject({ call_id: 'call_1', name: 'repo_read_file' });
+    expect(input.find((i) => i.type === 'function_call_output')).toMatchObject({ call_id: 'call_1', output: '# Hello' });
   });
 });

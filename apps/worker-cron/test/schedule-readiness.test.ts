@@ -10,9 +10,20 @@ function fakeWithTenant(rows: {
   agents?: number;
   llm?: boolean;
   project?: Partial<Record<string, unknown>> | null;
+  /** The org's own monthly limit (null = the $100 default) and this month's spend. */
+  spendLimitUsd?: number | null;
+  monthToDateUsd?: number;
 }) {
   const tx = {
-    organization: { findUnique: async () => ({ runsPausedAt: null, runsPauseReason: null }) },
+    organization: {
+      findUnique: async () => ({
+        runsPausedAt: null,
+        runsPauseReason: null,
+        monthlySpendCapUsd: rows.spendLimitUsd ?? null,
+        monthlySpendCapDisabledAt: null,
+      }),
+    },
+    llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: rows.monthToDateUsd ?? 0 } }) },
     runnerProfile: { findUnique: async () => (rows.runnerKind ? { kind: rows.runnerKind } : null) },
     runnerAgent: { count: async () => rows.agents ?? 0 },
     llmProvider: {
@@ -56,6 +67,17 @@ const run = (
 ) => scheduledRunReadiness(ORG, PROJECT, { withTenant: fakeWithTenant(rows) as any, env });
 
 describe('scheduledRunReadiness', () => {
+  it('skips the slot once the org reached its monthly spend limit, and logs why', async () => {
+    const r = await run({ runnerKind: 'agent', agents: 1, monthToDateUsd: 100 });
+    expect(r).toMatchObject({ runnable: false, blockers: [expect.objectContaining({ code: 'spend_limit_reached' })] });
+    expect(scheduleSkipLog(PROJECT, r).fields).toMatchObject({ blockers: ['spend_limit_reached'] });
+    expect(scheduleSkipLog(PROJECT, r).msg).toMatch(/monthly spend limit/);
+    // A higher limit the org set lets it run.
+    expect(await run({ runnerKind: 'agent', agents: 1, monthToDateUsd: 100, spendLimitUsd: 300 })).toMatchObject({
+      runnable: true,
+    });
+  });
+
   it('a ready project may start a scheduled run', async () => {
     expect(await run({ runnerKind: 'agent', agents: 1 })).toMatchObject({
       runnable: true,
