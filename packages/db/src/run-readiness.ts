@@ -1,5 +1,6 @@
 import type { Tx } from './client.js';
 import {
+  ORG_SPEND_LIMIT_SELECT,
   effectiveMonthlySpendLimit,
   orgMonthToDateSpendUsd,
   spendLimitReachedMessage,
@@ -75,8 +76,7 @@ export async function loadRunReadinessOrgFacts(
     select: {
       runsPausedAt: true,
       runsPauseReason: true,
-      monthlySpendCapUsd: true,
-      monthlySpendCapDisabledAt: true,
+      ...ORG_SPEND_LIMIT_SELECT,
     },
   });
   if (!org) return null;

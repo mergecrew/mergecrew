@@ -57,50 +57,57 @@ export default async function OrgHomePage({
   const { slug } = await params;
   const session = await requireSession();
 
-  const [orgRes, projectsRes, inboxRes, activityRes, spendCapRes, evalsRes, onboardingRes, readinessRes] =
-    await Promise.all([
-      safe(() => api<OrgDetail>(`/v1/orgs/${slug}`, { session })),
-      safe(() => api<{ items: Project[] }>(`/v1/orgs/${slug}/projects`, { session })),
-      safe(() => api<{ items: ApprovalRequest[] }>(`/v1/orgs/${slug}/inbox`, { session })),
-      safe(() =>
-        api<{ items: TimelineEvent[] }>(`/v1/orgs/${slug}/activity?limit=10`, { session }),
-      ),
-      safe(() =>
-        api<{
-          monthlySpendCapUsd: number | null;
-          exceeded?: boolean;
-          message?: string | null;
-          projectedMonthEndUsd: number;
-          daysToCapExceedance: number | null;
-          projectionExceedsCap: boolean;
-        }>(`/v1/orgs/${slug}/spend-cap`, { session }),
-      ),
-      safe(() =>
-        api<{
-          items: Array<{
-            id: string;
-            startedAt: string;
-            finishedAt: string | null;
-            totalCases: number;
-            passCount: number;
-            source: string;
-          }>;
-        }>(`/v1/orgs/${slug}/evals?limit=1`, { session }),
-      ),
-      safe(() =>
-        api<{
-          steps: Array<{
-            key: string;
-            label: string;
-            status: 'complete' | 'pending';
-            actionUrl: string;
-          }>;
-          complete: boolean;
-        }>(`/v1/orgs/${slug}/onboarding`, { session }),
-      ),
-      // Org-wide run readiness: pause, runner profile, LLM provider.
-      safe(() => api<RunReadiness>(`/v1/orgs/${slug}/readiness`, { session })),
-    ]);
+  const [
+    orgRes,
+    projectsRes,
+    inboxRes,
+    activityRes,
+    spendCapRes,
+    evalsRes,
+    onboardingRes,
+    readinessRes,
+  ] = await Promise.all([
+    safe(() => api<OrgDetail>(`/v1/orgs/${slug}`, { session })),
+    safe(() => api<{ items: Project[] }>(`/v1/orgs/${slug}/projects`, { session })),
+    safe(() => api<{ items: ApprovalRequest[] }>(`/v1/orgs/${slug}/inbox`, { session })),
+    safe(() => api<{ items: TimelineEvent[] }>(`/v1/orgs/${slug}/activity?limit=10`, { session })),
+    safe(() =>
+      api<{
+        /** The limit in force; null when the org turned it off. */
+        limitUsd: number | null;
+        exceeded?: boolean;
+        message?: string | null;
+        projectedMonthEndUsd: number;
+        daysToCapExceedance: number | null;
+        projectionExceedsCap: boolean;
+      }>(`/v1/orgs/${slug}/spend-cap`, { session }),
+    ),
+    safe(() =>
+      api<{
+        items: Array<{
+          id: string;
+          startedAt: string;
+          finishedAt: string | null;
+          totalCases: number;
+          passCount: number;
+          source: string;
+        }>;
+      }>(`/v1/orgs/${slug}/evals?limit=1`, { session }),
+    ),
+    safe(() =>
+      api<{
+        steps: Array<{
+          key: string;
+          label: string;
+          status: 'complete' | 'pending';
+          actionUrl: string;
+        }>;
+        complete: boolean;
+      }>(`/v1/orgs/${slug}/onboarding`, { session }),
+    ),
+    // Org-wide run readiness: pause, runner profile, LLM provider.
+    safe(() => api<RunReadiness>(`/v1/orgs/${slug}/readiness`, { session })),
+  ]);
 
   const projects = projectsRes?.items ?? [];
   const inbox = inboxRes?.items ?? [];
@@ -376,7 +383,7 @@ export default async function OrgHomePage({
             </Card>
           )}
 
-          {spendCap?.monthlySpendCapUsd != null && (
+          {spendCap?.limitUsd != null && (
             <Card className="p-5">
               <Label>Monthly spend limit</Label>
               <div className="mt-2 grid grid-cols-2 gap-3 text-[12.5px]">
@@ -393,7 +400,7 @@ export default async function OrgHomePage({
                 <div>
                   <div className="text-muted">Monthly limit</div>
                   <div className="mt-1 font-mono text-[18px] text-ink">
-                    ${spendCap.monthlySpendCapUsd.toFixed(0)}
+                    ${spendCap.limitUsd.toFixed(0)}
                   </div>
                 </div>
               </div>

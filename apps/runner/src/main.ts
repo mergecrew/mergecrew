@@ -44,7 +44,11 @@ import {
   UNSANDBOXED_OPT_IN_ENV,
 } from './sandbox-mode.js';
 import { sandboxPolicyFromEnv, type SandboxPolicy } from './sandbox-policy-env.js';
-import { stepCredentialClientFor, usesBrokeredSecrets } from './step-credentials.js';
+import {
+  stepCredentialClientFor,
+  usesBrokeredSecrets,
+  type StepCredentialClient,
+} from './step-credentials.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -232,12 +236,15 @@ async function handleStepJob(data: RunnerStepJob) {
   // Per-step agent credential minted by the launchers; revoked below as
   // soon as the step ends, whatever the outcome.
   let stepAgentId: string | undefined;
+  // One client per job: it fetches the step's secrets from the API once,
+  // and both the GitHub Actions launcher and runStep read them from it.
+  const credentialClient = stepCredentialClientFor(data.stepId, data.stepCredential);
   if (executor === 'fargate-byo') {
     const launched = await launchFargateForStep(data);
     fargateTaskArn = launched.taskArn;
     stepAgentId = launched.agentId;
   } else if (executor === 'github-actions') {
-    stepAgentId = (await launchGithubActionsForStep(data)).agentId;
+    stepAgentId = (await launchGithubActionsForStep(data, credentialClient)).agentId;
   } else if (executor === 'local') {
     driver = await driverPromise;
   }
@@ -249,6 +256,7 @@ async function handleStepJob(data: RunnerStepJob) {
     if (!driver) throw new Error(`unknown executor: ${executor}`);
     const outcome = await runStep({
       ...data,
+      credentialClient,
       // From runStep's perspective all three remote-agent paths are
       // identical (it talks to HttpSandboxDriver). The supervisor
       // wrinkles (ECS launch, GHA dispatch) happen above.
@@ -309,7 +317,10 @@ async function handleStepJob(data: RunnerStepJob) {
   }
 }
 
-async function launchGithubActionsForStep(data: RunnerStepJob): Promise<{ agentId: string }> {
+async function launchGithubActionsForStep(
+  data: RunnerStepJob,
+  credentialClient: StepCredentialClient | undefined,
+): Promise<{ agentId: string }> {
   const apiBaseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
   if (!apiBaseUrl) {
     throw new Error(
@@ -335,8 +346,7 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<{ agentI
   }
   // Without KMS_MASTER_KEY here, the API decrypts the token for this step.
   const githubToken = usesBrokeredSecrets()
-    ? (await stepCredentialClientFor(data.stepId, data.stepCredential)?.secrets())
-        ?.githubActionsToken
+    ? (await credentialClient?.secrets())?.githubActionsToken
     : undefined;
   if (
     !profile.githubRepoFullName ||

@@ -80,16 +80,22 @@ model Organization {
   /// Hard daily spend cap across all LLM providers. NULL = unlimited.
   dailyBudgetUsd           Decimal?  @map("daily_budget_usd") @db.Decimal(10, 2)
   /// Monthly spend limit across all LLM providers (#282, #888), calendar
-  /// month in UTC. NULL = the default limit ($100, `DEFAULT_MONTHLY_SPEND_LIMIT_USD`
-  /// in packages/db/src/org-spend-limit.ts), not unlimited. Turning the
-  /// limit off is a separate, deliberate setting: `monthlySpendCapDisabledAt`.
-  /// Reaching it stops new runs from starting and stops in-flight runs
-  /// before their next model call.
+  /// month in UTC. The org's own limit when `monthlySpendCapSetAt` is set.
+  /// Otherwise the org uses the default ($100, `DEFAULT_MONTHLY_SPEND_LIMIT_USD`
+  /// in packages/db/src/org-spend-limit.ts), which a new org also stores
+  /// here; NULL never means unlimited. Turning the limit off is a separate,
+  /// deliberate setting: `monthlySpendCapDisabledAt`. Reaching it stops new
+  /// runs from starting and stops in-flight runs before their next model
+  /// call.
   monthlySpendCapUsd       Decimal?  @map("monthly_spend_cap_usd") @db.Decimal(10, 2)
   /// When an admin turned the monthly spend limit off (#888). Non-null =
   /// no monthly limit; `monthlySpendCapUsd` is kept for when it's turned
   /// back on.
   monthlySpendCapDisabledAt DateTime? @map("monthly_spend_cap_disabled_at") @db.Timestamptz(6)
+  /// When an admin set the org's own monthly limit. Null = the org uses
+  /// the default limit, even though a new org stores that default in
+  /// `monthlySpendCapUsd` when it is created.
+  monthlySpendCapSetAt     DateTime? @map("monthly_spend_cap_set_at") @db.Timestamptz(6)
   /// Nightly eval auto-run (#303). Off by default — each run costs a few
   /// dollars at typical profile pricing. When true, worker-cron picks the
   /// org up once daily and runs the full fixture corpus against the org's
@@ -802,6 +808,12 @@ model AgentStep {
   /// when it ends.
   dispatchTokenHash      String?   @map("dispatch_token_hash")
   dispatchTokenExpiresAt DateTime? @map("dispatch_token_expires_at") @db.Timestamptz(6)
+
+  /// Bumped on every dispatch of the step (first dispatch, heartbeat
+  /// re-dispatch, resume). The step credential the orchestrator signs
+  /// for a dispatch carries this value, and the API only accepts the
+  /// current one, so a re-dispatch revokes the previous credential.
+  credentialGeneration Int @default(0) @map("credential_generation")
 
   /// Multi-agent graph node key (#331). Null for legacy single-agent runs.
   /// Set by the runner when a step is produced by a named node in a

@@ -21,6 +21,8 @@ function fakeWithTenant(rows: {
         runsPauseReason: null,
         monthlySpendCapUsd: rows.spendLimitUsd ?? null,
         monthlySpendCapDisabledAt: null,
+        // A limit the test sets stands for one an admin set.
+        monthlySpendCapSetAt: rows.spendLimitUsd == null ? null : new Date('2026-12-01T00:00:00Z'),
       }),
     },
     llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: rows.monthToDateUsd ?? 0 } }) },

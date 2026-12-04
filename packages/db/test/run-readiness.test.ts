@@ -126,6 +126,8 @@ describe('loadRunReadinessOrgFacts: monthly spend limit (#888)', () => {
     runsPauseReason: null,
     monthlySpendCapUsd: cap,
     monthlySpendCapDisabledAt: disabledAt,
+    // A non-null cap here stands for one an admin set.
+    monthlySpendCapSetAt: cap === null ? null : new Date('2026-12-02T00:00:00Z'),
   });
 
   it('is reached at the $100 default, with the product message', async () => {
@@ -142,7 +144,11 @@ describe('loadRunReadinessOrgFacts: monthly spend limit (#888)', () => {
     expect(agg.where).toEqual({ organizationId: ORG, occurredAt: { gte: new Date('2026-12-01T00:00:00Z') } });
     // The org's limit is read with the pause, in one query.
     const find = calls.find(([n]) => n === 'organization.findUnique')![1];
-    expect(find.select).toMatchObject({ monthlySpendCapUsd: true, monthlySpendCapDisabledAt: true });
+    expect(find.select).toMatchObject({
+      monthlySpendCapUsd: true,
+      monthlySpendCapDisabledAt: true,
+      monthlySpendCapSetAt: true,
+    });
   });
 
   it('is not reached under the limit, or under a higher limit the org set', async () => {

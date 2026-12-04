@@ -6,8 +6,8 @@ type WithTenant = <T>(orgId: string, fn: (tx: Tx) => Promise<T>) => Promise<T>;
 /**
  * Whether a due schedule may start a run: the same readiness check as
  * "Run now" and the project status (pause, runner profile and check-in,
- * LLM provider, repo, dev deploy target, lifecycle). Null when the
- * project no longer exists.
+ * LLM provider, the org's monthly spend limit, repo, dev deploy target,
+ * lifecycle). Null when the project no longer exists.
  */
 export async function scheduledRunReadiness(
   organizationId: string,

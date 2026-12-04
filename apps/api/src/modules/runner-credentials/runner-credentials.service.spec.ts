@@ -16,11 +16,15 @@ jest.mock('../../common/github-providers', () => ({
   githubProviderForOrg: () => ({ getInstallationToken: (...args: unknown[]) => mintSpy(...args) }),
 }));
 
+/** The step's current dispatch generation in these tests. */
+const GEN = 2;
+
 function bearer(
   claims: Partial<{
     stepId: string;
     organizationId: string;
     projectId: string;
+    generation: number;
     expiresAt: number;
   }> = {},
 ) {
@@ -29,6 +33,7 @@ function bearer(
       stepId: STEP,
       organizationId: ORG,
       projectId: PROJECT,
+      generation: GEN,
       expiresAt: Date.now() + 60_000,
       ...claims,
     },
@@ -36,15 +41,18 @@ function bearer(
   )}`;
 }
 
+function stepRow(overrides: Record<string, unknown> = {}, runStatus = 'running') {
+  return {
+    organizationId: ORG,
+    status: 'running',
+    credentialGeneration: GEN,
+    workflowRun: { dailyRun: { projectId: PROJECT, status: runStatus } },
+    ...overrides,
+  };
+}
+
 function makeService(opts: { step?: any; repo?: any } = {}) {
-  const step =
-    opts.step === undefined
-      ? {
-          organizationId: ORG,
-          status: 'running',
-          workflowRun: { dailyRun: { projectId: PROJECT } },
-        }
-      : opts.step;
+  const step = opts.step === undefined ? stepRow() : opts.step;
   const repo =
     opts.repo === undefined
       ? { installationId: '777', repoId: '1234', repoFullName: 'acme/app', vcsProvider: 'github' }
@@ -120,34 +128,63 @@ describe('RunnerCredentialsService', () => {
         { status: 401 },
       );
       await expect(
-        makeService({
-          step: {
-            organizationId: OTHER_ORG,
-            status: 'running',
-            workflowRun: { dailyRun: { projectId: PROJECT } },
-          },
-        }).svc.authorize(bearer(), STEP),
+        makeService({ step: stepRow({ organizationId: OTHER_ORG }) }).svc.authorize(bearer(), STEP),
       ).rejects.toMatchObject({ status: 401 });
       await expect(
         makeService({
-          step: {
-            organizationId: ORG,
-            status: 'running',
-            workflowRun: { dailyRun: { projectId: 'x' } },
-          },
+          step: stepRow({ workflowRun: { dailyRun: { projectId: 'x', status: 'running' } } }),
         }).svc.authorize(bearer(), STEP),
       ).rejects.toMatchObject({ status: 401 });
     });
 
-    it('refuses once the step is finished', async () => {
-      const { svc } = makeService({
-        step: {
-          organizationId: ORG,
-          status: 'completed',
-          workflowRun: { dailyRun: { projectId: PROJECT } },
-        },
+    it.each(['completed', 'failed', 'cancelled'])(
+      'refuses as soon as the step is %s',
+      async (status) => {
+        const { svc } = makeService({ step: stepRow({ status }) });
+        await expect(svc.authorize(bearer(), STEP)).rejects.toMatchObject({
+          status: 403,
+          response: { code: 'STEP_NOT_ACTIVE' },
+        });
+      },
+    );
+
+    it.each(['done', 'failed', 'cancelled'])(
+      'refuses as soon as the step’s run is %s, even while the step still reads running',
+      async (runStatus) => {
+        const { svc } = makeService({ step: stepRow({}, runStatus) });
+        await expect(svc.authorize(bearer(), STEP)).rejects.toMatchObject({
+          status: 403,
+          response: { code: 'STEP_NOT_ACTIVE' },
+        });
+      },
+    );
+
+    it('accepts a pending step and a paused run', async () => {
+      await expect(
+        makeService({ step: stepRow({ status: 'pending' }, 'paused_gate') }).svc.authorize(
+          bearer(),
+          STEP,
+        ),
+      ).resolves.toMatchObject({ stepId: STEP, generation: GEN });
+    });
+
+    it('refuses a credential from an earlier dispatch of the step', async () => {
+      const { svc } = makeService({ step: stepRow({ credentialGeneration: GEN + 1 }) });
+      await expect(svc.authorize(bearer(), STEP)).rejects.toMatchObject({
+        status: 401,
+        response: { code: 'STEP_CREDENTIAL_SUPERSEDED' },
       });
-      await expect(svc.authorize(bearer(), STEP)).rejects.toMatchObject({ status: 403 });
+      // Nor one claiming a generation the step never had.
+      await expect(
+        makeService().svc.authorize(bearer({ generation: GEN + 5 }), STEP),
+      ).rejects.toMatchObject({ status: 401 });
+    });
+
+    it('refuses an expiry beyond the step lifetime bound', async () => {
+      const { svc } = makeService();
+      await expect(
+        svc.authorize(bearer({ expiresAt: Date.now() + 24 * 60 * 60 * 1000 }), STEP),
+      ).rejects.toMatchObject({ status: 401 });
     });
 
     it('is unavailable without the signing key', async () => {
@@ -176,6 +213,7 @@ describe('RunnerCredentialsService', () => {
       stepId: STEP,
       organizationId: ORG,
       projectId: PROJECT,
+      generation: GEN,
       expiresAt: Date.now() + 60_000,
     };
 
@@ -223,6 +261,16 @@ describe('RunnerCredentialsService', () => {
       [
         'workflows permission',
         { installationId: '777', repositoryIds: [1234], permissions: { workflows: 'write' } },
+        'PERMISSION_NOT_ALLOWED',
+      ],
+      [
+        'actions permission',
+        { installationId: '777', repositoryIds: [1234], permissions: { actions: 'write' } },
+        'PERMISSION_NOT_ALLOWED',
+      ],
+      [
+        'actions read',
+        { installationId: '777', repositoryIds: [1234], permissions: { actions: 'read' } },
         'PERMISSION_NOT_ALLOWED',
       ],
       [

@@ -357,8 +357,10 @@ services:
     user: '10001:10001'
     environment:
       <<: [*env-backend, *env-kms, *env-github-app, *env-email, *env-trust]
-      # Verifies the runner's step credentials.
+      # Verifies the runner's step credentials (expiry bounded by
+      # RUNNER_SANDBOX_MAX_LIFETIME / RUNNER_REMOTE_STEP_MAX_MS).
       MERGECREW_STEP_CREDENTIAL_KEY:
+      RUNNER_SANDBOX_MAX_LIFETIME:
       GITHUB_APP_WEBHOOK_SECRET:
       GITHUB_APP_INSTALL_REDIRECT_URI:
       LINEAR_WEBHOOK_SECRET:
@@ -433,8 +435,11 @@ services:
       - /tmp:size=64m
     environment:
       <<: [*env-backend, *env-kms, *env-github-app, *env-email, *env-trust]
-      # Signs a step credential into each dispatched runner job.
+      # Signs a step credential into each dispatched runner job. It lives
+      # for the step's max lifetime (the two RUNNER_* bounds) plus 30 min.
       MERGECREW_STEP_CREDENTIAL_KEY:
+      RUNNER_SANDBOX_MAX_LIFETIME:
+      RUNNER_REMOTE_STEP_MAX_MS:
       JWT_SECRET:
       WEB_BASE_URL:
       SLACK_BOT_TOKEN:

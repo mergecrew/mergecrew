@@ -18,6 +18,7 @@ import {
 } from '@mergecrew/domain';
 import {
   DEFAULT_MONTHLY_SPEND_LIMIT_USD,
+  customMonthlySpendLimit,
   DEMO_PROJECT_SLUG,
   orgSpendLimitStatus,
   seedDemoProject,
@@ -50,6 +51,7 @@ const ORG_DETAIL_SELECT = {
   dailyBudgetUsd: true,
   monthlySpendCapUsd: true,
   monthlySpendCapDisabledAt: true,
+  monthlySpendCapSetAt: true,
   evalsEnabled: true,
   evalsLastRanAt: true,
   orgConcurrencyCap: true,
@@ -158,8 +160,9 @@ export class OrgService {
     if (existing) throw orgSlugTaken(slugged);
     // Safe by default (#888): a new org starts with the default monthly
     // spend limit stored on the row, so Settings shows it from day one
-    // and every project in the org is covered. Admins can raise, lower
-    // or deliberately turn it off.
+    // and every project in the org is covered. `monthlySpendCapSetAt`
+    // stays null, so it is reported as the default, not a custom limit.
+    // Admins can raise, lower or deliberately turn it off.
     let org;
     try {
       org = await this.prisma.withSystem((tx) =>
@@ -527,10 +530,12 @@ export class OrgService {
    * the projection inline; the dashboards show a banner when the limit
    * is reached or projected to be.
    *
-   * `monthlySpendCapUsd` is the limit in force: the org's own, the
-   * default ($100) when it set none, or null when an admin turned it
-   * off. `limitSource` says which. Month-to-date is the same sum the
-   * runner enforces (`orgSpendLimitStatus` in @mergecrew/db).
+   * `monthlySpendCapUsd` means what it means in the PATCH body: the
+   * org's own limit, or null when the org uses the default. `unlimited`
+   * is the separate off switch. `limitUsd` is the limit in force (the
+   * org's own, the default ($100), or null when off) and `limitSource`
+   * says which. Month-to-date is the same sum the runner enforces
+   * (`orgSpendLimitStatus` in @mergecrew/db).
    *
    * `daysToCapExceedance` is the projected day-of-month the limit would
    * be hit at the current pace. Null when there's no limit or it isn't
@@ -538,9 +543,10 @@ export class OrgService {
    */
   async getSpendCap(): Promise<{
     monthlySpendCapUsd: number | null;
+    unlimited: boolean;
+    limitUsd: number | null;
     limitSource: SpendLimitSource;
     defaultMonthlySpendCapUsd: number;
-    customMonthlySpendCapUsd: number | null;
     monthToDateUsd: number;
     remainingUsd: number | null;
     exceeded: boolean;
@@ -577,10 +583,11 @@ export class OrgService {
       daysToCapExceedance = Math.min(daysInMonth, today + daysToHit);
     }
     return {
-      monthlySpendCapUsd: cap,
+      monthlySpendCapUsd: status.customLimitUsd,
+      unlimited: status.source === 'off',
+      limitUsd: cap,
       limitSource: status.source,
       defaultMonthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD,
-      customMonthlySpendCapUsd: status.customLimitUsd,
       monthToDateUsd,
       remainingUsd: status.remainingUsd,
       exceeded: status.reached,
@@ -628,9 +635,10 @@ export class OrgService {
   /**
    * Change the org's monthly spend limit (#888). Admin-only (controller).
    *
-   * - `{ monthlySpendCapUsd: 250 }`: a custom limit; turns the limit back
-   *   on if it was off.
-   * - `{ monthlySpendCapUsd: null }`: back to the default ($100).
+   * - `{ monthlySpendCapUsd: 250 }`: the org's own limit; turns the limit
+   *   back on if it was off.
+   * - `{ monthlySpendCapUsd: null }`: back to the default ($100), stored
+   *   on the row like a new org's and reported as the default.
    * - `{ unlimited: true }`: no monthly limit. The only way to turn it
    *   off, so it is always a deliberate choice; the stored custom limit
    *   is kept for when it's turned back on.
@@ -659,8 +667,18 @@ export class OrgService {
     if (unlimited === undefined && monthlySpendCapUsd === undefined) {
       throw new ValidationError('send monthlySpendCapUsd (a number, or null for the default) or unlimited');
     }
-    const data: { monthlySpendCapUsd?: any; monthlySpendCapDisabledAt?: Date | null } = {};
-    if (monthlySpendCapUsd !== undefined) data.monthlySpendCapUsd = monthlySpendCapUsd;
+    const data: {
+      monthlySpendCapUsd?: any;
+      monthlySpendCapDisabledAt?: Date | null;
+      monthlySpendCapSetAt?: Date | null;
+    } = {};
+    if (monthlySpendCapUsd === null) {
+      data.monthlySpendCapUsd = DEFAULT_MONTHLY_SPEND_LIMIT_USD;
+      data.monthlySpendCapSetAt = null;
+    } else if (monthlySpendCapUsd !== undefined) {
+      data.monthlySpendCapUsd = monthlySpendCapUsd;
+      data.monthlySpendCapSetAt = new Date();
+    }
     if (unlimited === true) data.monthlySpendCapDisabledAt = new Date();
     // Setting a limit (or the default) turns the limit back on.
     else if (unlimited === false || monthlySpendCapUsd !== undefined) data.monthlySpendCapDisabledAt = null;
@@ -677,7 +695,8 @@ export class OrgService {
           action: updated.monthlySpendCapDisabledAt ? 'org.spend_limit.disabled' : 'org.spend_limit.updated',
           target: { organizationId: t.organizationId },
           metadata: {
-            monthlySpendCapUsd: updated.monthlySpendCapUsd === null ? null : Number(updated.monthlySpendCapUsd),
+            // Same meaning as the API: null = the default limit.
+            monthlySpendCapUsd: customMonthlySpendLimit(updated),
             unlimited: Boolean(updated.monthlySpendCapDisabledAt),
           },
         },
