@@ -1,9 +1,7 @@
 #!/bin/sh
 # Runner supervisor entrypoint (EPIC #828).
 #
-# 1. Docker socket group. With a directly bind-mounted
-#    /var/run/docker.sock (legacy wiring; docker-compose.prod.yml now
-#    talks to a restricted API proxy over DOCKER_HOST instead), the
+# 1. Docker socket group. With a bind-mounted /var/run/docker.sock the
 #    socket is owned root:docker and the host's docker group GID is not
 #    deterministic. When started as root, this script ensures a group
 #    with the socket's GID exists, adds `node` to it, and drops to
