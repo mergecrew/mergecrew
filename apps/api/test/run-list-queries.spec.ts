@@ -1,4 +1,8 @@
-jest.mock('@mergecrew/db', () => ({ withTenant: jest.fn(), withSystem: jest.fn(), getPrisma: jest.fn() }));
+jest.mock('@mergecrew/db', () => ({
+  withTenant: jest.fn(),
+  withSystem: jest.fn(),
+  getPrisma: jest.fn(),
+}));
 jest.mock('@mergecrew/adapters-vcs', () => ({ getGitHubAppCredentials: jest.fn(() => null) }));
 
 /**
@@ -30,7 +34,17 @@ function setup() {
           startedAt: new Date('2026-01-01T10:00:05Z'),
           finishedAt: new Date('2026-01-01T10:10:05Z'),
           workflowRuns: [
-            { steps: [{ id: 's1', agentKind: 'Planner', status: 'done', failureReason: null, startedAt: null }] },
+            {
+              steps: [
+                {
+                  id: 's1',
+                  agentKind: 'Planner',
+                  status: 'done',
+                  failureReason: null,
+                  startedAt: null,
+                },
+              ],
+            },
           ],
           changesets: [],
           intentsPicked: [],
@@ -43,7 +57,13 @@ function setup() {
       groupBy: jest.fn(async () => [
         {
           runId: RUN,
-          _sum: { usdEstimate: '0.5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          _sum: {
+            usdEstimate: '0.5',
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
           _count: { _all: 2 },
         },
       ]),
@@ -68,7 +88,11 @@ describe('RunService.list', () => {
     const { svc, tx, overlaps } = setup();
     const out = await svc.list('web', {});
     expect(out.total).toBe(1);
-    expect(out.items[0]).toMatchObject({ id: RUN, title: 'Add a CSV export', totalUsdEstimate: 0.5 });
+    expect(out.items[0]).toMatchObject({
+      id: RUN,
+      title: 'Add a CSV export',
+      totalUsdEstimate: 0.5,
+    });
     expect(out.summary).toMatchObject({ runs: 1, byStatus: { done: 1 }, spentAllTimeUsd: 0.5 });
     // The list, its count and every summary query all ran.
     expect(tx.dailyRun.findMany).toHaveBeenCalledTimes(1);

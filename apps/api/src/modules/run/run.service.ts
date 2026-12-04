@@ -256,7 +256,13 @@ export class RunService {
           workflowRuns: {
             select: {
               steps: {
-                select: { id: true, agentKind: true, status: true, failureReason: true, startedAt: true },
+                select: {
+                  id: true,
+                  agentKind: true,
+                  status: true,
+                  failureReason: true,
+                  startedAt: true,
+                },
               },
             },
           },
@@ -345,10 +351,20 @@ export class RunService {
     const { byStatus, withPr, spentAllTimeUsd, spentThisMonthUsd } = await this.prisma.withTenant(
       orgId,
       async (tx) => ({
-        byStatus: await tx.dailyRun.groupBy({ by: ['status'], where: { projectId }, _count: { _all: true } }),
-        withPr: await tx.dailyRun.count({ where: { projectId, changesets: { some: { prUrl: { not: null } } } } }),
+        byStatus: await tx.dailyRun.groupBy({
+          by: ['status'],
+          where: { projectId },
+          _count: { _all: true },
+        }),
+        withPr: await tx.dailyRun.count({
+          where: { projectId, changesets: { some: { prUrl: { not: null } } } },
+        }),
         spentAllTimeUsd: await sumSpendUsd(tx, { organizationId: orgId, projectId }),
-        spentThisMonthUsd: await sumSpendUsd(tx, { organizationId: orgId, projectId, since: monthStart }),
+        spentThisMonthUsd: await sumSpendUsd(tx, {
+          organizationId: orgId,
+          projectId,
+          since: monthStart,
+        }),
       }),
     );
     const counts: Record<string, number> = {};

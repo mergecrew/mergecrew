@@ -42,11 +42,15 @@ function concurrentTxQueries(source: string): number[] {
 
 describe('no concurrent queries on one transaction', () => {
   it('the check catches Promise.all inside a withTenant callback', () => {
-    const bad = 'await prisma.withTenant(org, (tx) =>\n  Promise.all([tx.a.count(), tx.b.count()]),\n);';
-    const good = 'await Promise.all([\n  prisma.withTenant(org, (tx) => tx.a.count()),\n  prisma.withTenant(org, (tx) => tx.b.count()),\n]);';
+    const bad =
+      'await prisma.withTenant(org, (tx) =>\n  Promise.all([tx.a.count(), tx.b.count()]),\n);';
+    const good =
+      'await Promise.all([\n  prisma.withTenant(org, (tx) => tx.a.count()),\n  prisma.withTenant(org, (tx) => tx.b.count()),\n]);';
     expect(concurrentTxQueries(bad)).toEqual([2]);
     expect(concurrentTxQueries(good)).toEqual([]);
-    expect(concurrentTxQueries('prisma.$transaction(async (tx) => Promise.all([tx.a.count()]))')).toEqual([1]);
+    expect(
+      concurrentTxQueries('prisma.$transaction(async (tx) => Promise.all([tx.a.count()]))'),
+    ).toEqual([1]);
   });
 
   it('apps/api/src has none', () => {

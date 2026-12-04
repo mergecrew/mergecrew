@@ -254,9 +254,8 @@ export class LiveService {
     // Sequential: one query at a time on the transaction's client. pg
     // warns about a second query while one is in flight, and pg 9 rejects
     // it (#902).
-    const { active, recent, queued, queuedTotal, schedule, org, spend } = await this.prisma.withTenant(
-      orgId,
-      async (tx) => ({
+    const { active, recent, queued, queuedTotal, schedule, org, spend } =
+      await this.prisma.withTenant(orgId, async (tx) => ({
         active: await tx.dailyRun.findMany({
           where: { ...scope, status: { in: [...ACTIVE_RUN_STATUSES] } },
           orderBy: { scheduledAt: 'asc' },
@@ -286,8 +285,7 @@ export class LiveService {
           where: { organizationId: orgId, occurredAt: { gte: startOfUtcDay(new Date()) } },
           _sum: { usdEstimate: true },
         }),
-      }),
-    );
+      }));
 
     const activeIds = (active as RunRow[]).map((r) => r.id);
     const events = activeIds.length > 0 ? await this.activeEvents(orgId, activeIds) : [];
