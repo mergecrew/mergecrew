@@ -35,7 +35,8 @@ You don't need any paid LLM API keys to run locally — Ollama via Homebrew work
    pnpm typecheck
    pnpm build
    pnpm test --if-present
-   pnpm format         # prettier
+   pnpm lint             # ESLint; errors fail CI, warnings don't
+   pnpm format:changed   # Prettier on the lines your branch changes
    ```
 4. Open a PR against `main`. Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Reference the issue you're closing with `Closes #N` in the body.
 5. CI runs the same checks plus a Postgres + Redis integration setup. PRs must pass CI before review.
@@ -62,6 +63,23 @@ You don't need any paid LLM API keys to run locally — Ollama via Homebrew work
 - Tenant-scoped queries MUST use `withTenant` — never raw Prisma. The runtime relies on RLS policies that depend on `app.org_id` being set, which `withTenant` does for you.
 - Don't introduce a new runtime dependency without a comment explaining why a built-in or already-present library doesn't fit.
 - Match the existing logging shape (`pino`, with `service` and `requestId` keys where applicable).
+
+## Lint and formatting
+
+- `pnpm lint` runs ESLint 10 over the whole monorepo from the root flat config (`eslint.config.mjs`). The web app adds the React Hooks and Next.js rules. CI fails on any error. Warnings are the backlog: a few rules that mostly flag style in older code (and the React Compiler checks from `eslint-plugin-react-hooks`) are set to `warn`, so turning on lint in CI didn't need a repo-wide rewrite. Don't add new warnings, and promote a rule back to `error` once its warnings are gone.
+- Prettier (`.prettierrc`, `.prettierignore`) is enforced on **changed lines only**. Most of the repo predates the config, so CI runs `scripts/check-format-changed.mjs` on pull requests. It fails if Prettier would change a line the PR adds or modifies, and new files must be fully formatted. Run `pnpm format:changed` to check against `origin/main`, and `pnpm format:changed --write` to fix only those lines. `pnpm format:check` shows the state of the whole repo.
+- Don't run `pnpm format` (a full `prettier --write .`) in a feature branch. It touches hundreds of files and conflicts with every open branch.
+
+### Full reformat (one coordinated step, later)
+
+Do this once, when few branches are open, as its own PR:
+
+1. Announce a short merge freeze, and land or rebase the open PRs first.
+2. From the latest `main`, run `pnpm format` and commit **only** the formatting changes, as one commit, for example `style: apply prettier to the whole repo`. Check that `pnpm typecheck`, `pnpm lint` and `pnpm test` still pass.
+3. In a second commit, add that commit's full SHA to `.git-blame-ignore-revs`, so `git blame` and GitHub's blame view skip it. Locally, run `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+4. In the same PR, switch the CI step from `scripts/check-format-changed.mjs` to `pnpm format:check`.
+5. Merge with a merge commit or rebase-merge, not squash, so the SHA in `.git-blame-ignore-revs` stays valid.
+6. For branches still open afterwards: before rebasing, run `pnpm exec prettier --write` on the files the branch changes and commit that. Then rebase onto the new `main`. Most formatting conflicts then disappear, and the ones left are real changes.
 
 ## Full-loop e2e test (#191)
 

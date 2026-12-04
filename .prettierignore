@@ -1,0 +1,11 @@
+# Prettier also skips everything in .gitignore.
+
+# Lockfiles and generated output
+pnpm-lock.yaml
+docs/openapi.json
+packages/sdk-ts/src/generated.ts
+apps/web/next-env.d.ts
+
+# Helm chart templates are Go templates, not YAML; Prettier can't parse them.
+infra/helm/*/templates/
+infra/k8s/*/templates/

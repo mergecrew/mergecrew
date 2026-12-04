@@ -40,6 +40,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # On pull requests HEAD is the merge commit; its first parent is the
+          # base branch, which the changed-lines Prettier check diffs against.
+          fetch-depth: 2
       # Three self-hosted runners share one host. Install pnpm and its content
       # store under the per-runner RUNNER_TEMP so concurrent jobs can't clobber
       # a shared install (action default is ~/setup-pnpm) or race the store.
@@ -54,6 +57,13 @@ jobs:
       # path that races across the co-located runners. The per-runner store
       # below sits on the same volume as the workspace, so linking is fast.
       - run: pnpm install --frozen-lockfile=false --store-dir "$RUNNER_TEMP/pnpm-store"
+      - name: Lint (errors fail; warnings are the backlog)
+        run: pnpm lint
+      - name: Prettier on changed lines
+        # Whole-repo `prettier --check .` waits for the coordinated reformat
+        # (CONTRIBUTING.md § Lint and formatting).
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-format-changed.mjs HEAD^1
       - name: Bootstrap Postgres roles + extensions
         # Run psql from a container so the step doesn't depend on the runner
         # image shipping postgresql-client. --network host reaches the service
