@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { canReopenStep, setupCardDismissKey, wizardRowStates, wizardStepHref } from '../src/lib/setup-nav';
+import {
+  canReopenStep,
+  setupCardDismissKey,
+  wizardRowStates,
+  wizardStepHref,
+} from '../src/lib/setup-nav';
 
 type S = { key: string; status: 'complete' | 'pending' };
 const steps = (statuses: Array<S['status']>): S[] =>
-  ['llm_provider', 'runner_profile', 'first_project', 'connected_repo', 'deploy_target', 'promotion_strategy'].map(
-    (key, i) => ({ key, status: statuses[i]! }),
-  );
+  [
+    'llm_provider',
+    'runner_profile',
+    'first_project',
+    'connected_repo',
+    'deploy_target',
+    'promotion_strategy',
+  ].map((key, i) => ({ key, status: statuses[i]! }));
 
 describe('setup card dismissal (#879)', () => {
   it('is remembered per org', () => {
@@ -48,13 +58,19 @@ describe('wizardRowStates (#879)', () => {
 
   it("doesn't reopen project creation, or a project step without a project", () => {
     const done = steps(['complete', 'complete', 'complete', 'complete', 'complete', 'complete']);
-    expect(wizardRowStates(done, { hasProject: true, requestedStep: 'first_project' })).not.toContain('active');
+    expect(
+      wizardRowStates(done, { hasProject: true, requestedStep: 'first_project' }),
+    ).not.toContain('active');
     expect(canReopenStep('first_project')).toBe(false);
     const noProject = steps(['complete', 'complete', 'pending', 'pending', 'pending', 'pending']);
-    expect(wizardRowStates(noProject, { hasProject: false, requestedStep: 'deploy_target' })[2]).toBe('active');
+    expect(
+      wizardRowStates(noProject, { hasProject: false, requestedStep: 'deploy_target' })[2],
+    ).toBe('active');
   });
 
   it('links to a step', () => {
-    expect(wizardStepHref('acme', 'deploy_target')).toBe('/orgs/acme/onboarding?step=deploy_target');
+    expect(wizardStepHref('acme', 'deploy_target')).toBe(
+      '/orgs/acme/onboarding?step=deploy_target',
+    );
   });
 });

@@ -4,7 +4,10 @@ import type { RunBlocker, RunReadiness } from '../src/lib/run-readiness';
 
 const opts = { orgSlug: 'acme', projectSlug: 'shop', hasRun: false };
 
-function readiness(blockers: Array<Pick<RunBlocker, 'code' | 'area' | 'message'>>, extra: Partial<RunReadiness> = {}): RunReadiness {
+function readiness(
+  blockers: Array<Pick<RunBlocker, 'code' | 'area' | 'message'>>,
+  extra: Partial<RunReadiness> = {},
+): RunReadiness {
   const paused = blockers.some((b) => b.area === 'pause');
   return {
     runnable: blockers.length === 0,
@@ -40,7 +43,9 @@ describe('projectChecklist (#874)', () => {
     const repo = c.items.find((i) => i.key === 'repo')!;
     expect(repo.href).toBe('/orgs/acme/projects/shop/settings#repository');
     expect(repo.reason).toBe('Connect a GitHub repo.');
-    expect(c.items.find((i) => i.key === 'dev_target')!.href).toBe('/orgs/acme/projects/shop/settings#deploy-targets');
+    expect(c.items.find((i) => i.key === 'dev_target')!.href).toBe(
+      '/orgs/acme/projects/shop/settings#deploy-targets',
+    );
     expect(c.items.find((i) => i.key === 'runner')!.href).toBe('/orgs/acme/settings/runner');
   });
 
@@ -65,7 +70,11 @@ describe('projectChecklist (#874)', () => {
       projectChecklist(
         readiness([
           { code: 'runs_paused_project', area: 'pause', message: 'runs paused for this project' },
-          { code: 'spend_limit_reached', area: 'spend', message: 'the org reached its monthly spend limit' },
+          {
+            code: 'spend_limit_reached',
+            area: 'spend',
+            message: 'the org reached its monthly spend limit',
+          },
         ]),
         opts,
       ),

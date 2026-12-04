@@ -450,7 +450,7 @@ describe('DockerDriver', () => {
     const events: any[] = [];
     const d = new DockerDriver({
       limits: { maxCpu: 2, maxMemoryMb: 2048, maxPids: 512, maxTimeoutMs: 60_000 },
-      logger: { info: () => {}, warn: (_m, meta) => events.push(meta), error: () => {} },
+      logger: { info: () => {}, warn: (fields) => events.push(fields), error: () => {} },
     });
     execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
     await d.start({

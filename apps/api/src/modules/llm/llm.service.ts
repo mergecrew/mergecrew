@@ -265,7 +265,11 @@ export class LlmService {
     if (input.validate) {
       const probe =
         input.kind === 'ollama' && providerModels.length === 0
-          ? { ok: false as const, error: 'No models were found at that endpoint. Pull a model on the Ollama server first.' }
+          ? {
+              ok: false as const,
+              error:
+                'No models were found at that endpoint. Pull a model on the Ollama server first.',
+            }
           : await this.testProvider(created.id, {
               // The kind's cheap model when it's declared: a one-token call.
               modelId: providerModels.find((m) => m === defaultProbeModel(input.kind)),
@@ -275,9 +279,13 @@ export class LlmService {
         // isn't left with a provider that looks configured but can't run.
         await this.prisma.withTenant(t.organizationId, async (tx) => {
           if (seededProfileId) {
-            await tx.llmProfile.deleteMany({ where: { id: seededProfileId, organizationId: t.organizationId } });
+            await tx.llmProfile.deleteMany({
+              where: { id: seededProfileId, organizationId: t.organizationId },
+            });
           }
-          await tx.llmProvider.deleteMany({ where: { id: created.id, organizationId: t.organizationId } });
+          await tx.llmProvider.deleteMany({
+            where: { id: created.id, organizationId: t.organizationId },
+          });
         });
         throw new ValidationError(`The provider didn't accept a test call: ${probe.error}`, {
           field: 'credentials',

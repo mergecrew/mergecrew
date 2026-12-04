@@ -37,11 +37,14 @@ const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null 
 const eventlogStub = {
   emit: async () => undefined,
 } as unknown as Eventlog;
-const orchestrator = env.when(() => new Orchestrator({
-  connection: conn,
-  eventlog: eventlogStub,
-  logger: pino({ level: 'silent' }),
-}));
+const orchestrator = env.when(
+  () =>
+    new Orchestrator({
+      connection: conn,
+      eventlog: eventlogStub,
+      logger: pino({ level: 'silent' }),
+    }),
+);
 
 interface Seed {
   organizationId: string;

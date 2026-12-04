@@ -313,13 +313,13 @@ services:
     # migrate service.
     command:
       [
-        "/app/packages/db/node_modules/.bin/prisma",
-        "migrate",
-        "deploy",
-        "--config",
-        "/app/packages/db/prisma.config.ts",
-        "--schema",
-        "/app/packages/db/prisma/schema.prisma",
+        '/app/packages/db/node_modules/.bin/prisma',
+        'migrate',
+        'deploy',
+        '--config',
+        '/app/packages/db/prisma.config.ts',
+        '--schema',
+        '/app/packages/db/prisma/schema.prisma',
       ]
 
   # Per-service `deploy.resources.limits` (#187). In non-swarm Compose v2

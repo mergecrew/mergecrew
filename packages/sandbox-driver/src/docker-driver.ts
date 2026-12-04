@@ -246,18 +246,21 @@ export class DockerDriver implements SandboxDriver {
     const containerId = result.stdout.toString().trim();
     this.workspaces.set(name, opts.workspacePath);
     this.sandboxes.set(name, { timeoutMs: resources.timeoutMs });
-    this.logger?.info({
-      event: 'sandbox.cold_start',
-      driver: 'docker',
-      runId: opts.runId,
-      projectId: opts.projectId,
-      organizationId: opts.organizationId,
-      containerId,
-      name,
-      image,
-      ociRuntime: this.ociRuntime,
-      durationMs,
-    }, 'sandbox started');
+    this.logger?.info(
+      {
+        event: 'sandbox.cold_start',
+        driver: 'docker',
+        runId: opts.runId,
+        projectId: opts.projectId,
+        organizationId: opts.organizationId,
+        containerId,
+        name,
+        image,
+        ociRuntime: this.ociRuntime,
+        durationMs,
+      },
+      'sandbox started',
+    );
 
     return {
       id: name,
@@ -354,14 +357,17 @@ export class DockerDriver implements SandboxDriver {
         // Inspect failed (container already removed, daemon hiccup) —
         // suspect signal is the best we can do; report as null.
       }
-      this.logger?.warn({
-        event: 'sandbox.oom_suspected',
-        driver: 'docker',
-        containerId: handle.id,
-        exitCode,
-        containerOomKilled,
-        cmd: opts.cmd,
-      }, 'sandbox OOM suspected');
+      this.logger?.warn(
+        {
+          event: 'sandbox.oom_suspected',
+          driver: 'docker',
+          containerId: handle.id,
+          exitCode,
+          containerOomKilled,
+          cmd: opts.cmd,
+        },
+        'sandbox OOM suspected',
+      );
     }
     const stdout = typeof result.stdout === 'string' ? result.stdout : '';
     const stderr = typeof result.stderr === 'string' ? result.stderr : '';
@@ -597,10 +603,13 @@ export class DockerDriver implements SandboxDriver {
       else if (verdict.reason === 'unknown_age') skippedUnknownAge += 1;
     }
     if (skippedUnknownAge > 0) {
-      this.logger?.warn({
-        event: 'runner.orphan_sweep_unknown_age',
-        count: skippedUnknownAge,
-      }, 'orphan sweep: kept sandbox containers whose finish time could not be read');
+      this.logger?.warn(
+        {
+          event: 'runner.orphan_sweep_unknown_age',
+          count: skippedUnknownAge,
+        },
+        'orphan sweep: kept sandbox containers whose finish time could not be read',
+      );
     }
 
     const toRemove = eligible.slice(0, maxRemovals);
@@ -617,21 +626,29 @@ export class DockerDriver implements SandboxDriver {
       if (rm.exitCode === 0) {
         removed += 1;
       } else {
-        this.logger?.warn({
-          event: 'runner.orphan_rm_failed',
-          name: c.name,
-          stderr: String(rm.stderr ?? '').trim().slice(0, 500),
-        }, 'orphan sweep: docker rm failed');
+        this.logger?.warn(
+          {
+            event: 'runner.orphan_rm_failed',
+            name: c.name,
+            stderr: String(rm.stderr ?? '')
+              .trim()
+              .slice(0, 500),
+          },
+          'orphan sweep: docker rm failed',
+        );
       }
     }
-    this.logger?.info({
-      event: 'runner.orphan_sweep',
-      candidates: eligible.length,
-      removed,
-      skippedRecent,
-      skippedUnknownAge: skippedUnknownAge || undefined,
-      cappedAt: toRemove.length < eligible.length ? maxRemovals : undefined,
-    }, 'orphan sweep complete');
+    this.logger?.info(
+      {
+        event: 'runner.orphan_sweep',
+        candidates: eligible.length,
+        removed,
+        skippedRecent,
+        skippedUnknownAge: skippedUnknownAge || undefined,
+        cappedAt: toRemove.length < eligible.length ? maxRemovals : undefined,
+      },
+      'orphan sweep complete',
+    );
     return { candidates: eligible.length, removed, skippedRecent };
   }
 

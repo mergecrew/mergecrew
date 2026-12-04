@@ -115,7 +115,9 @@ export function RunnerKindPicker({
                 <div className="font-medium">
                   {KIND_LABEL[k]}
                   {disabled && (
-                    <span className="ml-2 text-xs text-muted">(not available for this organization)</span>
+                    <span className="ml-2 text-xs text-muted">
+                      (not available for this organization)
+                    </span>
                   )}
                 </div>
                 <div className="text-xs text-zinc-500">{KIND_DESC[k]}</div>
@@ -125,20 +127,15 @@ export function RunnerKindPicker({
         })}
       </div>
 
-      <details
-        open={selectedKind === 'agent'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          Self-hosted runner setup
-        </summary>
+      <details open={selectedKind === 'agent'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">Self-hosted runner setup</summary>
         <div className="mt-2 space-y-3">
           <p>
             Run the Mergecrew runner container (<code>ghcr.io/mergecrew/runner-agent</code>, for
-            amd64 and arm64) on any host with Docker and outbound HTTPS — AWS EC2, GCP / Hetzner / Linode / DO VM,
-            on-prem, homelab, or even an existing GitHub Actions self-hosted runner
-            box. The agent pulls jobs over long-poll and executes them locally; the
-            deployment opens <strong>no inbound connection</strong> to your host.
+            amd64 and arm64) on any host with Docker and outbound HTTPS — AWS EC2, GCP / Hetzner /
+            Linode / DO VM, on-prem, homelab, or even an existing GitHub Actions self-hosted runner
+            box. The agent pulls jobs over long-poll and executes them locally; the deployment opens{' '}
+            <strong>no inbound connection</strong> to your host.
           </p>
 
           <div className="rounded border border-accent/30 bg-accent/5 p-2 text-ink">
@@ -190,8 +187,8 @@ export function RunnerKindPicker({
               </pre>
             </li>
             <li>
-              Within ~30 seconds the runner shows up under <strong>Enrolled agents</strong>{' '}
-              below with an <em>online</em> badge, and runs for this org can start.
+              Within ~30 seconds the runner shows up under <strong>Enrolled agents</strong> below
+              with an <em>online</em> badge, and runs for this org can start.
             </li>
           </ol>
 
@@ -222,13 +219,8 @@ export function RunnerKindPicker({
         </div>
       </details>
 
-      <details
-        open={selectedKind === 'fargate_byo'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          AWS Fargate setup
-        </summary>
+      <details open={selectedKind === 'fargate_byo'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">AWS Fargate setup</summary>
         <div className="mt-2 space-y-2">
           <label className="block">
             <span>AWS role ARN</span>
@@ -318,13 +310,8 @@ export function RunnerKindPicker({
         </div>
       </details>
 
-      <details
-        open={selectedKind === 'github_actions'}
-        className="text-xs text-zinc-500"
-      >
-        <summary className="cursor-pointer">
-          GitHub Actions setup
-        </summary>
+      <details open={selectedKind === 'github_actions'} className="text-xs text-zinc-500">
+        <summary className="cursor-pointer">GitHub Actions setup</summary>
         <div className="mt-2 space-y-2">
           <label className="block">
             <span>Repo (owner/repo)</span>

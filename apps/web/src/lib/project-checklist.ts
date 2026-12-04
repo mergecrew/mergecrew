@@ -23,7 +23,11 @@ const ITEMS: Array<{ key: ChecklistItemKey; title: string; cta: string }> = [
   { key: 'runner', title: 'Runner connected', cta: 'Connect a runner' },
   { key: 'llm', title: 'LLM provider ready', cta: 'Open Settings → LLM providers' },
   { key: 'repo', title: 'GitHub repository connected', cta: 'Open Project settings → Repository' },
-  { key: 'dev_target', title: 'Dev deploy target added', cta: 'Open Project settings → Deploy targets' },
+  {
+    key: 'dev_target',
+    title: 'Dev deploy target added',
+    cta: 'Open Project settings → Deploy targets',
+  },
   { key: 'lifecycle', title: 'Lifecycle saved', cta: 'Open the Lifecycle page' },
 ];
 
@@ -46,7 +50,8 @@ export function projectChecklist(
   opts: { orgSlug: string; projectSlug: string; hasRun: boolean },
 ): ProjectChecklist {
   if (!readiness || readiness.status === 'demo') return { kind: 'none' };
-  const blocking = (area: string): RunBlocker | undefined => readiness.blockers.find((b) => b.area === area);
+  const blocking = (area: string): RunBlocker | undefined =>
+    readiness.blockers.find((b) => b.area === area);
   const items: ChecklistItem[] = ITEMS.map(({ key, title, cta }) => {
     const b = blocking(key);
     return b

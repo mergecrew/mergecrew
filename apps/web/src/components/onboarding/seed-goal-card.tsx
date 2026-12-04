@@ -60,9 +60,8 @@ export function SeedGoalCard({
         <div className="space-y-1">
           <div className="font-medium">What should mergecrew work on first?</div>
           <p className="text-sm text-ink-2">
-            Give the agents a concrete first task — one paragraph is enough.
-            The agents scope it, implement it and test it, then open a pull
-            request for your review.
+            Give the agents a concrete first task — one paragraph is enough. The agents scope it,
+            implement it and test it, then open a pull request for your review.
           </p>
         </div>
         <label className="block">

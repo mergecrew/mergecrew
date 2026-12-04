@@ -39,11 +39,14 @@ const eventlog = {
   },
 } as unknown as Eventlog;
 
-const orchestrator = env.when(() => new Orchestrator({
-  connection: conn,
-  eventlog,
-  logger: pino({ level: 'silent' }),
-}));
+const orchestrator = env.when(
+  () =>
+    new Orchestrator({
+      connection: conn,
+      eventlog,
+      logger: pino({ level: 'silent' }),
+    }),
+);
 
 const AGENTS = {
   builder: { kind: 'Coder' },

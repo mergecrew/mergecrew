@@ -60,6 +60,7 @@ pnpm compose:up
 ```
 
 #### Upgrading the local Postgres to 18
+
 <a id="upgrading-the-local-postgres-to-18"></a>
 
 Compose moved from Postgres 16 to 18 (#898). The Postgres 18 images keep the cluster in a per-major directory (`PGDATA=/var/lib/postgresql/18/docker`), so the volume now mounts at `/var/lib/postgresql`, and it has a new name: `postgresql_data` instead of `postgres_data`. A checkout that ran the old compose file keeps its Postgres 16 data in the old volume, and nothing upgrades or deletes it. The first `compose:up` after the change starts an empty Postgres 18.

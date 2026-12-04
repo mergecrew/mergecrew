@@ -19,17 +19,24 @@ const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
 
 describe('DEFAULT_OLLAMA_MODEL', () => {
   it('is tool-capable, so planner, coder and reviewer steps can run on it', () => {
-    const caps = capabilitiesFor({ id: 'o', kind: 'ollama', endpoint: 'http://o', models: [] }, DEFAULT_OLLAMA_MODEL);
+    const caps = capabilitiesFor(
+      { id: 'o', kind: 'ollama', endpoint: 'http://o', models: [] },
+      DEFAULT_OLLAMA_MODEL,
+    );
     expect(caps.tools).toBe(true);
   });
 
   it('is the model the compose with-ollama profile pulls', () => {
-    const pulls = [...read('docker-compose.full.yml').matchAll(/ollama pull (\S+)/g)].map((m) => m[1]);
+    const pulls = [...read('docker-compose.full.yml').matchAll(/ollama pull (\S+)/g)].map(
+      (m) => m[1],
+    );
     expect(pulls).toEqual([DEFAULT_OLLAMA_MODEL]);
   });
 
   it('is the model pnpm bootstrap configures', () => {
-    expect(read('scripts/bootstrap.ts')).toMatch(new RegExp(`const OLLAMA_MODEL = '${DEFAULT_OLLAMA_MODEL}';`));
+    expect(read('scripts/bootstrap.ts')).toMatch(
+      new RegExp(`const OLLAMA_MODEL = '${DEFAULT_OLLAMA_MODEL}';`),
+    );
   });
 
   it('is the only Ollama model the README and quickstart docs tell you to pull', () => {
@@ -55,24 +62,41 @@ describe('normalizePreferenceOrder', () => {
   });
 
   it('converts the { providerId, modelId } objects older bootstrap scripts wrote', () => {
-    expect(normalizePreferenceOrder([{ providerId: 'p1', modelId: 'qwen3:4b' }])).toEqual(['p1/qwen3:4b']);
+    expect(normalizePreferenceOrder([{ providerId: 'p1', modelId: 'qwen3:4b' }])).toEqual([
+      'p1/qwen3:4b',
+    ]);
   });
 
   it('drops anything else', () => {
     expect(normalizePreferenceOrder(null)).toEqual([]);
     expect(normalizePreferenceOrder('p1/qwen3:4b')).toEqual([]);
-    expect(normalizePreferenceOrder(['no-slash', 3, null, { providerId: 'p1' }, { modelId: 'm' }])).toEqual([]);
+    expect(
+      normalizePreferenceOrder(['no-slash', 3, null, { providerId: 'p1' }, { modelId: 'm' }]),
+    ).toEqual([]);
   });
 
   it('a bootstrap-shaped profile resolves to the local model for a tool-using step', () => {
     const registry = new ProviderRegistry([
-      { id: 'local', kind: 'ollama', endpoint: 'http://ollama:11434', models: [DEFAULT_OLLAMA_MODEL] },
+      {
+        id: 'local',
+        kind: 'ollama',
+        endpoint: 'http://ollama:11434',
+        models: [DEFAULT_OLLAMA_MODEL],
+      },
     ]);
     const router = new CapabilityRouter(registry, new CircuitBreaker());
-    for (const stored of [[`local/${DEFAULT_OLLAMA_MODEL}`], [{ providerId: 'local', modelId: DEFAULT_OLLAMA_MODEL }]]) {
+    for (const stored of [
+      [`local/${DEFAULT_OLLAMA_MODEL}`],
+      [{ providerId: 'local', modelId: DEFAULT_OLLAMA_MODEL }],
+    ]) {
       const r = router.resolve({
         capability: { tools: true },
-        profile: { id: 'd', name: 'default', preferenceOrder: normalizePreferenceOrder(stored), capabilityRouting: {} },
+        profile: {
+          id: 'd',
+          name: 'default',
+          preferenceOrder: normalizePreferenceOrder(stored),
+          capabilityRouting: {},
+        },
         agentKind: 'Planner',
       });
       expect(r).toMatchObject({ providerId: 'local', modelId: DEFAULT_OLLAMA_MODEL });

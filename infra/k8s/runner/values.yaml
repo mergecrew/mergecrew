@@ -8,8 +8,8 @@ image:
   repository: ghcr.io/mergecrew/runner
   # Required, no default: a release tag or commit SHA, or set `digest`
   # (sha256:...) instead. A digest wins over a tag.
-  tag: ""
-  digest: ""
+  tag: ''
+  digest: ''
   pullPolicy: IfNotPresent
 
 # Replicas of the supervisor itself. Each one consumes from BullMQ
@@ -35,10 +35,10 @@ env:
   RUNNER_SANDBOX: "kubernetes"
   # When the supervisor runs inside the same cluster, use in-cluster auth.
   # Otherwise leave as `default` and mount a kubeconfig as a Secret.
-  RUNNER_K8S_AUTH: "in-cluster"
-  RUNNER_K8S_DEFAULT_IMAGE: "ghcr.io/mergecrew/runner-polyglot:lts"
-  RUNNER_HEALTH_PORT: "9091"
-  LOG_LEVEL: "info"
+  RUNNER_K8S_AUTH: 'in-cluster'
+  RUNNER_K8S_DEFAULT_IMAGE: 'ghcr.io/mergecrew/runner-polyglot:lts'
+  RUNNER_HEALTH_PORT: '9091'
+  LOG_LEVEL: 'info'
 
 # Connection secrets / config. Reference a pre-existing Secret instead
 # of inlining values so the chart works in both manual + GitOps flows.

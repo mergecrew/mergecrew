@@ -185,12 +185,15 @@ export class K8sDriver implements SandboxDriver {
     }
 
     this.records.set(id, { jobName, podName, namespace: this.namespace, policyName });
-    this.logger?.info({
-      runId: opts.runId,
-      jobName,
-      podName,
-      namespace: this.namespace,
-    }, 'k8s sandbox started');
+    this.logger?.info(
+      {
+        runId: opts.runId,
+        jobName,
+        podName,
+        namespace: this.namespace,
+      },
+      'k8s sandbox started',
+    );
 
     return { id, driver: this.name, workspacePath: CONTAINER_WORKSPACE };
   }

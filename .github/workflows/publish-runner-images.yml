@@ -6,7 +6,7 @@ name: Publish runner workspace images
 # images that run the BullMQ workers.
 #
 # Stacks (#558 + #567):
-#   runner-node       — Node 20
+#   runner-node       — Node 26
 #   runner-python     — Python 3.14 + uv + poetry + ruff + mypy + pytest
 #   runner-go         — Go 1.27 + golangci-lint v2
 #   runner-java       — Temurin 25 (LTS) + Maven + Gradle

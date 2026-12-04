@@ -13,24 +13,24 @@ image:
   pullPolicy: IfNotPresent
   api:
     repository: ghcr.io/mergecrew/api
-    tag: ""
-    digest: ""
+    tag: ''
+    digest: ''
   orchestrator:
     repository: ghcr.io/mergecrew/orchestrator
-    tag: ""
-    digest: ""
+    tag: ''
+    digest: ''
   runner:
     repository: ghcr.io/mergecrew/runner
-    tag: ""
-    digest: ""
+    tag: ''
+    digest: ''
   workerCron:
     repository: ghcr.io/mergecrew/worker-cron
-    tag: ""
-    digest: ""
+    tag: ''
+    digest: ''
   web:
     repository: ghcr.io/mergecrew/web
-    tag: ""
-    digest: ""
+    tag: ''
+    digest: ''
 
 # Replicas. Defaults are conservative — start at 1 of each and scale
 # up via the HPA below or override per-service explicitly. The runner

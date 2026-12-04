@@ -54,7 +54,10 @@ export function OnboardingChecklist({
             {wizardHref && (
               <>
                 {' '}
-                <Link href={wizardHref} className="text-ink underline-offset-[3px] hover:text-accent hover:underline">
+                <Link
+                  href={wizardHref}
+                  className="text-ink underline-offset-[3px] hover:text-accent hover:underline"
+                >
                   Continue the setup wizard →
                 </Link>
               </>
@@ -88,7 +91,10 @@ export function OnboardingChecklist({
               </div>
               {!item.done && item.reason && <div className="text-xs text-ink-2">{item.reason}</div>}
               {!item.done && item.href && (
-                <Link href={item.href} className="text-xs text-ink underline decoration-dotted hover:opacity-80">
+                <Link
+                  href={item.href}
+                  className="text-xs text-ink underline decoration-dotted hover:opacity-80"
+                >
                   {item.cta}
                 </Link>
               )}

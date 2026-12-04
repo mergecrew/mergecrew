@@ -95,6 +95,8 @@ const ALLOWLIST_UNDOCUMENTED = new Map([
   ['COMPOSE_PROJECT_NAME', 'platform: only sniffed to detect a compose deploy'],
   // Baked into an image, not an operator setting.
   ['MERGECREW_RUNNER_IMAGE_VARIANT', 'image: ENV in the slim runner Dockerfile target'],
+  // Set by the runner entrypoint for the environment handoff, not by the operator.
+  ['MERGECREW_ENV_FILE', 'internal: set by infra/docker/runner-entrypoint.sh'],
   // Alias of a documented key.
   ['AUTH_SECRET', 'alias: Auth.js name for NEXTAUTH_SECRET, which is documented'],
   // Legacy names read only to log that they are ignored.
@@ -108,7 +110,30 @@ const ALLOWLIST_UNDOCUMENTED = new Map([
 // Documented in .env.example but consumed outside the scanned sources
 // (and not detectable automatically).
 const ALLOWLIST_UNREAD = new Map([
-  ['NEXTAUTH_URL', 'read by the next-auth library itself, not by our code'],
+  [
+    'RUNNER_SANDBOX_MAX_PIDS',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
+  [
+    'RUNNER_SANDBOX_MAX_TIMEOUT',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
+  [
+    'RUNNER_SANDBOX_MAX_LIFETIME',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
+  [
+    'RUNNER_SANDBOX_MAX_DISK',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
+  [
+    'RUNNER_WORK_MIN_FREE_DISK',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
+  [
+    'RUNNER_SANDBOX_IMAGE_REGISTRIES',
+    'read through value(env, NAME) in apps/runner/src/sandbox-policy-env.ts',
+  ],
 ]);
 
 // --- Helpers --------------------------------------------------------
@@ -158,7 +183,11 @@ function scanJsFile(rel, into = runtimeReads) {
   }
   for (const m of src.matchAll(DESTRUCTURE)) {
     for (const part of m[1].split(',')) {
-      const key = part.trim().replace(/^\.\.\..*$/, '').split(/[:=]/)[0].trim();
+      const key = part
+        .trim()
+        .replace(/^\.\.\..*$/, '')
+        .split(/[:=]/)[0]
+        .trim();
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) add(into, key, rel);
     }
   }
@@ -225,7 +254,9 @@ exampleLines.forEach((line, i) => {
 // --- Compare --------------------------------------------------------
 
 const undocumented = [];
-for (const [key, files] of [...runtimeReads, ...composeReads].sort(([a], [b]) => a.localeCompare(b))) {
+for (const [key, files] of [...runtimeReads, ...composeReads].sort(([a], [b]) =>
+  a.localeCompare(b),
+)) {
   if (documented.has(key) || ALLOWLIST_UNDOCUMENTED.has(key)) continue;
   if (undocumented.some((u) => u.key === key)) continue;
   const all = new Set([...(runtimeReads.get(key) ?? []), ...(composeReads.get(key) ?? [])]);

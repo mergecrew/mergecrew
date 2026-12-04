@@ -180,6 +180,7 @@ for (const dir of nodeModulesDirs) {
   const bin = path.join(dir, '.bin');
   for (const name of drop) {
     const base = name.split('/').pop();
-    for (const shim of [base, `${base}.cmd`, `${base}.ps1`]) fs.rmSync(path.join(bin, shim), { force: true });
+    for (const shim of [base, `${base}.cmd`, `${base}.ps1`])
+      fs.rmSync(path.join(bin, shim), { force: true });
   }
 }

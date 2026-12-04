@@ -8,8 +8,8 @@ Decision rationale: [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.m
 
 Working end-to-end as of V2.ag (#772). Same architecture as the `agent` and `fargate_byo` profiles — the agent is the remote `SandboxDriver` for the step (see [`34-runner-agent.md`](34-runner-agent.md) for the protocol). The only difference is *how the agent gets started*:
 
-- `agent`         — you run `docker run ghcr.io/mergecrew/runner-agent:latest` yourself.
-- `fargate_byo`   — the deployment launches an ECS task in your AWS account.
+- `agent` — you run `docker run ghcr.io/mergecrew/runner-agent:latest` yourself.
+- `fargate_byo` — the deployment launches an ECS task in your AWS account.
 - `github_actions`— the deployment calls `workflow_dispatch` on your repo; GitHub launches the agent inside a GHA runner.
 
 ## What happens on dispatch

@@ -49,7 +49,7 @@ services:
     image: ghcr.io/mergecrew/runner-agent:latest
     restart: unless-stopped
     environment:
-      MERGECREW_AGENT_TOKEN: ${MERGECREW_AGENT_TOKEN}   # from Settings → Agent tokens
+      MERGECREW_AGENT_TOKEN: ${MERGECREW_AGENT_TOKEN} # from Settings → Agent tokens
       MERGECREW_API_URL: https://<your-mergecrew-url>
       MERGECREW_AGENT_NAME: build-box-1
       MERGECREW_AGENT_DRIVER: docker

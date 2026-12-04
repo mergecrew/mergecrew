@@ -15,7 +15,11 @@ export const RUNNER_AGENT_IMAGE = 'ghcr.io/mergecrew/runner-agent:latest';
  * The `docker run` command to start a self-hosted runner, with the token
  * left as a placeholder: the real one is shown once, on Agent tokens.
  */
-export function runnerAgentCommand(opts: { apiUrl: string; orgSlug: string; name?: string }): string {
+export function runnerAgentCommand(opts: {
+  apiUrl: string;
+  orgSlug: string;
+  name?: string;
+}): string {
   return [
     'docker run -d --restart unless-stopped \\',
     '  --name mergecrew-runner \\',

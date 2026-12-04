@@ -6,24 +6,24 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 ## Symptoms → page
 
-| Symptom | Where |
-|---|---|
-| `pnpm bootstrap` fails on a fresh install | [Bootstrap fails](#bootstrap-fails) |
-| Web returns 500 right after `docker compose up` | [Migrate didn't finish before app started](#migrate-race) |
-| `evals_last_ran_at column does not exist` in worker-cron logs | [Migration drift](#migration-drift) |
-| Provider credential decrypt errors after a deploy | [KMS_MASTER_KEY mismatch](#kms-mismatch) |
-| `Run now` hangs; runner logs show OOM | [Redis or runner OOM](#oom) |
-| Ollama path: agent steps fail "no LLM response" | [Ollama timeout / model not loaded](#ollama) |
-| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes) |
-| Need to rotate `KMS_MASTER_KEY` | [Rotate KMS](#rotate-kms) |
-| Need to backup the DB | [Backup + restore Postgres](#backup-postgres) |
-| Upgrade a host-installed Postgres 16 to 18 | [Upgrade Postgres](#upgrade-postgres) |
-| Migrating from Ollama to Anthropic mid-project | [Switch LLM provider](#switch-llm) |
-| Configure outbound email (digests, magic-link) | [Configure outbound email](#configure-email) |
-| Worker stuck, want to restart safely | [Restart a worker without losing in-flight runs](#safe-restart) |
-| Switch the runner to the docker sandbox driver | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker) |
-| Stand up a fresh deployment on a single Ubuntu host | [Deploy to an Ubuntu host](#deploy-ubuntu) |
-| Understand the Docker API proxy and what it enforces | [Docker socket security](37-runner-docker-sock-security.md) |
+| Symptom                                                         | Where                                                           |
+| --------------------------------------------------------------- | --------------------------------------------------------------- |
+| `pnpm bootstrap` fails on a fresh install                       | [Bootstrap fails](#bootstrap-fails)                             |
+| Web returns 500 right after `docker compose up`                 | [Migrate didn't finish before app started](#migrate-race)       |
+| `evals_last_ran_at column does not exist` in worker-cron logs   | [Migration drift](#migration-drift)                             |
+| Provider credential decrypt errors after a deploy               | [KMS_MASTER_KEY mismatch](#kms-mismatch)                        |
+| `Run now` hangs; runner logs show OOM                           | [Redis or runner OOM](#oom)                                     |
+| Ollama path: agent steps fail "no LLM response"                 | [Ollama timeout / model not loaded](#ollama)                    |
+| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes)                  |
+| Need to rotate `KMS_MASTER_KEY`                                 | [Rotate KMS](#rotate-kms)                                       |
+| Need to backup the DB                                           | [Backup + restore Postgres](#backup-postgres)                   |
+| Upgrade a host-installed Postgres 16 to 18                      | [Upgrade Postgres](#upgrade-postgres)                           |
+| Migrating from Ollama to Anthropic mid-project                  | [Switch LLM provider](#switch-llm)                              |
+| Configure outbound email (digests, magic-link)                  | [Configure outbound email](#configure-email)                    |
+| Worker stuck, want to restart safely                            | [Restart a worker without losing in-flight runs](#safe-restart) |
+| Switch the runner to the docker sandbox driver                  | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker)          |
+| Stand up a fresh deployment on a single Ubuntu host             | [Deploy to an Ubuntu host](#deploy-ubuntu)                      |
+| Understand the Docker API proxy and what it enforces            | [Docker socket security](37-runner-docker-sock-security.md)     |
 
 ---
 
@@ -131,6 +131,7 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 3. Host doesn't have enough RAM. `qwen3:4b` needs ~4GB; if the OS swaps, requests time out.
 
 **Recovery.**
+
 1. `docker compose exec ollama ollama list` — confirms the model is present. If not, `docker compose run --rm ollama-pull` or manually `docker compose exec ollama ollama pull qwen3:4b`.
 2. Bump the agent's `timeoutMs` in `mergecrew.yaml` if the model is slow on your hardware.
 3. Switch to a smaller model: edit the LLM profile's preference order in **Settings → LLM profiles** to use a smaller tool-capable model (for example `qwen3:1.7b`). Planner, coder and reviewer steps need tool use, so pick a model the catalog marks as tool-capable.
@@ -320,6 +321,7 @@ A standalone `docs/03-infrastructure/34-runner-agent.md` lands with [#766](https
 ## Recipes
 
 ### Deploy to an Ubuntu host
+
 <a id="deploy-ubuntu"></a>
 <a id="deploy-ec2"></a>
 
@@ -498,6 +500,7 @@ docker compose up -d
 **Status.** An in-place re-encrypt script is not yet shipped. Until it is, a rotation means "re-add every credential through the UI."
 
 ### Upgrade Postgres
+
 <a id="upgrade-postgres"></a>
 
 Mergecrew targets Postgres 18 (16 and 17 still work). Nothing in this repo upgrades a database for you: plan the upgrade, take a backup first, and keep it until the new cluster has run for a while.

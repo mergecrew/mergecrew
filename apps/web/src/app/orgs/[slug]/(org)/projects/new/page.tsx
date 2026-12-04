@@ -65,9 +65,9 @@ export default async function NewProjectPage({
         <p>
           To turn runs on, connect a GitHub repository and add a dev deploy target from the
           project&apos;s settings (<span className="font-mono text-ink-2">Repository</span> and{' '}
-          <span className="font-mono text-ink-2">Deploy targets</span>). The organization also
-          needs a runner and an LLM provider. The project overview lists whatever is still
-          missing and links to each one.
+          <span className="font-mono text-ink-2">Deploy targets</span>). The organization also needs
+          a runner and an LLM provider. The project overview lists whatever is still missing and
+          links to each one.
         </p>
       </div>
     </main>

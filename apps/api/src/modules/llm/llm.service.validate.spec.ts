@@ -26,7 +26,9 @@ function makeService() {
       deleteMany: async ({ where }: any) => ({ count: profiles.delete(where.id) ? 1 : 0 }),
     },
   };
-  const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
+  const prisma = {
+    withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx),
+  } as any;
   const tenant = { require: () => ({ organizationId: ORG_ID }) } as any;
   const crypto = { encrypt: (v: string) => new TextEncoder().encode(v) } as any;
   const svc = new LlmService(prisma, tenant, crypto);
@@ -39,7 +41,12 @@ describe('LlmService.createProvider validate (#871)', () => {
     const test = jest
       .spyOn(svc, 'testProvider')
       .mockResolvedValue({ ok: true, modelId: 'm', latencyMs: 10, reply: 'pong' });
-    await svc.createProvider({ kind: 'anthropic', label: 'a', apiKey: 'sk-ant-good', validate: true });
+    await svc.createProvider({
+      kind: 'anthropic',
+      label: 'a',
+      apiKey: 'sk-ant-good',
+      validate: true,
+    });
     expect(test).toHaveBeenCalledTimes(1);
     // Probes with the kind's cheap model, not the first (largest) default.
     expect(test.mock.calls[0]![1]).toEqual({ modelId: 'claude-haiku-5-5' });

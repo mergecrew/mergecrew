@@ -20,7 +20,7 @@ Theo can see the loop work before he sets anything up: the new-org screen offers
    - **Connect a repo**: install the Mergecrew GitHub App and pick the repo.
    - **Add a dev deploy target**: by default, the URL his existing CI/CD deploys to.
    - **Set the prod promotion strategy** ("decide later" counts).
-   Finished rows stay checked and can be reopened with **Change**. The project steps apply to his oldest non-demo project, which the wizard names.
+     Finished rows stay checked and can be reopened with **Change**. The project steps apply to his oldest non-demo project, which the wizard names.
 5. With every step done, the wizard asks **What should mergecrew work on first?** **Save and run** queues that task and starts the first run, and he watches its live timeline. Otherwise the schedule runs it on weekdays at 08:00, in the time zone set in the project's Schedule settings.
 
 New projects start on the full-roster lifecycle (`roster`: Discovery → PM → engineers → QA → SRE → observation). The Lifecycle page switches to one of the other stock templates (`generic-careful`, `nextjs-vercel`, `python-render`, `go-fly`) or a hand-written one.

@@ -87,12 +87,12 @@ Do this once, when few branches are open, as its own PR:
 
 To enable it on a fork or staging org, set these repo / org secrets:
 
-| Secret | Purpose |
-| --- | --- |
-| `MERGECREW_E2E_API_URL` | Base URL of the deployed API (e.g. `https://api.staging.mergecrew.dev`). |
-| `MERGECREW_E2E_API_KEY` | `mc_live_…` operator-role API key. |
-| `MERGECREW_E2E_ORG_SLUG` | Target organization slug. |
-| `MERGECREW_E2E_PROJECT_SLUG` | Target project slug. |
+| Secret                       | Purpose                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `MERGECREW_E2E_API_URL`      | Base URL of the deployed API (e.g. `https://api.staging.mergecrew.dev`). |
+| `MERGECREW_E2E_API_KEY`      | `mc_live_…` operator-role API key.                                       |
+| `MERGECREW_E2E_ORG_SLUG`     | Target organization slug.                                                |
+| `MERGECREW_E2E_PROJECT_SLUG` | Target project slug.                                                     |
 
 The deployed runner must run with `MERGECREW_AGENT_STUB=1` so the agent loop returns a deterministic completed step instead of calling an LLM. The stub lives at `packages/agent-runtime/src/loop.ts`.
 

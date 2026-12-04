@@ -41,7 +41,9 @@ const pubsub = {
   },
 };
 
-const orchestrator = env.when(() => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }), pubsub }));
+const orchestrator = env.when(
+  () => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }), pubsub }),
+);
 
 const orgIds: string[] = [];
 

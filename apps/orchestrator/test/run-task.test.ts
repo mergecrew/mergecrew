@@ -23,7 +23,9 @@ const TEST_PREFIX = `run-task-test-${Date.now()}`;
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
 const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 const eventlog = { emit: async () => {} } as unknown as Eventlog;
-const orchestrator = env.when(() => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) }));
+const orchestrator = env.when(
+  () => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) }),
+);
 
 interface Seed {
   organizationId: string;

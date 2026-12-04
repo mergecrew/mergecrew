@@ -8,7 +8,9 @@ jest.mock('../../common/run-readiness.js', () => ({
   orgRunReadiness: jest.fn(async () => readiness),
 }));
 
-function readinessWith(blockers: Array<Pick<RunBlocker, 'code' | 'area' | 'message'>>): RunReadiness {
+function readinessWith(
+  blockers: Array<Pick<RunBlocker, 'code' | 'area' | 'message'>>,
+): RunReadiness {
   return {
     runnable: blockers.length === 0,
     status: blockers.length === 0 ? 'active' : 'setup_incomplete',
@@ -115,12 +117,17 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
     ]);
     const llm = await step(makeService(null, { providers: 1 }), 'llm_provider');
     expect(llm.status).toBe('pending');
-    expect(llm.blocker).toEqual({ code: 'llm_no_routable_model', message: 'no LLM profile points at a model' });
+    expect(llm.blocker).toEqual({
+      code: 'llm_no_routable_model',
+      message: 'no LLM profile points at a model',
+    });
   });
 
   it('completes the LLM step with a provider and no LLM blocker', async () => {
     readiness = readinessWith([]);
-    expect((await step(makeService(null, { providers: 1 }), 'llm_provider')).status).toBe('complete');
+    expect((await step(makeService(null, { providers: 1 }), 'llm_provider')).status).toBe(
+      'complete',
+    );
     // No provider at all: pending, nothing to explain beyond the step itself.
     const none = await step(makeService(null, { providers: 0 }), 'llm_provider');
     expect(none.status).toBe('pending');
@@ -139,7 +146,9 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
   });
 
   it('completes the runner step once runs could use the runner', async () => {
-    readiness = readinessWith([{ code: 'llm_provider_missing', area: 'llm', message: 'add an LLM provider' }]);
+    readiness = readinessWith([
+      { code: 'llm_provider_missing', area: 'llm', message: 'add an LLM provider' },
+    ]);
     expect((await step(makeService(null), 'runner_profile')).status).toBe('complete');
   });
 
@@ -150,7 +159,10 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
 
   it('returns the project the project steps evaluate', async () => {
     readiness = readinessWith([]);
-    expect((await makeService({ slug: 'shop' }).onboarding('acme')).project).toEqual({ slug: 'shop', name: 'Shop' });
+    expect((await makeService({ slug: 'shop' }).onboarding('acme')).project).toEqual({
+      slug: 'shop',
+      name: 'Shop',
+    });
     expect((await makeService(null).onboarding('acme')).project).toBeNull();
   });
 });
@@ -158,6 +170,8 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
 describe('OrgService.onboarding step list (#875)', () => {
   it('returns the shared step list, in order, with its labels', async () => {
     const { steps } = await makeService(null).onboarding('acme');
-    expect(steps.map((s) => [s.key, s.label])).toEqual(ONBOARDING_STEPS.map((s) => [s.key, s.label]));
+    expect(steps.map((s) => [s.key, s.label])).toEqual(
+      ONBOARDING_STEPS.map((s) => [s.key, s.label]),
+    );
   });
 });

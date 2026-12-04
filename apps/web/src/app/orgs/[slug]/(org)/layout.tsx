@@ -36,9 +36,12 @@ export default async function OrgChromeLayout({
       const [orgRes, onboarding] = await Promise.all([
         api<OrgSummary>(`/v1/orgs/${slug}`, { session }),
         // Setup progress for the sidebar's "Setup" entry (#879).
-        api<{ steps: Array<{ status: string }>; complete: boolean }>(`/v1/orgs/${slug}/onboarding`, {
-          session,
-        }).catch(() => null),
+        api<{ steps: Array<{ status: string }>; complete: boolean }>(
+          `/v1/orgs/${slug}/onboarding`,
+          {
+            session,
+          },
+        ).catch(() => null),
       ]);
       org = orgRes;
       if (onboarding && !onboarding.complete) {

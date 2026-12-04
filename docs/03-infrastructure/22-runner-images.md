@@ -9,12 +9,12 @@ When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its
 
 ## Available images
 
-| Image | Stack | Source |
-| --- | --- | --- |
-| `ghcr.io/mergecrew/runner-node:26` | Node 26 (+ corepack, yarn classic) | `infra/images/runner-node/Dockerfile` |
-| `ghcr.io/mergecrew/runner-python:3.14` | Python 3.14 + uv + poetry + ruff + mypy + pytest + black | `infra/images/runner-python/Dockerfile` |
-| `ghcr.io/mergecrew/runner-go:1.27` | Go 1.27 + golangci-lint v2 | `infra/images/runner-go/Dockerfile` |
-| `ghcr.io/mergecrew/runner-java:25` | Temurin 25 (LTS) + Maven 3.10 + Gradle 9 | `infra/images/runner-java/Dockerfile` |
+| Image                                   | Stack                                                                                                                                             | Source                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ghcr.io/mergecrew/runner-node:26`      | Node 26 (+ corepack, yarn classic)                                                                                                                | `infra/images/runner-node/Dockerfile`     |
+| `ghcr.io/mergecrew/runner-python:3.14`  | Python 3.14 + uv + poetry + ruff + mypy + pytest + black                                                                                          | `infra/images/runner-python/Dockerfile`   |
+| `ghcr.io/mergecrew/runner-go:1.27`      | Go 1.27 + golangci-lint v2                                                                                                                        | `infra/images/runner-go/Dockerfile`       |
+| `ghcr.io/mergecrew/runner-java:25`      | Temurin 25 (LTS) + Maven 3.10 + Gradle 9                                                                                                          | `infra/images/runner-java/Dockerfile`     |
 | `ghcr.io/mergecrew/runner-polyglot:lts` | Node 26 + Python 3.13 (uv / poetry / ruff / mypy / pytest) + corepack + pnpm + yarn preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
 
 `runner-polyglot:lts` is the documented default image wherever one is needed and nothing more specific applies (`RUNNER_DEFAULT_IMAGE`, `RUNNER_K8S_DEFAULT_IMAGE`, the Kubernetes and Fargate examples). No runner image publishes a `:latest` tag.

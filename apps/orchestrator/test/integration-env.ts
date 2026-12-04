@@ -23,7 +23,8 @@ export interface IntegrationEnv {
 
 export function integrationEnv(needs: { db?: boolean; redis?: boolean }): IntegrationEnv {
   const ready =
-    (!needs.db || Boolean(process.env.DATABASE_URL)) && (!needs.redis || Boolean(process.env.REDIS_URL));
+    (!needs.db || Boolean(process.env.DATABASE_URL)) &&
+    (!needs.redis || Boolean(process.env.REDIS_URL));
   return {
     ready,
     describe: describe.skipIf(!ready) as typeof describe,

@@ -162,11 +162,14 @@ export class FargateDriver implements SandboxDriver {
     this.logger?.metric?.('fargate.cold_start_ms', coldStartMs, {
       runId: opts.runId,
     });
-    this.logger?.info({
-      runId: opts.runId,
-      taskArn,
-      coldStartMs,
-    }, 'fargate sandbox started');
+    this.logger?.info(
+      {
+        runId: opts.runId,
+        taskArn,
+        coldStartMs,
+      },
+      'fargate sandbox started',
+    );
 
     this.records.set(taskArn, { taskArn, startedAt });
     return {
