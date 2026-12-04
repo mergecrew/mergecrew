@@ -8,20 +8,28 @@ describe('imageVariantError', () => {
     }
   });
 
-  it('refuses process mode on the slim image, explicit or default', () => {
-    for (const RUNNER_SANDBOX of [undefined, '', '  ', 'process', 'PROCESS']) {
+  it('refuses explicit process mode on the slim image', () => {
+    for (const RUNNER_SANDBOX of ['process', 'PROCESS', ' process ']) {
       const err = imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim', RUNNER_SANDBOX });
       expect(err).toMatch(/slim runner image/);
       expect(err).toMatch(/RUNNER_SANDBOX=docker/);
     }
-    expect(imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim' })).toMatch(
-      /RUNNER_SANDBOX=process \(default\)/,
-    );
   });
 
-  it('allows container sandbox drivers on the slim image', () => {
-    for (const RUNNER_SANDBOX of ['docker', 'Docker', 'kubernetes', 'k8s', 'fargate']) {
-      expect(imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim', RUNNER_SANDBOX })).toBeNull();
+  it('allows container sandbox drivers on the slim image, including the docker default', () => {
+    for (const RUNNER_SANDBOX of [
+      undefined,
+      '',
+      '  ',
+      'docker',
+      'Docker',
+      'kubernetes',
+      'k8s',
+      'fargate',
+    ]) {
+      expect(
+        imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim', RUNNER_SANDBOX }),
+      ).toBeNull();
     }
   });
 

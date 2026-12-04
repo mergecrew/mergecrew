@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ProcessDriver } from '../src/process-driver.js';
-import { buildSandboxDriver } from '../src/factory.js';
+import { DEFAULT_SANDBOX_MODE, buildSandboxDriver, resolveSandboxMode } from '../src/factory.js';
 
 describe('ProcessDriver', () => {
   let workspace: string;
@@ -155,14 +155,23 @@ describe('ProcessDriver', () => {
 });
 
 describe('buildSandboxDriver', () => {
-  it('defaults to process driver', () => {
-    const d = buildSandboxDriver();
-    expect(d.name).toBe('process');
+  it('defaults to the docker driver', () => {
+    expect(DEFAULT_SANDBOX_MODE).toBe('docker');
+    expect(buildSandboxDriver().name).toBe('docker');
+    expect(buildSandboxDriver({ mode: '' }).name).toBe('docker');
+    expect(buildSandboxDriver({ mode: '  ' }).name).toBe('docker');
   });
 
-  it('returns process driver for empty / unset mode', () => {
-    expect(buildSandboxDriver({ mode: '' }).name).toBe('process');
+  it('returns the process driver only when asked for explicitly', () => {
+    expect(buildSandboxDriver({ mode: 'process' }).name).toBe('process');
     expect(buildSandboxDriver({ mode: 'PROCESS' }).name).toBe('process');
+  });
+
+  it('normalises sandbox mode values', () => {
+    expect(resolveSandboxMode(undefined)).toBe('docker');
+    expect(resolveSandboxMode(' Process ')).toBe('process');
+    expect(resolveSandboxMode('K8S')).toBe('kubernetes');
+    expect(resolveSandboxMode('firecracker')).toBe('firecracker');
   });
 
   it('returns docker driver when mode is docker', () => {
@@ -177,7 +186,7 @@ describe('buildSandboxDriver', () => {
   it('logs a warning when running in process mode and a logger is supplied', () => {
     const calls: string[] = [];
     const logger = { info: () => {}, warn: (msg: string) => { calls.push(msg); }, error: () => {} };
-    buildSandboxDriver({ logger });
+    buildSandboxDriver({ mode: 'process', logger });
     expect(calls.length).toBe(1);
     expect(calls[0]).toMatch(/UNSANDBOXED/);
   });

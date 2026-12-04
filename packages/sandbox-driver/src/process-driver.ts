@@ -20,14 +20,22 @@ export interface ProcessDriverOpts {
 }
 
 /**
- * The shipping-as-of-V0 execution model: spawn subprocesses directly
- * on the runner host. No filesystem namespace, no network namespace,
- * no resource caps beyond the per-exec timeout. Identical observable
- * behavior to today's `execa` calls in `packages/skills/src/stock/*.ts`
- * so that flipping `RUNNER_SANDBOX=process` (the default) is a no-op.
+ * LOCAL DEVELOPMENT ONLY. Spawns build / test subprocesses directly in
+ * the supervisor's own process tree: no filesystem namespace, no
+ * network namespace, no resource caps beyond the per-exec timeout.
  *
- * Use this driver only when the runner host is single-tenant or
- * disposable; multi-tenant production should use `docker` (#557).
+ * Selected only by an explicit `RUNNER_SANDBOX=process` (the default
+ * is `docker`). The runner refuses it when `NODE_ENV=production`
+ * unless `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1` is set (see
+ * apps/runner/src/sandbox-mode.ts).
+ *
+ * What it does protect: the child env is scrubbed (#561), and the
+ * runner container image hands its environment to the supervisor
+ * through a deleted file rather than the initial process environment
+ * (infra/docker/runner-entrypoint.sh), so a child cannot read the
+ * supervisor's secrets from `/proc/<pid>/environ`. Everything else the
+ * supervisor can reach (files, network, memory of same-uid processes
+ * on hosts that allow ptrace) a child can reach too.
  */
 export class ProcessDriver implements SandboxDriver {
   readonly name = 'process';

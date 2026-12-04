@@ -35,8 +35,10 @@ export {
   type WalkOpts,
 } from './safe-fs.js';
 export {
+  DEFAULT_SANDBOX_MODE,
   buildSandboxDriver,
   buildSandboxDriverAsync,
+  resolveSandboxMode,
   type SandboxFactoryOpts,
   type SandboxMode,
 } from './factory.js';

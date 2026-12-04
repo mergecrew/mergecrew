@@ -7,8 +7,8 @@
 # Two runtime targets:
 #
 #   runtime       (default, last stage) — full node:26-bookworm image.
-#                 With RUNNER_SANDBOX=process (the default, and what
-#                 docker-compose.full.yml uses) build/test steps run
+#                 With RUNNER_SANDBOX=process (local development only;
+#                 what docker-compose.full.yml uses) build/test steps run
 #                 inside this container, and they rely on the toolchain
 #                 that image ships (python3, make, gcc/g++, curl, wget,
 #                 openssh-client, git, ...).
@@ -123,7 +123,8 @@ WORKDIR /app/apps/runner
 ENTRYPOINT ["/usr/local/bin/runner-entrypoint.sh"]
 CMD ["node", "dist/main.js"]
 
-# Default target (last stage): the full image, which process mode needs.
+# Default target (last stage): the full image, which process mode
+# (local development) needs.
 FROM node:${NODE_VERSION} AS runtime
 WORKDIR /app
 # `docker` (below) is the CLI used by the DockerDriver when

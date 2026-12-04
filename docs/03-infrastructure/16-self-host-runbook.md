@@ -172,11 +172,13 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 > **Tenancy note.** `RUNNER_SANDBOX` now configures the **instance-builtin** runner profile only. It applies to orgs whose **UUID** is listed in `MERGECREW_TRUSTED_ORG_IDS` (or the implicit `MERGECREW_OWNER_ORG_ID`); other orgs default to the `none` profile and must bring their own runner. See [ADR-0006](../adrs/0006-trusted-org-gating.md) and [ADR-0008](../adrs/0008-default-profile-none.md).
 
-**Symptom.** Default install runs in *unsandboxed mode* — supervisor startup logs a multi-line banner with the title `UNSANDBOXED RUNNER MODE` and a warning. Build steps for every tenant execute on the supervisor host. Suitable for single-tenant self-hosters; unsuitable for multi-tenant.
+**Default.** `RUNNER_SANDBOX` defaults to `docker`: each step runs in its own container. The `process` driver runs build steps inside the supervisor itself, with no filesystem, network or resource isolation. It is for local development only (it is what `docker-compose.full.yml` uses for the local trial stack).
 
-**Cause.** `RUNNER_SANDBOX` defaults to `process` (the ProcessDriver) for two reasons: zero install dependencies (no Docker socket required on the supervisor host) and complete behavioral parity with the V0 runner. Operators flip it deliberately once they have the host setup ready.
+**Symptom.** The supervisor exits at startup with `RUNNER_SANDBOX=process ... is refused when NODE_ENV=production`, or `scripts/check-prod-env.sh` fails with the same message. Or, outside production, the startup log shows the `UNSANDBOXED RUNNER MODE` banner.
 
-**Recovery — flipping to docker.**
+**Cause.** `RUNNER_SANDBOX=process` is set. A production runner refuses it unless `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1` is set too. Only use that opt-in on a dedicated, single-tenant host that runs nothing you don't fully trust.
+
+**Recovery — running the docker driver.**
 
 If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to AWS EC2 (Amazon Linux 2023)](#deploy-ec2) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
 
@@ -187,11 +189,10 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
    sudo chown 1000:1000 /var/mergecrew/work
    ```
    Compose bind-mounts this at the same path inside the runner container so the sandbox `-v workspacePath:/workspace` source side is resolvable by the host daemon. Owner uid 1000 matches the `node` user that runs the supervisor.
-3. **Set the env.** Add to `.env`:
+3. **Set the env.** `RUNNER_SANDBOX` can stay unset (docker is the default); remove any `RUNNER_SANDBOX=process`. Optional settings in `.env`:
 
    ```sh
-   RUNNER_SANDBOX=docker
-   # optional:
+   RUNNER_SANDBOX=docker              # explicit; same as unset
    RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26
    RUNNER_OCI_RUNTIME=runsc           # gVisor; default 'runc' is fine for most
    RUNNER_DOCKER_BIN=podman           # for rootless/podman setups
@@ -200,7 +201,7 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
 
 4. **Restart the supervisor.** Startup log now shows `sandbox driver: docker (per-run container isolation enabled)` and the unsandboxed banner is gone. The orphan-sandbox sweeper (#831) also runs once on this restart, removing any `mergecrew-*` containers left behind by the previous process.
 5. **Run a smoke step.** The first per-tenant build run pulls the stock image (or the `runner.image` from `mergecrew.yaml`). First-time cold pull adds ~10s; subsequent runs reuse the cached image.
-6. **Optional: switch to the slim runner image.** Once builds run in sandbox containers, the runner container no longer needs its compilers and Python. `RUNNER_IMAGE_VARIANT=slim` in `.env` makes `docker-compose.prod.yml` use the `runtime-slim` target (about 1.1 GB smaller). See [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim). Rolling back to `process` mode requires unsetting it first; the slim runner refuses to start in process mode.
+6. **Optional: switch to the slim runner image.** Once builds run in sandbox containers, the runner container no longer needs its compilers and Python. `RUNNER_IMAGE_VARIANT=slim` in `.env` makes `docker-compose.prod.yml` use the `runtime-slim` target (about 1.1 GB smaller). See [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim). The slim runner refuses to start in process mode.
 
 > **Hardening.** Mounting `/var/run/docker.sock` into the supervisor gives that container root-equivalent access to the host. This is acceptable because the supervisor runs first-party code (no untrusted user code executes in-process), but read [Docker socket security](37-runner-docker-sock-security.md) for the threat model and opt-in mitigations (socket proxy, rootless docker, gVisor).
 
@@ -212,7 +213,7 @@ docker exec <container-id> printenv KMS_MASTER_KEY    # empty (env scrub, #561)
 docker exec <container-id> ip addr show               # --network none until Phase 4
 ```
 
-**Rollback.** Unset `RUNNER_SANDBOX` (or set to `process`) and restart the supervisor. No data migration needed; the workspaces and skill API are unchanged.
+**Process mode (local development).** Set `RUNNER_SANDBOX=process` only on a development machine. Even there, the runner image starts the supervisor with its secrets handed over through a file it deletes at boot (see `infra/docker/runner-entrypoint.sh`), so build steps can't read them from `/proc/<pid>/environ`, and the entrypoint never gives a process-mode runner access to a mounted Docker socket. Everything else the supervisor can reach, a build step can reach too.
 
 **Source.** `apps/runner/src/main.ts` builds the driver via `buildSandboxDriver()` from `RUNNER_SANDBOX`. Factory: `packages/sandbox-driver/src/factory.ts`. RFC: `docs/02-architecture/13-runner-isolation.md` § 7.
 
