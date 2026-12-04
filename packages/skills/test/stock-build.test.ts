@@ -55,7 +55,9 @@ describe('build.* skills with stack detection', () => {
     } finally {
       await cleanup();
     }
-  });
+    // One real exec of the package manager: ~4.5 s locally, slower on
+    // shared CI runners, so the 5 s default is too tight.
+  }, 30_000);
 
   it('throws clearly when sandbox driver is missing AND a command is configured', async () => {
     const { ctx, workspacePath, cleanup } = await makeSandbox();
