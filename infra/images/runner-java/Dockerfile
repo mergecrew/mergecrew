@@ -1,6 +1,6 @@
 # Per-run workspace image for Java stacks (#567).
 # Ships Temurin 25 (LTS) + Maven + Gradle so both major build systems work
-# out of the box. See docs/03-infrastructure/22-runner-images.md.
+# out of the box. See docs/runners.md#runner-workspace-images.
 
 ARG JDK_TAG=25.0.5.1_2-jdk-noble
 FROM eclipse-temurin:${JDK_TAG}

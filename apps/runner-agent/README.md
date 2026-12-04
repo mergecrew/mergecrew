@@ -15,9 +15,9 @@ What the agent holds and checks:
 - **Signed operations.** With each job the agent receives a per-step key. It runs only operations whose HMAC signature, step id and age check out, and each operation id once (`src/op-verifier.ts`). On `start` it always uses its own per-run directory and ignores host paths in the request.
 - **Nothing else.** No database access, no deployment encryption key, no LLM keys and no GitHub App private key. Model calls stay on the deployment.
 
-Protocol details: [docs/03-infrastructure/34-runner-agent.md § Protocol](../../docs/03-infrastructure/34-runner-agent.md#protocol-for-debugging). Where it fits: [runner isolation](../../docs/02-architecture/13-runner-isolation.md#bring-your-own-runners).
+Protocol details: [Runners § Protocol](../../docs/runners.md#protocol-for-debugging). Where it fits: [runner isolation](../../docs/internals/security.md#runner-isolation).
 
-Setup, Docker Compose and systemd examples, and troubleshooting: [docs/03-infrastructure/34-runner-agent.md](../../docs/03-infrastructure/34-runner-agent.md).
+Setup, Docker Compose and systemd examples, and troubleshooting: [docs/runners.md#bring-your-own-runner](../../docs/runners.md#bring-your-own-runner).
 
 ## Quickstart
 
@@ -72,11 +72,11 @@ Resolution order is **repeated `--token`** > `MERGECREW_AGENT_TOKENS` (csv) > le
 ### Recommended setup
 
 - **Outbound HTTPS only.** The agent makes no inbound connections; no port exposure needed.
-- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs. Socket access is root-equivalent on that host, so run the agent on a machine dedicated to builds; [Docker socket security](../../docs/03-infrastructure/37-runner-docker-sock-security.md) lists hardening options.
+- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs. Socket access is root-equivalent on that host, so run the agent on a machine dedicated to builds; [Docker socket security](../../docs/runners.md#docker-api-proxy) lists hardening options.
 
 ### Self-host: skip the agent
 
-If you're running Mergecrew locally (`docker compose -f docker-compose.full.yml up`), you don't need this image — your org is the deployment owner, the trusted-org gate places you in the `instance_builtin` profile, and the bundled supervisor runs work for you. See [`docs/03-infrastructure/16-self-host-runbook.md`](../../docs/03-infrastructure/16-self-host-runbook.md).
+If you're running Mergecrew locally (`docker compose -f docker-compose.full.yml up`), you don't need this image — your org is the deployment owner, the trusted-org gate places you in the `instance_builtin` profile, and the bundled supervisor runs work for you. See [`docs/self-hosting.md`](../../docs/self-hosting.md).
 
 ## Development
 

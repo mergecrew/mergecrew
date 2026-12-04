@@ -3,7 +3,7 @@ name: Publish runner-agent image
 # Builds and publishes the BYO runner *agent* image — the long-running
 # control-plane container that operators launch with
 #   docker run ghcr.io/mergecrew/runner-agent:latest --token … --api-url …
-# (see docs/03-infrastructure/34-runner-agent.md).
+# (see docs/runners.md#bring-your-own-runner).
 #
 # This is DISTINCT from `publish-runner-images.yml`, which builds the
 # per-run *workspace* stacks (runner-node, runner-python, …) that the

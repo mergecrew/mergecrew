@@ -209,7 +209,7 @@ export function RunnerKindPicker({
           <p>
             Full reference:{' '}
             <Link
-              href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
+              href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#bring-your-own-runner"
               className="text-accent underline-offset-[3px] hover:underline"
             >
               Self-hosted runner guide
@@ -291,7 +291,7 @@ export function RunnerKindPicker({
                   Replace <code>&lt;deployment-aws-account-id&gt;</code> with the
                   operator&apos;s AWS account ID. See{' '}
                   <Link
-                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/35-runner-fargate-byo.md"
+                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#byo-fargate"
                     className="text-accent underline-offset-[3px] hover:underline"
                   >
                     35-runner-fargate-byo.md
@@ -359,7 +359,7 @@ export function RunnerKindPicker({
             <code>mergecrewApiUrl</code> as inputs. The workflow runs{' '}
             <code>mergecrew/runner-agent</code> with those inputs as env. See{' '}
             <Link
-              href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/36-runner-github-actions.md"
+              href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#github-actions-runner"
               className="text-accent underline-offset-[3px] hover:underline"
             >
               36-runner-github-actions.md

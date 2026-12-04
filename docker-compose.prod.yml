@@ -3,7 +3,7 @@
 # host.docker.internal; the host reverse-proxies to web:3000 and api:4000 via
 # the localhost port bindings below.
 # Usage: ./scripts/deploy.sh on the VM (builds the images there). Deploys are
-# manual; see docs/03-infrastructure/19-vm-deploy.md.
+# manual; see docs/self-hosting.md#deploy-on-a-single-host.
 #
 # Environment layout
 # ------------------
@@ -57,7 +57,7 @@
 # an internal network: `docker-policy` checks container creates and
 # image pulls against the sandbox policy, then `docker-proxy` (the only
 # holder of the Docker socket) allows the API paths the driver uses. See
-# docs/03-infrastructure/37-runner-docker-sock-security.md.
+# docs/runners.md#docker-api-proxy.
 
 x-logging: &logging
   driver: json-file
@@ -560,7 +560,7 @@ services:
   #   slim   target `runtime-slim`, tag `<tag>-slim`: no build toolchain,
   #          about half the size. Needs a container sandbox driver (the
   #          default docker); the runner refuses process mode with it.
-  #          See docs/03-infrastructure/22-runner-images.md.
+  #          See docs/runners.md#runner-workspace-images.
   runner:
     build:
       context: .
@@ -790,7 +790,7 @@ services:
   # permitted queries upstream. Sandboxes that join the egress
   # network get their /etc/resolv.conf pointed here via the
   # driver's --dns flag (set RUNNER_DNS_RESOLVER=<this container's
-  # IP> in .env). See docs/03-infrastructure/23-runner-network-policy.md.
+  # IP> in .env). See docs/runners.md#network-egress.
   #
   # Opt in by uncommenting this block AND the `egress` network
   # definition below, then run `sudo bash scripts/provision-egress-network.sh`.

@@ -207,7 +207,7 @@ function KindRow({
               . See the{' '}
               <a
                 className="underline"
-                href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/06-deploy-targets-cookbook.md"
+                href="https://github.com/mergecrew/mergecrew/blob/main/docs/connect-repo.md#deploy-targets"
                 target="_blank"
                 rel="noreferrer"
               >

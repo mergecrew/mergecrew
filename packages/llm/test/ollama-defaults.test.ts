@@ -42,9 +42,10 @@ describe('DEFAULT_OLLAMA_MODEL', () => {
   it('is the only Ollama model the README and quickstart docs tell you to pull', () => {
     for (const doc of [
       'README.md',
-      'docs/00-quickstart.md',
-      'docs/03-infrastructure/01-overview.md',
-      'docs/03-infrastructure/16-self-host-runbook.md',
+      'docs/getting-started.md',
+      'docs/development.md',
+      'docs/llm-providers.md',
+      'docs/self-hosting.md',
     ]) {
       for (const m of read(doc).matchAll(/ollama pull ([\w.:-]+)/g)) {
         expect(`${doc}: ${m[1]}`).toBe(`${doc}: ${DEFAULT_OLLAMA_MODEL}`);

@@ -32,7 +32,7 @@ if [ "${EUID:-$(id -u)}" -ne 0 ]; then
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "docker CLI not found; install it first (see docs/03-infrastructure/16-self-host-runbook.md)" >&2
+  echo "docker CLI not found; install it first (see docs/self-hosting.md)" >&2
   exit 1
 fi
 

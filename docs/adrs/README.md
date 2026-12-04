@@ -4,7 +4,7 @@ This directory captures load-bearing architecture decisions in [Michael Nygard's
 
 ## Why ADRs
 
-Long-lived projects accumulate decisions that look arbitrary five minutes after a contributor joins ("why long-poll and not WebSockets?"). An ADR is the cheapest way to record _why_ — once, in one place, in a form that survives team turnover. Design docs under `docs/02-architecture/` describe how the system works _now_; ADRs describe _why we chose this shape over the alternatives_.
+Long-lived projects accumulate decisions that look arbitrary five minutes after a contributor joins ("why long-poll and not WebSockets?"). An ADR is the cheapest way to record _why_ — once, in one place, in a form that survives team turnover. Design docs under `docs/internals/architecture.md` describe how the system works _now_; ADRs describe _why we chose this shape over the alternatives_.
 
 ## Format
 
@@ -21,7 +21,7 @@ Front-matter:
 - **Consequences:** good and bad effects. Be honest.
 - **Alternatives considered:** what was rejected and why.
 
-Keep each ADR short — one page is the goal, two is the limit. If you need more, you probably need a design doc under `docs/02-architecture/` and an ADR that points at it.
+Keep each ADR short — one page is the goal, two is the limit. If you need more, you probably need a design doc under `docs/internals/architecture.md` and an ADR that points at it.
 
 ## Index
 

@@ -160,7 +160,7 @@ export function RiskScoreForm({
         )}
         <span className="ml-auto" />
         <a
-          href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/11-risk-score-gate.md"
+          href="https://github.com/mergecrew/mergecrew/blob/main/docs/guardrails.md#risk-score-gate"
           target="_blank"
           rel="noreferrer"
           className="text-xs text-muted text-accent underline-offset-[3px] hover:underline hover:text-zinc-700 dark:hover:text-muted-2"

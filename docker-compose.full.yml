@@ -26,7 +26,7 @@ services:
     # is new (`postgresql_data`): a Postgres 16 volume (`postgres_data`)
     # is left as it was and never upgraded in place. To carry data over,
     # see "Upgrading the local Postgres to 18" in
-    # docs/03-infrastructure/01-overview.md.
+    # docs/self-hosting.md.
     image: pgvector/pgvector:0.8.7-pg18-trixie
     container_name: mergecrew-postgres
     environment:
@@ -187,8 +187,7 @@ services:
         # (ADR-0006). Only listed org UUIDs may use `instance_builtin` —
         # everyone else must BYO. Plus the implicit owner org id below.
         # (The old *_SLUG variables are ignored.)
-        # See docs/03-infrastructure/16-self-host-runbook.md § Trust an
-        # org for the instance-builtin runner profile.
+        # See docs/self-hosting.md#trust-an-org-for-the-built-in-runner.
         MERGECREW_TRUSTED_ORG_IDS: '${MERGECREW_TRUSTED_ORG_IDS:-}'
         # Defaults to the seeded `demo` org's fixed id (DEMO_ORG_ID in
         # packages/db/src/demo-org-seed.ts) so this trial stack can run

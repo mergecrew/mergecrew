@@ -60,7 +60,7 @@ We will run our own policy proxy (option A) as the runner's only route to Docker
 
 ## Alternatives considered
 
-- **Authorization plugin (B).** The same policy work, written in Rego instead of next to the driver, plus host-level installation, and it gates every client of the daemon. Its failure mode stops deploys. A good fit for hosts shared with other workloads; [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) shows how to add one on top.
+- **Authorization plugin (B).** The same policy work, written in Rego instead of next to the driver, plus host-level installation, and it gates every client of the daemon. Its failure mode stops deploys. A good fit for hosts shared with other workloads; [Docker socket security](../runners.md#docker-api-proxy) shows how to add one on top.
 - **Rootless Docker (C).** Strong host protection, but it doesn't check what is asked for, and it changes networking and host setup for the whole stack. It combines with this design and stays documented as an option.
 - **Replace `docker-proxy` with the policy proxy.** One container fewer, but the policy proxy would then hold the socket. Keeping the off-the-shelf path proxy as the only socket holder gives two independent layers, so a gap in one is covered by the other.
 - **Rebuild the body from the parsed `docker create` flags in the driver.** That is the driver check we already have; it runs inside the runner.
@@ -69,4 +69,4 @@ We will run our own policy proxy (option A) as the runner's only route to Docker
 
 - `apps/docker-policy-proxy`, `infra/docker/Dockerfile.docker-policy-proxy`, the `docker-policy` service and `docker-upstream` network in `docker-compose.prod.yml`.
 - `packages/sandbox-driver/src/sandbox-settings.ts` (shared settings) and `packages/sandbox-driver/test/docker-proxy-policy.spec.ts` (wiring).
-- [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) describes the setup.
+- [Docker socket security](../runners.md#docker-api-proxy) describes the setup.

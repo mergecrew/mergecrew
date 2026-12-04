@@ -78,7 +78,7 @@ export interface FargateDriverOpts {
   /**
    * Default image when SandboxStartOpts.image is empty. Should be the
    * runner-polyglot image baked with the SSM agent (see
-   * docs/03-infrastructure/26-runner-fargate.md § Image contract).
+   * docs/runners.md#fargate).
    */
   defaultImage?: string;
   /**

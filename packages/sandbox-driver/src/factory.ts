@@ -151,7 +151,7 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
             '│                                                                   │',
             '│  Unset RUNNER_SANDBOX (default: docker) for per-run containers.   │',
             '│  Production refuses this mode; see                                │',
-            '│    docs/03-infrastructure/16-self-host-runbook.md                 │',
+            '│    docs/self-hosting.md                 │',
             '└───────────────────────────────────────────────────────────────────┘',
             '',
           ].join('\n'),

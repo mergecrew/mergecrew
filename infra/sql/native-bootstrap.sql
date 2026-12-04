@@ -1,5 +1,5 @@
 -- Mergecrew bootstrap for a host-installed PostgreSQL (single-VM deploy,
--- docs/03-infrastructure/19-vm-deploy.md). Run as a superuser, e.g.:
+-- docs/self-hosting.md#deploy-on-a-single-host). Run as a superuser, e.g.:
 --
 --   sudo -u postgres psql -f infra/sql/native-bootstrap.sql
 --   sudo -u postgres psql -v db_name=mergecrew -f infra/sql/native-bootstrap.sql

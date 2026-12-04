@@ -16,7 +16,7 @@
 # DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
 # MERGECREW_STEP_CREDENTIAL_KEY signs the runner's per-step credentials.
 #
-# See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
+# See infra/sql/README.md and docs/self-hosting.md#deploy-on-a-single-host.
 
 set -euo pipefail
 

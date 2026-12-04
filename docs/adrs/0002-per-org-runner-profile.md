@@ -26,7 +26,7 @@ The orchestrator reads the profile at dispatch time and routes the step accordin
 
 - New first-class concept (`runner_profile`) in the data model, with RLS like every other tenant table.
 - Existing single-org deployments are unaffected: the migration in #761 backfills every existing org to `instance_builtin`, and the supervisor's behavior with `RUNNER_SANDBOX` is unchanged for those orgs.
-- The global env becomes scoped — it no longer describes "the runner" but "the instance-builtin runner." `docs/02-architecture/13-runner-isolation.md` will note this.
+- The global env becomes scoped — it no longer describes "the runner" but "the instance-builtin runner." `docs/internals/security.md#runner-isolation` will note this.
 - Future runner kinds (k8s-byo, firecracker, etc.) are just new enum values, not new global envs.
 
 ## Alternatives considered

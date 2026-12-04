@@ -54,7 +54,7 @@ Missing optional secrets cause the chart to render `optional: true` on those `se
 ## What you get
 
 - **Five Deployments**: api, orchestrator, runner, worker-cron, web. Each pinned to its own image repo + tag.
-- **Liveness + readiness probes** on each pod, pointing at `/healthz` (cheap) and `/readyz` (checks db/redis where applicable). See [`docs/03-infrastructure/01-overview.md`](../../../docs/03-infrastructure/01-overview.md) for endpoint contracts.
+- **Liveness + readiness probes** on each pod, pointing at `/healthz` (cheap) and `/readyz` (checks db/redis where applicable). See [`docs/self-hosting.md`](../../../docs/self-hosting.md) for endpoint contracts.
 - **Resource requests + limits** per service. Defaults are conservative; runner gets the most CPU/mem because it's the workhorse.
 - **Pod + container SecurityContext** — runAsNonRoot, drop ALL capabilities, no privilege escalation. `readOnlyRootFilesystem` is intentionally not set because Prisma occasionally writes engine binaries into node_modules at start.
 - **Two Services** (api ClusterIP :4000, web ClusterIP :3000). Bring your own Ingress.

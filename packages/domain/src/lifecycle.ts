@@ -55,7 +55,7 @@ export type BudgetSpec = z.infer<typeof BudgetSpec>;
  * runner evaluates it right before the step would start, against the
  * run branch diffed with the base branch. No match: the step completes
  * as skipped with the reason, makes no model call, and a Reviewer-kind
- * agent counts as approving. See docs/03-infrastructure/18-multi-agent.md.
+ * agent counts as approving. See docs/concepts.md#agents-and-roles.
  */
 export const RunWhenDef = z
   .object({
@@ -184,7 +184,7 @@ export type RunnerSetupConfig = z.infer<typeof RunnerSetupConfig>;
  * a docker network configured to drop all outbound except to these
  * hostnames. When unset, the driver uses `--network none` (the safe
  * baseline — no outbound at all). See
- * docs/03-infrastructure/23-runner-network-policy.md for the operator
+ * docs/runners.md#network-egress for the operator
  * setup that backs the allowlist.
  */
 export const RunnerEgressConfig = z.object({
@@ -201,7 +201,7 @@ export const RunnerConfig = z.object({
   /**
    * OCI image ref the docker SandboxDriver pulls and launches. When
    * absent, the driver falls back to its `defaultImage` (RUNNER_DEFAULT_IMAGE
-   * env, or the hard-coded fallback). See docs/03-infrastructure/22-runner-images.md.
+   * env, or the hard-coded fallback). See docs/runners.md#runner-workspace-images.
    */
   image: z.string().min(1).optional(),
   resources: RunnerResources.optional(),

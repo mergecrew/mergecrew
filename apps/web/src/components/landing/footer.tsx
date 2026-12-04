@@ -9,7 +9,7 @@ const COLS = [
       { href: '#loop', label: 'The loop' },
       { href: '#surfaces', label: 'Surfaces' },
       {
-        href: 'https://github.com/mergecrew/mergecrew/tree/main/docs/01-design',
+        href: 'https://github.com/mergecrew/mergecrew/blob/main/docs/concepts.md#the-lifecycle-and-mergecrewyaml',
         label: 'Lifecycle templates',
       },
     ],
@@ -18,15 +18,15 @@ const COLS = [
     h: 'Engineering',
     links: [
       {
-        href: 'https://github.com/mergecrew/mergecrew/tree/main/docs/02-architecture',
+        href: 'https://github.com/mergecrew/mergecrew/blob/main/docs/internals/architecture.md',
         label: 'Architecture',
       },
       {
-        href: 'https://github.com/mergecrew/mergecrew/blob/main/docs/openapi.json',
-        label: 'Spec set',
+        href: 'https://github.com/mergecrew/mergecrew/blob/main/docs/README.md',
+        label: 'Docs',
       },
       {
-        href: 'https://github.com/mergecrew/mergecrew/tree/main/docs/03-infrastructure',
+        href: 'https://github.com/mergecrew/mergecrew/blob/main/docs/connect-repo.md#deploy-targets',
         label: 'Deploy cookbook',
       },
       { href: 'https://github.com/mergecrew/mergecrew/tree/main/sdks', label: 'Adapters SDK' },
