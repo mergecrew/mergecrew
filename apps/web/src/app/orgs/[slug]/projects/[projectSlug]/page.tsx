@@ -11,10 +11,18 @@ import type { PromoteRunSnapshot } from './settings/settings-actions';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { SpendLimitBanner, type SpendLimitState } from '@/components/spend-limit-banner';
 import { RunNowDialog } from '@/components/run-now-dialog';
 import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
 import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
+import {
+  blockerHref,
+  projectStatusTile,
+  runNowDisabledReason,
+  sentence,
+  type RunReadiness,
+} from '@/lib/run-readiness';
 
 type Project = {
   id: string;
@@ -31,6 +39,8 @@ type Project = {
   runsPausedAt?: string | null;
   runsPauseReason?: string | null;
   runsPausedByUserId?: string | null;
+  /** Whether runs can start, and why not. Drives the status, Run now, and the sidebar. */
+  readiness?: RunReadiness | null;
 };
 
 type Run = {
@@ -69,7 +79,7 @@ export default async function ProjectOverview({
   const { slug, projectSlug } = await params;
   const session = await requireSession();
 
-  const [project, runsRes, changesetsRes, approvalsRes, schedule, orgOnboardingRes, digestRes, orgRes] =
+  const [project, runsRes, changesetsRes, approvalsRes, schedule, orgOnboardingRes, digestRes, orgRes, spendLimitRes] =
     await Promise.all([
       apiOr404<Project>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
       safe(() =>
@@ -118,6 +128,8 @@ export default async function ProjectOverview({
           { session },
         ),
       ),
+      // Org monthly spend limit (#888): banner when it's reached.
+      safe(() => api<SpendLimitState>(`/v1/orgs/${slug}/spend-cap`, { session })),
     ]);
 
   const runs = runsRes?.items ?? [];
@@ -133,9 +145,21 @@ export default async function ProjectOverview({
   const hasCompletedRun = runs.some((r) => r.status === 'done');
   const runsPaused = Boolean(project.runsPausedAt);
   const orgPaused = Boolean(orgRes?.runsPausedAt);
-  const isPaused = !hasRepo || !hasDevTarget || runsPaused || orgPaused;
+  const readiness = project.readiness ?? null;
+  // One readiness check (API) drives Run now, the Status tile and the
+  // sidebar, so they agree. Without it, fail closed.
+  const runnable = readiness?.runnable ?? false;
+  const runBlockedReason = readiness ? runNowDisabledReason(readiness) : 'Run status is unavailable right now.';
+  const statusTile = projectStatusTile(readiness, schedule);
   const isDemo = Boolean(project.demo);
   const orgWizardComplete = orgOnboardingRes?.complete ?? false;
+  // What else stops runs (runner, LLM, ...). The onboarding checklist
+  // already lists repo, dev target and lifecycle when it's shown.
+  const checklistCodes = orgWizardComplete ? new Set(['repo_not_connected', 'dev_target_missing', 'lifecycle_missing']) : new Set<string>();
+  const setupBlockers =
+    readiness?.status === 'setup_incomplete'
+      ? readiness.blockers.filter((b) => b.area !== 'pause' && !checklistCodes.has(b.code))
+      : [];
 
   // Bind the server actions to this project's slug pair so the client
   // component doesn't need to know either.
@@ -225,21 +249,13 @@ export default async function ProjectOverview({
                 resumeAction={resumeRunsActionBound}
               />
             )}
-            {!isDemo && !isPaused && <RunNowDialog slug={slug} projectSlug={projectSlug} size="sm" />}
+            {!isDemo && runnable && <RunNowDialog slug={slug} projectSlug={projectSlug} size="sm" />}
             {!isDemo && (
               <RunNowForm
                 orgSlug={slug}
                 projectSlug={projectSlug}
-                disabled={isPaused}
-                disabledReason={
-                  orgPaused
-                    ? `Org-wide pause active${orgRes?.runsPauseReason ? `: ${orgRes.runsPauseReason}` : ''}`
-                    : runsPaused
-                    ? `Runs paused${project.runsPauseReason ? `: ${project.runsPauseReason}` : ''}`
-                    : !hasRepo
-                    ? 'Connect a GitHub repo to enable runs'
-                    : 'Add a dev deploy target to enable runs'
-                }
+                disabled={!runnable}
+                disabledReason={runBlockedReason ?? undefined}
               />
             )}
           </>
@@ -280,7 +296,7 @@ export default async function ProjectOverview({
             projectSlug={projectSlug}
             hasRepo={hasRepo}
             hasDevTarget={hasDevTarget}
-            hasLifecycle={true}
+            hasLifecycle={!readiness?.blockers.some((b) => b.code === 'lifecycle_missing')}
             hasCompletedRun={hasCompletedRun}
             lastSkippedAt={schedule?.lastSkippedAt ?? null}
           />
@@ -307,6 +323,34 @@ export default async function ProjectOverview({
               </LinkButton>
             </div>
           </div>
+        )}
+
+        <SpendLimitBanner slug={slug} spendLimit={spendLimitRes} />
+
+        {!isDemo && setupBlockers.length > 0 && (
+          <Card className="p-5" data-testid="setup-blockers">
+            <div className="text-[14px] font-medium">Runs can’t start yet</div>
+            <p className="mt-1 text-[12.5px] text-muted">
+              Finish setting up to enable scheduled runs and Run now.
+            </p>
+            <ul className="mt-3 list-none space-y-2 p-0">
+              {setupBlockers.map((b) => {
+                const href = blockerHref(b.code, slug, projectSlug);
+                return (
+                  <li key={b.code} className="flex items-start gap-2 text-[13px]">
+                    <span aria-hidden className="mt-[7px] h-[6px] w-[6px] shrink-0 rounded-full bg-energy" />
+                    {href ? (
+                      <Link href={href} className="text-ink underline-offset-[3px] hover:text-accent hover:underline">
+                        {sentence(b.message)}
+                      </Link>
+                    ) : (
+                      <span>{sentence(b.message)}</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
         )}
 
         {runsPaused && !orgPaused && (
@@ -383,10 +427,10 @@ export default async function ProjectOverview({
           />
           <Tile
             k="Status"
-            v={isPaused ? 'paused' : 'active'}
-            n={isPaused ? 'Resume in actions above' : 'Schedule armed'}
-            accent={!isPaused}
-            energy={isPaused}
+            v={statusTile.value}
+            n={statusTile.note}
+            accent={statusTile.tone === 'accent'}
+            energy={statusTile.tone === 'energy'}
           />
         </section>
 

@@ -3,10 +3,33 @@ jest.mock('@mergecrew/adapters-vcs', () => ({
   createBoundGitHubProvider: jest.fn(),
 }));
 
-import { ValidationError } from '@mergecrew/domain';
+import { RunNotReadyError, ValidationError } from '@mergecrew/domain';
 import { RunService } from './run.service';
 
 const ORG_ID = '00000000-0000-0000-0000-0000000000a1';
+
+/** What the run readiness check reads besides the project: a checked-in runner and a usable LLM. */
+function readyTables(org: { runsPausedAt: Date | null; runsPauseReason: string | null }, llm = true) {
+  return {
+    organization: { findUnique: async () => org },
+    runnerAgent: { count: async () => 1 },
+    llmProvider: {
+      findMany: async () =>
+        llm
+          ? [
+              {
+                id: 'prov',
+                kind: 'anthropic',
+                endpoint: null,
+                credentialCiphertext: new Uint8Array([1]),
+                capabilityOverrides: { models: ['m'] },
+              },
+            ]
+          : [],
+    },
+    llmProfile: { findMany: async () => (llm ? [{ preferenceOrder: ['prov/m'] }] : []) },
+  };
+}
 const INTENT_ID = '00000000-0000-0000-0000-0000000000c1';
 
 function makeService(intent: { id: string; body: string; status: string } | null) {
@@ -14,17 +37,29 @@ function makeService(intent: { id: string; body: string; status: string } | null
   const intentFindFirst = jest.fn(async (_args: any) => intent);
   const add = jest.fn(async () => undefined);
   const tx = {
+    ...readyTables({ runsPausedAt: null, runsPauseReason: null }),
     project: {
       findFirst: async () => ({
         id: 'p1',
+        demo: false,
         runsPausedAt: null,
         runsPauseReason: null,
         organization: { runsPausedAt: null, runsPauseReason: null },
         connectedRepo: { id: 'r1' },
         deployTargets: [{ kind: 'dev' }],
+        lifecycles: [{ id: 'lc1' }],
       }),
     },
     runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+    organization: {
+      findUnique: async () => ({
+        runsPausedAt: null,
+        runsPauseReason: null,
+        monthlySpendCapUsd: null,
+        monthlySpendCapDisabledAt: null,
+      }),
+    },
+    llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: 0 } }) },
     lifecycle: { findFirst: async () => ({ id: 'lc1' }) },
     intentInboxItem: { findFirst: intentFindFirst },
     dailyRun: { create },
@@ -93,6 +128,9 @@ describe('RunService.runNow with options', () => {
       graphProfile?: string;
       projectPaused?: boolean;
       orgPaused?: boolean;
+      llm?: boolean;
+      spendLimitUsd?: number;
+      monthToDateUsd?: number;
     } = {},
   ) {
     const queue = opts.queue ?? QUEUE;
@@ -100,20 +138,34 @@ describe('RunService.runNow with options', () => {
     const create = jest.fn(async (args: any) => ({ id: `run-${++n}`, ...args.data }));
     const taskCreate = jest.fn(async (args: any) => ({ id: 'task-new', body: args.data.body }));
     const add = jest.fn(async (..._args: unknown[]) => undefined);
+    const orgPause = { runsPausedAt: opts.orgPaused ? new Date() : null, runsPauseReason: null };
     const tx = {
+      ...readyTables(orgPause, opts.llm ?? true),
       project: {
         findFirst: async () => ({
           id: 'p1',
+          demo: false,
+          lifecycles: [{ id: 'lc1' }],
           graphProfile: opts.graphProfile ?? 'careful',
           graphYaml: null,
           runsPausedAt: opts.projectPaused ? new Date() : null,
           runsPauseReason: opts.projectPaused ? 'tuning prompts' : null,
-          organization: { runsPausedAt: opts.orgPaused ? new Date() : null, runsPauseReason: null },
+          organization: orgPause,
           connectedRepo: { id: 'r1' },
           deployTargets: [{ kind: 'dev' }],
         }),
       },
       runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+      // One org row for both checks: readiness reads the pause, the
+      // spend limit reads the cap.
+      organization: {
+        findUnique: async () => ({
+          ...orgPause,
+          monthlySpendCapUsd: opts.spendLimitUsd ?? null,
+          monthlySpendCapDisabledAt: null,
+        }),
+      },
+      llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: opts.monthToDateUsd ?? 0 } }) },
       lifecycle: {
         findFirst: async () => ({
           id: 'lc1',
@@ -243,12 +295,51 @@ describe('RunService.runNow with options', () => {
     await expect(org.svc.runNow('widgets', { next: 1 })).rejects.toThrow('runs paused org-wide');
     expect(project.create).not.toHaveBeenCalled();
     expect(org.create).not.toHaveBeenCalled();
+    expect(project.add).not.toHaveBeenCalled();
+    expect(org.add).not.toHaveBeenCalled();
+  });
+
+  it('refuses with 409 RUN_NOT_READY and every blocker when no LLM provider is configured', async () => {
+    const { svc, create, add } = makeOptionsService({ llm: false, projectPaused: true });
+    const err = await svc.runNow('widgets', { next: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RunNotReadyError);
+    expect(err).toMatchObject({
+      code: 'RUN_NOT_READY',
+      httpStatus: 409,
+      // The pause comes first; the missing LLM is still reported.
+      message: 'runs paused for this project: tuning prompts',
+      details: {
+        status: 'paused',
+        blockers: [
+          expect.objectContaining({ code: 'runs_paused_project' }),
+          expect.objectContaining({ code: 'llm_provider_missing', area: 'llm' }),
+        ],
+      },
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start once the org reached its monthly spend limit ($100 by default), and says why', async () => {
+    const atDefault = makeOptionsService({ monthToDateUsd: 100 });
+    await expect(atDefault.svc.runNow('widgets', { next: 1 })).rejects.toThrow(
+      /reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)/,
+    );
+    expect(atDefault.create).not.toHaveBeenCalled();
+    expect((await atDefault.svc.runNowOptions('widgets')).blockedReason).toMatch(/monthly spend limit/);
+
+    // Under the limit, or a higher limit the org set: runs start.
+    const under = makeOptionsService({ monthToDateUsd: 99.5 });
+    await expect(under.svc.runNow('widgets', { next: 1 })).resolves.toBeDefined();
+    const raised = makeOptionsService({ monthToDateUsd: 150, spendLimitUsd: 300 });
+    await expect(raised.svc.runNow('widgets', { next: 1 })).resolves.toBeDefined();
   });
 
   it('the dialog options list the queue, profiles, plan-only support and the pause reason', async () => {
     const { svc } = makeOptionsService({ projectPaused: true });
     const opts = await svc.runNowOptions('widgets');
     expect(opts.blockedReason).toBe('runs paused for this project: tuning prompts');
+    expect(opts.blockers.map((b) => b.code)).toEqual(['runs_paused_project']);
     expect(opts.queued.map((q) => q.title)).toEqual([
       'Add a CSV export',
       'Compare queue libraries',

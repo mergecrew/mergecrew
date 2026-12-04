@@ -1,7 +1,7 @@
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
-import { withTenant } from '@mergecrew/db';
+import { ORG_SPEND_LIMIT_REACHED, orgSpendLimitStatus, spendLimitReachedMessage, withTenant } from '@mergecrew/db';
 import { RUN_CANCEL_CHANNEL, type Eventlog, type RunCancelMessage } from '@mergecrew/eventlog';
 import type { GraphDefinition, MergecrewConfig } from '@mergecrew/domain';
 import {
@@ -335,6 +335,48 @@ export class Orchestrator {
       return;
     }
 
+    // Org monthly spend limit (#888, $100 unless the org set its own or
+    // turned it off). Run now and the cron tick check first; this catches
+    // a queued run that comes due after the limit was reached.
+    const spendLimit = await withTenant(organizationId, (tx) => orgSpendLimitStatus(tx, organizationId));
+    if (spendLimit.reached) {
+      const message = spendLimitReachedMessage(spendLimit);
+      this.deps.logger.warn(
+        { projectId, projectSlug: project.slug, limitUsd: spendLimit.limitUsd },
+        'run.due aborted: org monthly spend limit reached',
+      );
+      if (data.runId) {
+        const prior = await withTenant(organizationId, (tx) =>
+          tx.dailyRun.findUnique({ where: { id: data.runId! }, select: { metadata: true } }),
+        );
+        await withTenant(organizationId, (tx) =>
+          tx.dailyRun.update({
+            where: { id: data.runId! },
+            data: {
+              status: 'cancelled',
+              finishedAt: new Date(),
+              metadata: {
+                ...((prior?.metadata ?? {}) as Record<string, unknown>),
+                manual: !!data.manual,
+                cancelReason: ORG_SPEND_LIMIT_REACHED,
+                cancelDetail: message,
+              } as any,
+            },
+          }),
+        );
+        await this.deps.eventlog.emit({
+          organizationId,
+          projectId,
+          dailyRunId: data.runId,
+          type: 'RUN_CANCELLED',
+          actor: { kind: 'system' },
+          payload: { reason: ORG_SPEND_LIMIT_REACHED, detail: message },
+        });
+        await this.cancelRestOfBatch(organizationId, projectId, data.runId, ORG_SPEND_LIMIT_REACHED);
+      }
+      return;
+    }
+
     // Pull the project's mergecrew.yaml from its repo and persist a new
     // Lifecycle version if it changed. Best-effort — failures fall through
     // to whatever lifecycle version is already in the DB. Done AFTER the
@@ -648,7 +690,7 @@ export class Orchestrator {
     organizationId: string,
     projectId: string,
     runId: string,
-    reason: 'paused' | 'batch_cancelled',
+    reason: 'paused' | 'batch_cancelled' | typeof ORG_SPEND_LIMIT_REACHED,
   ): Promise<void> {
     const run = await withTenant(organizationId, (tx) =>
       tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
@@ -1402,12 +1444,15 @@ export class Orchestrator {
     }
     if (
       outcome.kind === 'budget_exhausted' &&
-      (outcome.reason ?? '').startsWith(RUN_BUDGET_EXHAUSTED)
+      ((outcome.reason ?? '').startsWith(RUN_BUDGET_EXHAUSTED) ||
+        (outcome.reason ?? '').startsWith(ORG_SPEND_LIMIT_REACHED))
     ) {
-      // The run's budget profile capped the whole run (per-task budget
-      // profiles). Stop here instead of advancing: the runner already
-      // persisted the transcript and closed any PR the run opened.
-      await this.failRunForBudget(organizationId, projectId, runId, workflowRunId, stepId, outcome.reason!);
+      // The whole run hit a cap: its own (budget profile / Run now cap)
+      // or the org's monthly spend limit (#888). Stop here instead of
+      // advancing: the runner already persisted the transcript and
+      // closed any PR the run opened.
+      const kind = outcome.reason!.startsWith(ORG_SPEND_LIMIT_REACHED) ? ORG_SPEND_LIMIT_REACHED : RUN_BUDGET_EXHAUSTED;
+      await this.failRunForBudget(organizationId, projectId, runId, workflowRunId, stepId, outcome.reason!, kind);
       return;
     }
     if (outcome.kind === 'failed' || outcome.kind === 'budget_exhausted' || outcome.kind === 'cancelled') {
@@ -1683,7 +1728,8 @@ export class Orchestrator {
   }
 
   /**
-   * Whole-run budget cap reached (budget profiles). Marks the step,
+   * Whole-run budget cap reached (budget profiles, Run now cap) or the
+   * org's monthly spend limit (`kind`). Marks the step,
    * its workflow run and the daily run failed with the reason, emits
    * RUN_FAILED, and queues the usual run-terminal workspace cleanup.
    * The run never reaches `maybeAdvanceWorkflow`, so no further agent
@@ -1696,6 +1742,7 @@ export class Orchestrator {
     workflowRunId: string,
     stepId: string,
     reason: string,
+    kind: typeof RUN_BUDGET_EXHAUSTED | typeof ORG_SPEND_LIMIT_REACHED = RUN_BUDGET_EXHAUSTED,
   ) {
     const now = new Date();
     await withTenant(organizationId, async (tx) => {
@@ -1714,7 +1761,7 @@ export class Orchestrator {
         data: {
           status: 'failed',
           finishedAt: now,
-          metadata: { ...metadata, failureReason: RUN_BUDGET_EXHAUSTED, failureDetail: reason } as any,
+          metadata: { ...metadata, failureReason: kind, failureDetail: reason } as any,
         },
       });
     });
@@ -1734,9 +1781,9 @@ export class Orchestrator {
       workflowRunId,
       type: 'RUN_FAILED',
       actor: { kind: 'system' },
-      payload: { reason: RUN_BUDGET_EXHAUSTED, detail: reason },
+      payload: { reason: kind, detail: reason },
     });
-    this.deps.logger.info({ runId, stepId, reason }, 'run stopped: whole-run budget reached');
+    this.deps.logger.info({ runId, stepId, reason }, 'run stopped: whole-run budget or org spend limit reached');
     await this.workspaceCleanupQueue
       .add('cleanup', { runId }, { removeOnComplete: 1000, removeOnFail: 1000 })
       .catch((err) =>

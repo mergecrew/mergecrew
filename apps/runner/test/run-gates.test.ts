@@ -24,6 +24,7 @@ import {
   allApplicableReviewersApproved,
   changedPathsForRun,
   closeRunChangesetsForBudget,
+  loadOrgSpendLimit,
   loadRunOptions,
   loadRunSpend,
   resolveRunBudgetProfile,
@@ -191,6 +192,7 @@ afterAll(async () => {
     await prisma.connectedRepo.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.intentInboxItem.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.modelTurn.deleteMany({ where: { organizationId: id } }).catch(() => {});
+    await prisma.llmInvocation.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.agentStep.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.workflowRun.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.dailyRun.deleteMany({ where: { organizationId: id } }).catch(() => {});
@@ -406,7 +408,9 @@ describe.skipIf(!hasDb)('budget profiles', () => {
     await step(s, 'coder', 'Coder', { usd: [2.5] });
     const spent = await loadRunSpend(s.organizationId, s.runId);
     expect(spent.usd).toBeCloseTo(4.0, 6);
-    expect(spent.tokens).toBe(3 * 1150);
+    // New tokens per turn: 1000 uncached input + 100 output; the 50
+    // cache-read tokens aren't counted again (#888).
+    expect(spent.tokens).toBe(3 * 1100);
     expect(runBudgetReached({ usd: 4 }, spent)).toBe(true);
 
     await prisma.changeset.create({
@@ -436,6 +440,77 @@ describe.skipIf(!hasDb)('budget profiles', () => {
     const cs = await prisma.changeset.findFirst({ where: { dailyRunId: s.runId } });
     expect(cs?.status).toBe('blocked');
     expect(cs?.blockedReason).toMatchObject({ kind: 'run_budget_exhausted', prClosed: true });
+  });
+});
+
+describe.skipIf(!hasDb)('org monthly spend limit', () => {
+  async function invocation(s: Seed, usd: number, occurredAt = new Date()) {
+    await prisma.llmInvocation.create({
+      data: {
+        organizationId: s.organizationId,
+        projectId: s.projectId,
+        runId: s.runId,
+        providerId: s.providerId,
+        modelId: 'claude-sonnet-5',
+        inputTokens: 10,
+        outputTokens: 10,
+        latencyMs: 1,
+        usdEstimate: usd,
+        occurredAt,
+      },
+    });
+  }
+
+  it('an org that set nothing has the $100 default, counted from the 1st (UTC)', async () => {
+    const s = await seed('org-limit-default');
+    const now = new Date();
+    // Spend from last month doesn't count.
+    await invocation(s, 500, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) - 1000));
+    await invocation(s, 60);
+    let limit = await loadOrgSpendLimit(s.organizationId);
+    expect(limit).toMatchObject({ limitUsd: 100, source: 'default', monthToDateUsd: 60, reached: false });
+    await invocation(s, 40);
+    limit = await loadOrgSpendLimit(s.organizationId);
+    expect(limit).toMatchObject({ monthToDateUsd: 100, remainingUsd: 0, reached: true });
+  });
+
+  it('a custom limit applies, and only turning it off removes it', async () => {
+    const s = await seed('org-limit-custom');
+    await invocation(s, 30);
+    await prisma.organization.update({ where: { id: s.organizationId }, data: { monthlySpendCapUsd: 25 } });
+    expect(await loadOrgSpendLimit(s.organizationId)).toMatchObject({ limitUsd: 25, source: 'custom', reached: true });
+    await prisma.organization.update({
+      where: { id: s.organizationId },
+      data: { monthlySpendCapDisabledAt: new Date() },
+    });
+    expect(await loadOrgSpendLimit(s.organizationId)).toMatchObject({ limitUsd: null, source: 'off', reached: false });
+  });
+
+  it('closes what the run opened with the spend-limit reason', async () => {
+    const s = await seed('org-limit-close');
+    await prisma.changeset.create({
+      data: {
+        id: `cs-${s.runId.slice(0, 8)}`,
+        organizationId: s.organizationId,
+        projectId: s.projectId,
+        dailyRunId: s.runId,
+        workflowRunId: s.workflowRunId,
+        title: 'feat: thing',
+        branch: `mergecrew/${s.runId}`,
+        status: 'proposed',
+      },
+    });
+    const closed = await closeRunChangesetsForBudget({
+      ...s,
+      vcs: undefined,
+      reason: 'org_spend_limit_reached: monthly spend limit reached',
+      eventlog,
+      logger,
+      kind: 'org_spend_limit_reached',
+    });
+    expect(closed).toEqual([]);
+    const cs = await prisma.changeset.findFirst({ where: { dailyRunId: s.runId } });
+    expect(cs?.blockedReason).toMatchObject({ kind: 'org_spend_limit_reached', prClosed: false });
   });
 });
 

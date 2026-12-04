@@ -11,6 +11,7 @@ import { LocalTime } from '@/components/local-time';
 import { NewTaskForm } from './new-task-form';
 import { CancelTaskButton } from './cancel-task-button';
 import { RunNowDialog } from '@/components/run-now-dialog';
+import { runNowDisabledReason, type RunReadiness } from '@/lib/run-readiness';
 
 type Project = {
   name: string;
@@ -18,6 +19,8 @@ type Project = {
   connectedRepo?: { repoFullName: string } | null;
   deployTargets?: Array<{ kind: 'dev' | 'staging' | 'prod' }>;
   runsPausedAt?: string | null;
+  /** Whether runs can start, and why not (the same check as the overview's Run now). */
+  readiness?: RunReadiness | null;
 };
 
 type Task = {
@@ -51,12 +54,11 @@ export default async function TasksPage({
   const session = await requireSession();
   const base = `/v1/orgs/${slug}/projects/${projectSlug}`;
 
-  const [project, tasksRes, options, canWrite, org] = await Promise.all([
+  const [project, tasksRes, options, canWrite] = await Promise.all([
     apiOr404<Project>(base, { session }),
     api<{ items: Task[] }>(`${base}/intent-inbox`, { session }).catch(() => null),
     api<Options>(`${base}/intent-inbox/options`, { session }).catch(() => null),
     hasRole(slug, session, 'operator'),
-    api<{ runsPausedAt?: string | null }>(`/v1/orgs/${slug}`, { session }).catch(() => null),
   ]);
 
   const tasks = tasksRes?.items ?? [];
@@ -65,17 +67,9 @@ export default async function TasksPage({
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const history = tasks.filter((t) => t.status !== 'queued').slice(0, HISTORY_LIMIT);
 
-  const hasRepo = Boolean(project.connectedRepo);
-  const hasDevTarget = (project.deployTargets ?? []).some((d) => d.kind === 'dev');
-  const runNowBlockedReason = org?.runsPausedAt
-    ? 'Runs are paused for the whole organization.'
-    : project.runsPausedAt
-      ? 'Runs are paused for this project.'
-      : !hasRepo
-        ? 'Connect a GitHub repository to run.'
-        : !hasDevTarget
-          ? 'Add a dev deploy target to run.'
-          : null;
+  const runNowBlockedReason = project.readiness
+    ? runNowDisabledReason(project.readiness)
+    : 'Run status is unavailable right now.';
   const pickerRepo = options?.repo && options.repo.provider === 'github' ? options.repo.repoFullName : null;
 
   return (

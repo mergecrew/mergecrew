@@ -79,11 +79,17 @@ model Organization {
   defaultGatePolicyId      String?   @map("default_gate_policy_id") @db.Uuid
   /// Hard daily spend cap across all LLM providers. NULL = unlimited.
   dailyBudgetUsd           Decimal?  @map("daily_budget_usd") @db.Decimal(10, 2)
-  /// Hard monthly spend cap across all LLM providers (#282). NULL = unlimited.
-  /// Enforced calendar-month (UTC) at agent-step pre-flight: a run that would
-  /// push month-to-date past the cap is rejected with reason `cap_exceeded`
-  /// rather than truncated mid-step.
+  /// Monthly spend limit across all LLM providers (#282, #888), calendar
+  /// month in UTC. NULL = the default limit ($100, `DEFAULT_MONTHLY_SPEND_LIMIT_USD`
+  /// in packages/db/src/org-spend-limit.ts), not unlimited. Turning the
+  /// limit off is a separate, deliberate setting: `monthlySpendCapDisabledAt`.
+  /// Reaching it stops new runs from starting and stops in-flight runs
+  /// before their next model call.
   monthlySpendCapUsd       Decimal?  @map("monthly_spend_cap_usd") @db.Decimal(10, 2)
+  /// When an admin turned the monthly spend limit off (#888). Non-null =
+  /// no monthly limit; `monthlySpendCapUsd` is kept for when it's turned
+  /// back on.
+  monthlySpendCapDisabledAt DateTime? @map("monthly_spend_cap_disabled_at") @db.Timestamptz(6)
   /// Nightly eval auto-run (#303). Off by default — each run costs a few
   /// dollars at typical profile pricing. When true, worker-cron picks the
   /// org up once daily and runs the full fixture corpus against the org's

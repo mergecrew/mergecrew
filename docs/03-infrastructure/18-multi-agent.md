@@ -12,7 +12,7 @@ This page covers when to pick which profile, how the agents hand off, how to wri
 | **coder** | Full edit surface (read/write, shell, git ops) | `planMarkdown` + repo state + optional `reviewerFeedback` | A changeset diff |
 | **reviewer** | Read-only | `planMarkdown` + the coder's diff | `VERDICT: approve` or `VERDICT: request_changes` with structured reasoning |
 
-The planner's tool surface is **defensively** filtered to read-only at the runtime level (see [`packages/agent-runtime/src/loop.ts`](../../packages/agent-runtime/src/loop.ts) — `PLANNER_AGENT_KIND` branch). Even if a misconfigured lifecycle YAML binds a write skill to a planner-kind agent, the model never sees the tool. Same for the reviewer.
+The planner's tool surface is **defensively** filtered to read-only at the runtime level. Even if a misconfigured lifecycle YAML binds a write skill to a planner-kind agent, the model never sees the tool. Same for the reviewer. See [Tools by agent kind](#tools-by-agent-kind).
 
 The coder gets a smaller context than V1's monolithic agent — it doesn't carry the planner's transcript, just the plan markdown. That saves tokens on the most expensive step. Coder steps that touch files outside the plan's "Files to touch" emit an `AGENT_DECISION` event with `kind: out_of_scope_edit`; the reviewer reads those as a hint and tends to flip to `request_changes` even before its LLM call.
 
@@ -310,6 +310,45 @@ the shape. Prior spend is counted per agent (the step's `agentRef`), so
 two agents of the same kind (a reviewer and a specialist reviewer) each
 have their own run budget. A [budget profile](#budget-profiles-per-task-budgets)
 can override both fields for one run and add a whole-run cap.
+
+## Tools by agent kind
+
+An agent receives the skills its lifecycle entry lists under `skills:`, filtered by its kind. One table in [`packages/domain/src/agent-tool-policy.ts`](../../packages/domain/src/agent-tool-policy.ts) drives both the runtime filter and lifecycle validation, so they can't disagree.
+
+| Kind | Receives |
+|---|---|
+| Planner, Reviewer, Discovery, PM | `read` skills only |
+| QA | `read` skills, plus `build.run_install` |
+| Observation, DesignReviewer, BugTriage | `read` skills, plus `tracker.create_issue` |
+| Coder, BackendEngineer, FrontendEngineer, SRE, custom kinds | every skill they are bound to |
+| DocWriter | every skill it is bound to, but file writes and commits are limited to docs: `docs/**`, `doc/**`, `**/docs/**`, `**/*.md`, `**/*.mdx`, `**/*.rst`, `**/*.adoc` |
+
+The restricted kinds (the first three rows) also get the deploy probes `web.smoke_check`, `web.screenshot_url` and `web.lighthouse`, `web.fetch_url` when it is bound with `config.maxUses`, and `web.search` (a provider tool). Issues filed with `tracker.create_issue` always get the proposed label, are capped per run and are deduplicated (see [Issues as the backlog](38-issues-backlog.md)). No restricted kind gets `memory.store`: those agents read untrusted content, and memory is read back by later runs without review.
+
+**Validation warns, it doesn't reject.** When a lifecycle binds a skill the agent's kind will never receive (or a skill name that doesn't exist), the YAML editor shows a warning on that line, the save response lists it under `warnings`, and the runner logs it when the step starts. The lifecycle still saves and runs; the flagged skill just never reaches the model.
+
+## Loop limits
+
+Two per-step limits stop a runaway agent before its budget does:
+
+- `maxStepsPerRun`: model turns in one agent step (despite the name, it is per step).
+- `maxToolCallsPerStep`: tool calls across those turns.
+
+An agent that doesn't set them gets **16 turns and 40 tool calls**. The default lifecycle sets them explicitly:
+
+| Agent | Turns | Tool calls |
+|---|---|---|
+| discovery | 8 | 16 |
+| pm | 6 | 12 |
+| backend_engineer, frontend_engineer | 30 | 80 |
+| qa | 10 | 16 |
+| sre | 20 | 30 (each `deploy.status` poll is a call) |
+| observation | 6 | 8 |
+| design_reviewer | 6 | 10 |
+| bug_triage | 8 | 16 |
+| doc_writer | 16 | 32 |
+
+The careful-flow stock agents keep their own values (planner 8 / 12, coder 16 / 20, reviewer 4 / 8). Lifecycles are stored with their limits filled in, so a lifecycle saved earlier keeps the limits it was saved with (12 turns / 8 tool calls for agents that didn't set them) until its YAML is saved again. Spend is still capped by `budget`, `runBudget`, budget profiles and the org's caps.
 
 ## Tunable limits
 

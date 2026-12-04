@@ -3,7 +3,7 @@
 import { useState, useTransition } from 'react';
 import { updateProjectAction } from './settings-actions';
 
-type Profile = 'fast' | 'careful' | 'custom';
+type Profile = 'fast' | 'careful' | 'roster' | 'custom';
 
 export function GraphProfileForm({
   slug,
@@ -44,7 +44,7 @@ export function GraphProfileForm({
   return (
     <div className="space-y-3">
       <div className="space-y-2">
-        {(['fast', 'careful', 'custom'] as const).map((p) => (
+        {(['roster', 'fast', 'careful', 'custom'] as const).map((p) => (
           <label key={p} className="flex items-start gap-3 text-sm">
             <input
               type="radio"
@@ -118,12 +118,16 @@ graph:
 }
 
 function labelFor(p: Profile): string {
+  if (p === 'roster') return 'Roster (the full team, default)';
   if (p === 'fast') return 'Fast (single agent)';
   if (p === 'careful') return 'Careful (planner → coder → reviewer)';
   return 'Custom (YAML)';
 }
 
 function descFor(p: Profile): string {
+  if (p === 'roster') {
+    return 'Every agent in the lifecycle takes its turn — discovery, planning, implementation, QA, deploy and observation. The default for new projects.';
+  }
   if (p === 'fast') {
     return 'V1 behavior — one agent per workflow node. Cheapest and quickest. Good for prototypes and single-developer projects.';
   }

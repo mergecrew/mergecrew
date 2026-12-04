@@ -6,12 +6,14 @@ import { ProjectSidebar } from '@/components/shell/sidebar';
 import { AppShell } from '@/components/shell/app-shell';
 import { UserMenu } from '@/components/user-menu';
 import { RememberVisit } from '@/components/remember-visit';
+import type { RunReadiness } from '@/lib/run-readiness';
 
 type Project = {
   name: string;
   slug: string;
-  status?: 'running' | 'paused' | 'failed';
   awaitingApproval?: boolean;
+  /** Whether runs can start; the same value drives the Status tile and Run now. */
+  readiness?: RunReadiness | null;
 };
 
 type OrgSummary = { name: string; slug: string };
@@ -65,7 +67,7 @@ export default async function ProjectLayout({
           orgSlug={slug}
           projectSlug={projectSlug}
           projectName={project?.name}
-          status={project?.status ?? 'running'}
+          status={project?.readiness?.status ?? null}
           awaitingApproval={project?.awaitingApproval}
           health={health}
         />

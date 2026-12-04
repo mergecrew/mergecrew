@@ -173,6 +173,8 @@ The seed writes the built-in list to `model_price_table`. Re-seeding never rewri
 
 `model_turns` / `llm_invocations` store the three input buckets in `input_tokens`, `cache_read_tokens` and `cache_write_tokens`. `agent_steps.total_input_tokens` counts the whole prompt.
 
+Budgets count the same calls. A USD budget (per step, per run, the org's daily budget and monthly spend limit) is the sum of each call's `usd_estimate`. A token budget counts only the tokens new in each call, `budgetTokens(usage)` = uncached input + cache writes + output (`packages/domain/src/budget-profiles.ts`): cache reads are the tools, system prompt and conversation re-sent every turn and read back from the cache, so counting them would charge the same history again on every turn. Thinking tokens are part of output.
+
 ## Prompt caching
 
 `buildChatModel(cfg, modelId, { promptCaching: true })` returns a `PromptCachingChatAnthropic` for `anthropic` providers. It rewrites the final Messages API request (`applyPromptCaching`, `packages/llm/src/prompt-cache.ts`) with two `cache_control: {type: "ephemeral"}` breakpoints:

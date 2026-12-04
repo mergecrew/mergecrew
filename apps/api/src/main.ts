@@ -28,6 +28,8 @@ import {
   initMetrics,
   routeLabel,
 } from './modules/health/metrics.js';
+import { LoggerService } from './common/logger.service.js';
+import { requestLogEntry } from './common/request-log.js';
 import type { Request, Response, NextFunction } from 'express';
 
 async function bootstrap() {
@@ -46,8 +48,11 @@ async function bootstrap() {
 
   // Metrics: initialize registry + default node/process collectors. The
   // request-timing middleware below feeds the per-route histogram +
-  // counter; /metrics on the HealthController serves the exposition.
+  // counter (served by /metrics on the HealthController) and writes the
+  // request log line.
   initMetrics({ service: 'api' });
+  // One structured line per request (common/request-log.ts).
+  const requestLogger = app.get(LoggerService);
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.path === '/metrics' || req.path === '/healthz' || req.path === '/readyz') {
       next();
@@ -64,6 +69,12 @@ async function bootstrap() {
       const labels = { method: req.method, route, status };
       httpRequestsTotal.inc(labels);
       httpRequestDurationSeconds.observe(labels, durationSec);
+      const entry = requestLogEntry(
+        req as Request & { route?: { path?: unknown } },
+        res.statusCode,
+        durationSec * 1000,
+      );
+      requestLogger.logger[entry.level](entry.fields, 'request');
     });
     next();
   });

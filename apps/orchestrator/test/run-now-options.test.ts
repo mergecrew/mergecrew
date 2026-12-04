@@ -144,6 +144,8 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const id of orgIds) {
     await prisma.intentInboxItem.deleteMany({ where: { organizationId: id } }).catch(() => {});
+    await prisma.llmInvocation.deleteMany({ where: { organizationId: id } }).catch(() => {});
+    await prisma.llmProvider.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.agentStep.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.workflowRun.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.dailyRun.deleteMany({ where: { organizationId: id } }).catch(() => {});
@@ -324,5 +326,77 @@ describe('batches', () => {
     const after = await prisma.dailyRun.findUnique({ where: { id: second.id } });
     expect(after?.status).toBe('cancelled');
     expect(after?.metadata).toMatchObject({ cancelReason: 'paused' });
+  });
+});
+
+describe('org monthly spend limit (#888)', () => {
+  async function spend(s: Seed, usd: number) {
+    const provider = await prisma.llmProvider.create({
+      data: { organizationId: s.organizationId, kind: 'anthropic', label: 'test' },
+    });
+    await prisma.llmInvocation.create({
+      data: {
+        organizationId: s.organizationId,
+        projectId: s.projectId,
+        providerId: provider.id,
+        modelId: 'claude-sonnet-5',
+        inputTokens: 1,
+        outputTokens: 1,
+        latencyMs: 1,
+        usdEstimate: usd,
+      },
+    });
+  }
+
+  it('a run that comes due once the default $100 is spent is cancelled with the reason, with the rest of its batch', async () => {
+    const batch = { id: `bl-${Date.now()}`, total: 2 };
+    const s = await seed('limit-due', {
+      status: 'pending',
+      metadata: { manual: true, runOptions: {}, batch: { ...batch, index: 1 } },
+    });
+    const second = await addRun(s, {
+      status: 'pending',
+      metadata: { manual: true, runOptions: {}, batch: { ...batch, index: 2 } },
+    });
+    await spend(s, 100);
+    await orchestrator.handleRunDue({ organizationId: s.organizationId, projectId: s.projectId, runId: s.runId, manual: true });
+    const run = await prisma.dailyRun.findUnique({ where: { id: s.runId } });
+    expect(run?.status).toBe('cancelled');
+    expect(run?.metadata).toMatchObject({ cancelReason: 'org_spend_limit_reached' });
+    expect(String((run?.metadata as { cancelDetail?: string }).cancelDetail)).toMatch(
+      /reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)/,
+    );
+    expect(await prisma.workflowRun.count({ where: { dailyRunId: s.runId } })).toBe(0);
+    const after = await prisma.dailyRun.findUnique({ where: { id: second.id } });
+    expect(after?.status).toBe('cancelled');
+    expect(after?.metadata).toMatchObject({ cancelReason: 'org_spend_limit_reached' });
+  });
+
+  it('a step stopped by the limit fails the whole run, like the run cap', async () => {
+    const s = await seed('limit-step', {
+      workflows: [
+        { id: 'wf', agents: ['builder', 'checker'], out: ['after'] },
+        { id: 'after', agents: ['checker'], out: [] },
+      ],
+    });
+    const wfr = await orchestrator.startWorkflow(s.organizationId, s.projectId, s.runId, 'wf');
+    const builder = await stepByRef(wfr, 'builder');
+    const reason = 'org_spend_limit_reached: monthly spend limit reached, org spent $100.10 of $100.00 this month';
+    await reply(s, wfr, builder.id, { kind: 'budget_exhausted', reason });
+    const run = await prisma.dailyRun.findUnique({ where: { id: s.runId } });
+    expect(run?.status).toBe('failed');
+    expect(run?.metadata).toMatchObject({ failureReason: 'org_spend_limit_reached', failureDetail: reason });
+    expect(await prisma.workflowRun.count({ where: { dailyRunId: s.runId } })).toBe(1);
+  });
+
+  it('an org that turned the limit off runs past $100', async () => {
+    const s = await seed('limit-off', { status: 'pending' });
+    await prisma.organization.update({
+      where: { id: s.organizationId },
+      data: { monthlySpendCapDisabledAt: new Date() },
+    });
+    await spend(s, 500);
+    await orchestrator.handleRunDue({ organizationId: s.organizationId, projectId: s.projectId, runId: s.runId, manual: true });
+    expect(await runStatus(s.runId)).not.toBe('cancelled');
   });
 });

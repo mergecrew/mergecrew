@@ -106,7 +106,7 @@ export default async function ProjectSettings({
     deniedPaths: string[] | null;
     autoMergeThreshold: number;
     sensitivePaths: string[] | null;
-    graphProfile: 'fast' | 'careful' | 'custom';
+    graphProfile: 'fast' | 'careful' | 'roster' | 'custom';
     graphYaml: string | null;
     egressAllowlist: string[] | null;
     connectedRepo: {
