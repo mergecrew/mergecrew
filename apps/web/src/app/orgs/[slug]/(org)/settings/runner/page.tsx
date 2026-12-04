@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Button } from '@/components/ui';
-import { publicBaseUrl } from '@/lib/public-url';
+import { publicApiBaseUrl } from '@/lib/public-url';
 import { safeReturnTo } from '@/lib/return-to';
 import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
 import { ActionForm } from '@/components/action-form';
@@ -191,7 +191,7 @@ export default async function RunnerProfilePage({
       `/v1/orgs/${slug}/concurrency-cap`,
       { session },
     ),
-    publicBaseUrl(),
+    publicApiBaseUrl(),
   ]);
 
   return (

@@ -109,7 +109,9 @@ The GitHub App is installed but is missing a permission. Compare its permissions
 
 - **Setup wizard's runner step stays pending.** It completes once a runner checks in with a valid token. Check the container is running (`docker ps`) and its logs show `agent online`.
 - **Runner shows offline.** Look in its logs for DNS, connection or TLS errors reaching `--api-url`. That URL must reach the API's `/v1/` routes; check a proxy isn't cutting the 30-second long-poll (allow 35 s or more).
-- **`401` in the runner logs.** The token was revoked or mistyped. Issue a new one on **Settings → Agent tokens**.
+- **`401` in the runner logs, container exits with code 4.** The token was revoked or mistyped. Issue a new one on **Settings → Agent tokens** and start a new container with it.
+- **`setup error:` in the logs, container exits with code 2.** The line says what's missing and the fix: the Docker socket mount, `--group-add` with the socket's group, or the workspace directory mounted from the host at the same path. See [Connect a runner](runners.md#connect-a-runner).
+- **Steps fail with an empty checkout or `workspacePath does not exist`.** The runner's workspace directory isn't the same path on the host and in the container. Mount it as `-v /var/lib/mergecrew-runner:/var/lib/mergecrew-runner`.
 - **`pull access denied` for the image.** Pull `ghcr.io/mergecrew/runner-agent`, not `mergecrew/runner-agent` from Docker Hub; `docker logout ghcr.io` clears stale credentials.
 - **`exec format error`.** The host is 32-bit. Use a 64-bit OS.
 - **Online, but runs don't start.** Check the project's Status tile for other blockers ([above](#run-not-ready)).
