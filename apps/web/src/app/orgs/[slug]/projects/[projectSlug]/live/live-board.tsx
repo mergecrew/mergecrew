@@ -482,7 +482,9 @@ function Lane({
   const graph = useMemo(() => graphForLane(graphs, lane.workflowId, lane.seen), [graphs, lane.workflowId, lane.seen]);
   const states = useMemo(() => nodeStates(lane), [lane]);
   const activeNode = lane.active ? graph.nodes.find((n) => n.ref === lane.active!.ref) : undefined;
-  const pr = lane.pr ?? (run.pr ? { url: run.pr.url, number: run.pr.number } : null);
+  const rawPr = lane.pr ?? (run.pr ? { url: run.pr.url, number: run.pr.number } : null);
+  const prHref = safeVcsUrl(rawPr?.url);
+  const pr = rawPr && prHref ? { ...rawPr, url: prHref } : null;
   const issueHref = safeVcsUrl(run.issue?.url);
   const title = run.title ?? (lane.active?.ref === 'planner' ? 'Picking the next task' : 'Untitled run');
   const dot = lane.status === 'running' ? 'running' : lane.status === 'pending' ? 'pending' : lane.status.startsWith('paused') ? 'paused' : lane.status === 'failed' ? 'failed' : 'done';
@@ -628,8 +630,13 @@ function QuietState({
                       <span>{r.status === 'done' ? 'finished' : r.status}</span>
                       {r.finishedAt && <span>{relativeTime(r.finishedAt)}</span>}
                       <span>{usd(r.totalUsd)}</span>
-                      {r.pr && (
-                        <a href={r.pr.url} target="_blank" rel="noopener noreferrer" className="text-accent no-underline hover:underline">
+                      {r.pr && safeVcsUrl(r.pr.url) && (
+                        <a
+                          href={safeVcsUrl(r.pr.url)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-accent no-underline hover:underline"
+                        >
                           PR{r.pr.number != null ? ` #${r.pr.number}` : ''}
                           <span className="sr-only"> (opens in a new tab)</span>
                         </a>

@@ -3,6 +3,7 @@ import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Chip } from '@/components/ui';
 import { DiffView, type DiffFile, type CommentRecord } from './diff-view';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 interface DiffPayload {
   prNumber: number;
@@ -52,10 +53,16 @@ export default async function ChangesetDiffPage({
           <h1 className="text-xl font-semibold">{cs.title}</h1>
           <p className="text-sm font-mono text-zinc-500">
             {cs.id} · <Chip>{cs.status}</Chip>
-            {cs.prNumber && cs.prUrl && (
+            {cs.prNumber && safeVcsUrl(cs.prUrl) && (
               <>
-                {' '}·{' '}
-                <a className="text-accent" href={cs.prUrl}>
+                {' '}
+                ·{' '}
+                <a
+                  className="text-accent"
+                  href={safeVcsUrl(cs.prUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   PR #{cs.prNumber}
                 </a>
               </>

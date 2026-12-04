@@ -114,6 +114,36 @@ function describeProviderError(kind: string, e: unknown, timedOut: boolean): str
   return msg.length > 300 ? `${msg.slice(0, 300)}…` : msg;
 }
 
+type ProviderRow = Parameters<typeof capabilityMapFor>[0] & {
+  id: string;
+  kind: string;
+  label: string;
+  endpoint: string | null;
+  credentialCiphertext: Uint8Array | null;
+  capabilityOverrides: unknown;
+  createdAt: Date;
+};
+
+/**
+ * What the API returns for a provider. Never the credential, encrypted or
+ * not: `hasCredential` says whether one is stored.
+ */
+export function providerView(r: ProviderRow) {
+  return {
+    id: r.id,
+    kind: r.kind,
+    label: r.label,
+    endpoint: r.endpoint,
+    hasCredential: r.credentialCiphertext !== null && r.credentialCiphertext !== undefined,
+    capabilityOverrides: r.capabilityOverrides,
+    // Per-model capability map. The UI uses this to render a vision chip
+    // (and could surface other flags later) without re-deriving from
+    // model id strings client-side.
+    modelCapabilities: capabilityMapFor(r),
+    createdAt: r.createdAt,
+  };
+}
+
 @Injectable()
 export class LlmService {
   constructor(
@@ -127,19 +157,7 @@ export class LlmService {
     const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.llmProvider.findMany({ where: { organizationId: t.organizationId } }),
     );
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      label: r.label,
-      endpoint: r.endpoint,
-      hasCredential: r.credentialCiphertext !== null,
-      capabilityOverrides: r.capabilityOverrides,
-      // Per-model capability map. The UI uses this to render a vision chip
-      // (and could surface other flags later) without re-deriving from
-      // model id strings client-side.
-      modelCapabilities: capabilityMapFor(r),
-      createdAt: r.createdAt,
-    }));
+    return rows.map(providerView);
   }
 
   async createProvider(
@@ -235,7 +253,7 @@ export class LlmService {
       }
     }
 
-    return created;
+    return providerView(created);
   }
 
   async updateProvider(
@@ -284,7 +302,9 @@ export class LlmService {
         select: { id: true },
       });
       if (!found) throw new NotFoundError();
-      return tx.llmProvider.update({ where: { id, organizationId: t.organizationId }, data });
+      return providerView(
+        await tx.llmProvider.update({ where: { id, organizationId: t.organizationId }, data }),
+      );
     });
   }
 

@@ -3,6 +3,8 @@
 import { useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
 import { runSmokeTestAction } from './settings-actions';
+import { safeVcsUrl } from '@/lib/pr-links';
+import { safeHttpUrl } from '@/lib/run-story/text';
 
 interface SmokeTestResult {
   prUrl: string;
@@ -106,17 +108,33 @@ function Outcome({ result }: { result: SmokeTestResult }) {
       <ul className="mt-1 space-y-1 text-xs">
         <li>
           PR:{' '}
-          <a className="underline" href={result.prUrl} target="_blank" rel="noreferrer">
-            #{result.prNumber} ({result.branch})
-          </a>
+          {safeVcsUrl(result.prUrl) ? (
+            <a
+              className="underline"
+              href={safeVcsUrl(result.prUrl)!}
+              target="_blank"
+              rel="noreferrer"
+            >
+              #{result.prNumber} ({result.branch})
+            </a>
+          ) : (
+            <span>
+              #{result.prNumber} ({result.branch})
+            </span>
+          )}
         </li>
         <li>
           Workflow run id: <code>{result.workflowRunId}</code>
         </li>
         <li>
           Dev URL:{' '}
-          {result.devUrl ? (
-            <a className="underline" href={result.devUrl} target="_blank" rel="noreferrer">
+          {safeHttpUrl(result.devUrl) ? (
+            <a
+              className="underline"
+              href={safeHttpUrl(result.devUrl)!}
+              target="_blank"
+              rel="noreferrer"
+            >
               {result.devUrl}
             </a>
           ) : (
