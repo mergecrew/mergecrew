@@ -15,6 +15,7 @@
  * `apps/dogfood-smoke` against a real repo — out of scope here.
  */
 
+import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const kitMock = {
@@ -319,8 +320,7 @@ describe('GitHubProvider — conformance (webhooks)', () => {
   const SECRET = 'webhook-secret';
 
   function sign(body: Buffer, secret: string): string {
-    const c = require('node:crypto');
-    return 'sha256=' + c.createHmac('sha256', secret).update(body).digest('hex');
+    return 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
   }
 
   it('verifyWebhookSignature accepts a correctly-signed payload', async () => {

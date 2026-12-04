@@ -2,20 +2,20 @@
 
 The runner has two distinct sets of Docker images:
 
-1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built and pushed by `.github/workflows/deploy-vm.yml` / `deploy-services.yml`. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
+1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built on the host by `scripts/deploy.sh` for the [single-VM deploy](19-vm-deploy.md), or built and pushed by `deploy-services.yml` for ECS. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
 2. **Workspace images** (`infra/images/runner-*/`) — the *per-run* containers the docker `SandboxDriver` (#557) launches for each agent step. The rest of this doc is about those.
 
 When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its agent's shell commands (`build.*`, `repo.git.*`) inside one of these images. The supervisor process never executes user-derived shell.
 
 ## Available images
 
-| Image | Stack | Source |
-| --- | --- | --- |
-| `ghcr.io/mergecrew/runner-node:20` | Node 20 | `infra/images/runner-node/Dockerfile` |
-| `ghcr.io/mergecrew/runner-python:3.12` | Python 3.12 + uv + poetry + ruff + mypy + pytest + black | `infra/images/runner-python/Dockerfile` |
-| `ghcr.io/mergecrew/runner-go:1.22` | Go 1.22 + golangci-lint | `infra/images/runner-go/Dockerfile` |
-| `ghcr.io/mergecrew/runner-java:21` | Temurin 21 + Maven 3.9 + Gradle 8 | `infra/images/runner-java/Dockerfile` |
-| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 20 + Python (uv / poetry / ruff / mypy / pytest) preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
+| Image                                   | Stack                                                                                                               | Source                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ghcr.io/mergecrew/runner-node:26`      | Node 26 (+ corepack, yarn classic)                                                                                  | `infra/images/runner-node/Dockerfile`     |
+| `ghcr.io/mergecrew/runner-python:3.12`  | Python 3.12 + uv + poetry + ruff + mypy + pytest + black                                                            | `infra/images/runner-python/Dockerfile`   |
+| `ghcr.io/mergecrew/runner-go:1.22`      | Go 1.22 + golangci-lint                                                                                             | `infra/images/runner-go/Dockerfile`       |
+| `ghcr.io/mergecrew/runner-java:21`      | Temurin 21 + Maven 3.9 + Gradle 8                                                                                   | `infra/images/runner-java/Dockerfile`     |
+| `ghcr.io/mergecrew/runner-polyglot:lts` | Node 26 + Python (uv / poetry / ruff / mypy / pytest) preinstalled; Go / Java available via mise + `.tool-versions` | `infra/images/runner-polyglot/Dockerfile` |
 
 ## The contract every workspace image must meet
 
@@ -36,8 +36,8 @@ These are checked in CI; an image build that violates any of them fails to publi
 
 `.github/workflows/publish-runner-images.yml` publishes images to `ghcr.io/mergecrew/runner-*`. Triggers:
 
-- **Push to `main`** that touches `infra/images/runner-node/**` → publishes the rolling major-version tag (`:20`) and an immutable sha-pinned tag (`:20-<short-sha>`).
-- **Tag `runner-node-v*`** → publishes the specific version (`runner-node-v20.1.0` → `:20.1.0`) plus the rolling major (`:20`). Use this for intentional releases.
+- **Push to `main`** that touches `infra/images/runner-node/**` → publishes the rolling major-version tag (`:26`) and an immutable sha-pinned tag (`:26-<short-sha>`).
+- **Tag `runner-node-v*`** → publishes the specific version (`runner-node-v26.1.0` → `:26.1.0`) plus the rolling major (`:26`). Use this for intentional releases.
 - **Manual `workflow_dispatch`** → republish with a chosen tag (e.g. `edge`, `next`).
 
 The job runs five contract checks before declaring success:
@@ -55,7 +55,7 @@ The job runs five contract checks before declaring success:
 1. **`.devcontainer/devcontainer.json` in the project repo (#570) — disabled by default.** Building a devcontainer runs the tenant's Dockerfile on the supervisor host's Docker daemon, with network access during `RUN` steps. **This is unsafe on any host shared between tenants or with the control plane.** It only runs when the operator sets `MERGECREW_ENABLE_DEVCONTAINER_BUILD=1`, which should be limited to dedicated single-tenant runner hosts. When enabled, the supervisor runs the `@devcontainers/cli` version pinned in the runner's lockfile (no `npx -y`), with a minimal environment; it rejects configs that use `runArgs`, `mounts`, `privileged`, `capAdd`, `securityOpt`, `workspaceMount`, `initializeCommand`, `dockerComposeFile`, `build.options` or network settings, and any build context or Dockerfile outside the workspace. Images are tagged and cached per organization, keyed by a hash of the full build context, so two organizations never share an image. Failures and rejections fall back transparently to the next step.
 2. `SandboxStartOpts.image` from `mergecrew.yaml` `runner.image` (#559).
 3. `RUNNER_DEFAULT_IMAGE` env on the supervisor.
-4. The hard-coded fallback `node:20-bookworm-slim` (kept narrow because Phase 2 stack detection (#566) picks the right image automatically — operators should set `RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:20` until stack-based image resolution lands).
+4. The hard-coded fallback `node:20-bookworm-slim` (kept narrow because Phase 2 stack detection (#566) picks the right image automatically — operators should set `RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26` until stack-based image resolution lands).
 
 Once #566 lands (lockfile-based stack detection), the supervisor picks the right `runner-<stack>` image without operator input.
 
@@ -183,10 +183,10 @@ Custom images that don't ship `mise` are tolerated — the supervisor logs `mise
 
 `infra/docker/Dockerfile.runner` builds the runner supervisor in two variants:
 
-| Target | Base | Use with | Image tag |
-| --- | --- | --- | --- |
-| `runtime` (default) | `node:22-bookworm` (full: python3, make, gcc/g++, curl, openssh-client, ...) | every `RUNNER_SANDBOX` mode, including the default `process` | `ghcr.io/mergecrew/runner:<tag>` |
-| `runtime-slim` | `node:22-bookworm-slim` + `git`, `ca-certificates`, `gosu`, `docker` CLI | `RUNNER_SANDBOX=docker` (or `kubernetes` / `fargate`) only | `ghcr.io/mergecrew/runner:<tag>-slim` |
+| Target              | Base                                                                         | Use with                                                     | Image tag                             |
+| ------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------- |
+| `runtime` (default) | `node:26-bookworm` (full: python3, make, gcc/g++, curl, openssh-client, ...) | every `RUNNER_SANDBOX` mode, including the default `process` | `ghcr.io/mergecrew/runner:<tag>`      |
+| `runtime-slim`      | `node:26-bookworm-slim` + `git`, `ca-certificates`, `gosu`, `docker` CLI     | `RUNNER_SANDBOX=docker` (or `kubernetes` / `fargate`) only   | `ghcr.io/mergecrew/runner:<tag>-slim` |
 
 With `RUNNER_SANDBOX=process` build and test commands run inside the runner container, so they need the full image's toolchain. With a container sandbox driver they run in the workspace images above, and the supervisor process itself only executes:
 
@@ -203,7 +203,7 @@ Build it locally:
 docker build -f infra/docker/Dockerfile.runner --target runtime-slim -t mergecrew/runner:slim .
 ```
 
-With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. For pull-based deploys ([VM deploy](19-vm-deploy.md)), the image must also be published: set the repository variable `RUNNER_IMAGE_VARIANT=slim` so `deploy-vm.yml` builds and pushes the `-slim` tags too. Set the repository variable first; if the VM asks for a `-slim` tag that was never pushed, `docker compose pull` fails and the deploy stops before restarting anything. Unset both to go back to the full image.
+With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `RUNNER_SANDBOX=docker`) in `.env`. Compose then builds the `runtime-slim` target and uses the `<tag>-slim` image (`ghcr.io/mergecrew/runner:${MERGECREW_TAG}-slim`). `scripts/check-prod-env.sh` rejects `RUNNER_IMAGE_VARIANT=slim` without a container sandbox driver before a deploy touches anything. `scripts/deploy.sh` builds that target on the host ([VM deploy](19-vm-deploy.md)). Unset it to go back to the full image.
 
 ## Refs
 

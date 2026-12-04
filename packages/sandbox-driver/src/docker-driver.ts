@@ -1,4 +1,4 @@
-import { execa, type ExecaChildProcess } from 'execa';
+import { execa } from 'execa';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { promises as fs, lstatSync } from 'node:fs';
@@ -179,7 +179,6 @@ export class DockerDriver implements SandboxDriver {
     }
     args.push(handle.id, opts.cmd, ...opts.args);
 
-    let child: ExecaChildProcess | undefined;
     const result = await execa(this.bin, args, {
       reject: false,
       timeout: opts.timeoutMs ?? 0,
@@ -199,7 +198,6 @@ export class DockerDriver implements SandboxDriver {
         failed: true,
       } as any;
     });
-    void child;
     const exitCode = result.exitCode ?? (result.failed ? 1 : 0);
     // OOM detection (#565 dogfood gate). Exit code 137 = SIGKILL,
     // which on a cgroup-limited container almost always means the

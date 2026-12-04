@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Preflight for docker-compose.prod.yml: checks the database role
-# split before a deploy touches anything. Called by deploy.sh and
-# deploy-pull.sh; safe to run by hand.
+# split before a deploy touches anything. Called by deploy.sh; safe to
+# run by hand.
 #
 #   DATABASE_URL          mergecrew_app       (runtime, RLS enforced)
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)

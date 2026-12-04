@@ -156,7 +156,7 @@ describe('evaluateRunReadiness', () => {
     expect(codes(f)).toEqual([]);
   });
 
-  it('reports a reached spend limit (billing extension point)', () => {
+  it('reports a reached spend limit', () => {
     const f = ready();
     f.spendLimit = { reached: true };
     expect(evaluateRunReadiness(f).blockers).toEqual([

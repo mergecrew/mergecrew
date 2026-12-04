@@ -7,7 +7,7 @@
     "dev": "next dev -p 3000",
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "next lint",
+    "lint": "eslint .",
     "test": "vitest run"
   },
   "dependencies": {
@@ -27,7 +27,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@types/node": "^25.9.1",
+    "@types/node": "^26.6.6",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.3",

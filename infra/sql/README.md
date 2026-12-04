@@ -69,4 +69,4 @@ policy in the same migration (for example `20260617000000_alert_routes`,
 and the limits of the system role.
 
 In production these migrations run as part of the deploy (`scripts/deploy.sh`
-/ `scripts/deploy-pull.sh` run the compose `migrate` service).
+runs the compose `migrate` service).

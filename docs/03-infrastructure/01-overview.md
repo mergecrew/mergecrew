@@ -1,6 +1,6 @@
 # Infrastructure overview
 
-How Mergecrew is run today. Mergecrew is open source and self-hosted; there is no opinionated cloud provider. Anything with Postgres + Redis + an S3-compatible blob store and a Node 22 runtime can host it.
+How Mergecrew is run today. Mergecrew is open source and self-hosted; there is no opinionated cloud provider. Anything with Postgres + Redis + an S3-compatible blob store and a Node 26 runtime can host it.
 
 ## Topology
 
@@ -8,7 +8,7 @@ How Mergecrew is run today. Mergecrew is open source and self-hosted; there is n
             ┌──────────────────────────────────────────────────────────┐
             │                        Host                              │
             │                                                          │
-            │  Node 22 + pnpm 9                                        │
+            │  Node 26 + pnpm 11                                       │
             │                                                          │
             │  ┌────────────┐  ┌──────────────┐  ┌───────────────────┐ │
             │  │ apps/web   │  │ apps/api     │  │ apps/orchestrator │ │
@@ -51,7 +51,7 @@ The default path for working on Mergecrew is local Docker for stateful services 
 
 - `postgres` — `pgvector/pgvector:pg16`, exposed on `:5432`. The init scripts in `infra/sql/init` create the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions.
 - `redis` — `redis:7-alpine` on `:6379`. Backs BullMQ queues and the SSE pubsub fanout.
-- `localstack` — `localstack/localstack:3` on `:4566`, configured for `s3,kms`. Optional, but it lets you exercise the artifact-write paths without a cloud account.
+- `localstack` — `localstack/localstack:3.8.1` (pinned by digest) on `:4566`, configured for `s3,kms`. Optional, but it lets you exercise the artifact-write paths without a cloud account.
 
 Bring it all up:
 

@@ -39,7 +39,7 @@ Documentation for contributors and operators of [Mergecrew](https://github.com/m
 4. [Operator runbook](03-infrastructure/05-operator-runbook.md) — application-level failure modes
 5. [Self-host runbook](03-infrastructure/16-self-host-runbook.md) — infrastructure-level failure modes
 6. [Deploy-target cookbook](03-infrastructure/06-deploy-targets-cookbook.md)
-7. [Single-VM deploy via GHCR](03-infrastructure/19-vm-deploy.md)
+7. [Single-VM deploy (manual)](03-infrastructure/19-vm-deploy.md)
 8. [GitHub App setup](03-infrastructure/20-github-app-setup.md)
 9. [Runner workspace images](03-infrastructure/22-runner-images.md) — what the docker SandboxDriver launches per run
 10. [Runner network policy](03-infrastructure/23-runner-network-policy.md) — egress allowlist setup for `RUNNER_SANDBOX=docker`

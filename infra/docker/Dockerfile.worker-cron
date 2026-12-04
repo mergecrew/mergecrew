@@ -4,13 +4,14 @@
 # closure of @mergecrew/worker-cron (pnpm --prod --filter), its dist/,
 # @mergecrew/eval-runner's dist/ and the workspace packages. See
 # Dockerfile.api for the stage layout.
-ARG NODE_VERSION=22-bookworm-slim
+ARG NODE_VERSION=26-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
 WORKDIR /repo
-# Resolve the pinned pnpm (package.json#packageManager) once.
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
 COPY package.json ./
-RUN corepack enable && corepack install
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 # Every workspace package.json, and nothing else, so the install layers
 # stay cached until a manifest (or the lockfile) changes. worker-cron
@@ -25,7 +26,7 @@ FROM base AS deps
 COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false --filter "@mergecrew/worker-cron..."
+    pnpm install --frozen-lockfile --filter "@mergecrew/worker-cron..."
 
 FROM deps AS build
 COPY . .
@@ -44,7 +45,7 @@ FROM base AS prod-deps
 COPY pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY --from=manifests /manifests/ ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false --prod --filter "@mergecrew/worker-cron..."
+    pnpm install --frozen-lockfile --prod --filter "@mergecrew/worker-cron..."
 # Drop files nothing reads at runtime (~330 MB of this tree):
 #  - source maps and TypeScript declarations (the typescript package
 #    keeps its lib/*.d.ts, which its compiler API needs if loaded);

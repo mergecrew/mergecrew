@@ -12,7 +12,7 @@
     "@mergecrew/sandbox-driver": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^25.9.1",
+    "@types/node": "^26.6.6",
     "tsx": "^4.22.3",
     "typescript": "^5.6.2",
     "vitest": "^4.1.12"

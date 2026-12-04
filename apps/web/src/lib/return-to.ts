@@ -26,6 +26,7 @@ export function safeReturnTo(raw: unknown, orgSlug: string): string | null {
   if (!value || value.length > MAX_LEN) return null;
   // Control characters and whitespace can be stripped by browsers when
   // resolving a Location header (`/\t/evil.com` → `//evil.com`).
+  // eslint-disable-next-line no-control-regex -- matching control chars is the point
   if (/[\u0000- \u007f]/.test(value)) return null;
   if (value.includes('\\')) return null;
   if (value.startsWith('//')) return null;
