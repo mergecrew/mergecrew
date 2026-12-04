@@ -117,7 +117,7 @@ To try the loop on a throwaway codebase first, fork [**mergecrew-sample-app**](h
 2. **Connect a repo**: install the GitHub App on your fork and pick it.
 3. **Add a dev deploy target**: External CI/CD with your dev URL, or one of the adapters.
 4. **Set the promotion strategy**: "decide later" is fine to start.
-5. **Run now** from the project overview, or let the schedule run it: weekdays at 08:00 by default; change the time and time zone in project settings → **Schedule**.
+5. **Run now** from the project overview, or let the schedule run it: weekdays at 08:00 by default; change the time and time zone in project settings → **Schedule**. If something is still missing (a runner, an LLM provider, a repo, a dev target, or spend left this month), the project's Status tile and checklist say what, and Run now stays disabled until it is fixed.
 
 Review the resulting changeset from the Changesets tab; the pull request is on your fork.
 
@@ -136,7 +136,7 @@ An org can have its own `demo-saas` project (`Project.demo === true`, #437). It'
 - Connect a real GitHub repo (requires a GitHub App; see [`docs/03-infrastructure/01-overview.md`](03-infrastructure/01-overview.md))
 - Read the **multi-agent cookbook**: [`docs/03-infrastructure/18-multi-agent.md`](03-infrastructure/18-multi-agent.md) — how to pick `fast`/`careful`/`custom`, how to write a custom graph, how to debug a stuck reviewer loop.
 - Enable **nightly evals** so regressions get caught automatically: Settings → Nightly evals → Toggle on. See [`docs/03-infrastructure/15-evals.md`](03-infrastructure/15-evals.md).
-- Tighten the **monthly spend cap** before plugging in a real API key: Settings → Spend cap. See [`docs/03-infrastructure/08-monthly-spend-cap.md`](03-infrastructure/08-monthly-spend-cap.md).
+- Check the **spend limits** before plugging in a real API key. Every org starts with a $100 monthly spend limit (Settings → Monthly spend limit), and new projects cap each run at $10 in their lifecycle. See [`docs/03-infrastructure/08-monthly-spend-cap.md`](03-infrastructure/08-monthly-spend-cap.md).
 - Read the **operator runbook** before you trust the system unsupervised: [`docs/03-infrastructure/05-operator-runbook.md`](03-infrastructure/05-operator-runbook.md).
 
 ## Troubleshooting
@@ -161,7 +161,7 @@ For deeper issues, see the [self-host runbook](03-infrastructure/16-self-host-ru
 
 Agent steps run on a **runner**. Each org picks one on **Settings → Runner profile**:
 
-- **Built-in runner**: the deployment's own Docker host. Only orgs the deployment trusts can use it. On this compose stack the seeded `demo` org is trusted out of the box.
+- **Built-in runner**: the deployment's own Docker host. Only orgs the deployment trusts can use it. On this compose stack the seeded `demo` org is trusted out of the box. This trial stack runs build commands directly in the runner container (`RUNNER_SANDBOX=process`), which is fine on your own machine; a production deployment runs each step in its own sandbox container ([runner isolation](02-architecture/13-runner-isolation.md)).
 - **Your own runner (self-hosted)**: the org runs the [`ghcr.io/mergecrew/runner-agent`](03-infrastructure/34-runner-agent.md) container on its own machine; jobs are pulled over HTTPS. This is how every new org on a hosted Mergecrew runs.
 - **AWS Fargate in your account**: the org's [own AWS account](03-infrastructure/35-runner-fargate-byo.md) via STS role assumption; no AWS keys leave the account.
 - **GitHub Actions in your repo**: steps run as [workflow runs](03-infrastructure/36-runner-github-actions.md) in a repo the org owns.

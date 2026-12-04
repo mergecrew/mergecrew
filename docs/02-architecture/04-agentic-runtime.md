@@ -32,6 +32,19 @@ The runner parses the final message of some kinds: a `VERDICT:` block for Review
 
 `runWhen` makes the agent conditional (specialist reviewers); budget profiles in the lifecycle (`budgetProfiles:`) override `budget` / `runBudget` for one run and can cap the whole run. Both are described in [`18-multi-agent.md`](../03-infrastructure/18-multi-agent.md#specialist-reviewers-conditional-agents).
 
+## Tool policy
+
+Which skills an agent may call depends on its kind, and one module defines it for both the runtime and lifecycle validation: `packages/domain/src/agent-tool-policy.ts`.
+
+- `STOCK_SKILL_SIDE_EFFECTS` maps every stock skill to its side-effect class (`read`, `write_workspace`, `write_external`, `irreversible`).
+- Restricted kinds get read skills, `web.search` and the web probes, plus a short list of their own. Planner, Reviewer, Discovery and PM write nothing; QA may run `build.run_install`; DesignReviewer, Observation and BugTriage may file issues (`tracker.create_issue`). `web.fetch_url` reaches them only when the lifecycle binds it with a `maxUses` limit.
+- DocWriter may only write documentation paths.
+- Custom skills can't use the reserved prefixes of built-in skills (`repo.`, `build.`, `deploy.`, `tracker.`, `web.`).
+
+A lifecycle that grants a kind more than this gets a warning when it is saved; the runtime applies the policy either way.
+
+**Loop limits.** `maxStepsPerRun` (model turns in one step, default 16) and `maxToolCallsPerStep` (default 40) bound every step. The default lifecycle sets both explicitly for each agent; engineers get the most room (30 turns, 80 tool calls), observers the least.
+
 ## Anatomy of a Skill
 
 ```ts
@@ -110,8 +123,8 @@ Key properties:
 - **Rate limits return up.** The runtime never sleeps on a 429; it returns to the orchestrator, which enqueues a delayed `orchestrator.rate-limit.resume`.
 - **Capability-aware routing.** `CapabilityRouter.resolve()` skips models whose capabilities don't satisfy the agent's needs (tools, vision, longContext, thinking, etc.).
 - **Circuit breaker.** Per `(providerId, modelId)` failure ratios open the breaker for 60s, causing the router to skip that pair on subsequent resolves (`packages/llm/src/circuit-breaker.ts`).
-- **Policy intercepts tool calls.** Hard-blocked paths fail immediately; soft-blocked paths (e.g., `**/auth/**`, `**/billing/**`, `**/migrations/**`, agent do-not-touch globs) escalate to a gate.
-- **Skills are sandboxed.** `SkillExecutor` enforces a timeout and a composed abort signal (`packages/skills/src/executor.ts:42-55`).
+- **Policy intercepts tool calls.** Paths are normalised first (`..` resolved) and refused if they leave the workspace. Then the built-in `PATH_RULES` table (`packages/domain/src/path-rules.ts`) applies: `secret` paths (env files, keys, credentials) are hard-blocked; `review` paths (CI, containers, infrastructure, `mergecrew.yaml`, migrations, auth, billing) and the agent's do-not-touch globs escalate to a gate.
+- **Skills are sandboxed.** `SkillExecutor` enforces a timeout and a composed abort signal (`packages/skills/src/executor.ts`). Build and shell skills run their commands in the step's sandbox container, not in the runner ([runner isolation](13-runner-isolation.md)).
 
 ## Provider integration (LangChain)
 
@@ -128,7 +141,7 @@ switch (cfg.kind) {
 
 Tool specs are passed to LangChain in OpenAI-flavored shape (`{ type: 'function', function: { name, description, parameters } }`); LangChain translates to each provider's native tool format. There is no Mergecrew-specific provider interface — the LangChain `BaseChatModel` is the seam.
 
-The runner builds a fresh `ProviderRegistry` per agent step, so BYOK keys are not retained across requests (`packages/llm/src/registry.ts:9-13`).
+The runner builds a fresh `ProviderRegistry` per agent step, so BYOK keys are not retained across requests (`packages/llm/src/registry.ts`). In production the keys come from the API, once per step, through the step's credential ([security § Step credentials](11-security.md#step-credentials)).
 
 ## Capability requirements & routing
 

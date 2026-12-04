@@ -67,4 +67,4 @@ build:
 
 - Image: `infra/images/runner-node/Dockerfile` (#558)
 - Detection matrix: `packages/skills/src/stock/detect-stack.ts` (#566)
-- RFC: `docs/02-architecture/13-runner-isolation.md` § 5.2
+- [Runner isolation § Image strategy](../02-architecture/13-runner-isolation.md#image-strategy)

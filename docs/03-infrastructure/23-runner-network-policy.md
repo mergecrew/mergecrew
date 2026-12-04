@@ -89,15 +89,15 @@ docker exec <container> curl -sS https://1.1.1.1           # drops, exits non-ze
 sudo nft -j list counters table inet mergecrew
 ```
 
-## Threat model deltas
+## What the network layer adds
 
-- This network policy turns the egress allowlist from a **soft** Node-level control (HTTP-bound skills check the allowlist before making the request) into a **hard** netns-level control (any traffic from the sandbox is dropped at the kernel). Closes the #188 gap.
-- A misbehaving build script that calls `curl evil.com` directly was the original problem. With this in place, `curl` returns "could not resolve host" (Phase 4 DNS resolver, #574) or "connection refused" (this PR's nftables) — both non-zero exits the build skill surfaces.
-- The host's nftables ruleset is operator-controlled. The supervisor doesn't have CAP_NET_ADMIN; it can't change the rules. A compromised supervisor cannot lift the allowlist.
+- The skill layer checks HTTP-bound skills against the project's allowlist before each request. This network adds the same rule at the kernel for all traffic from the sandbox, whatever tool makes it.
+- A build command that tries a host outside the list fails with "could not resolve host" (with the [DNS resolver](#per-run-dns-resolver-574)) or "connection refused" (nftables). Both are non-zero exits that the build skill reports.
+- The host's nftables ruleset is operator-controlled. The runner has no `CAP_NET_ADMIN` and can't change it.
 
 ## Per-run DNS resolver (#574)
 
-nftables drops by IP. A DNS-level allowlist closes the "build script resolves a non-allowlisted host then connects by the returned IP" path by returning NXDOMAIN at name resolution time.
+nftables filters by IP. The DNS resolver adds a name-level allowlist: it returns NXDOMAIN for any host outside the list.
 
 `apps/runner-dns/` is a small Node service that:
 
@@ -164,6 +164,5 @@ docker logs <runner-dns> | grep dns.blocked     # blocked attempts surface here
 ## Refs
 
 - Parent EPIC: #555
-- RFC: `docs/02-architecture/13-runner-isolation.md` § 5.4 (Networking)
+- [Runner isolation § Networking](../02-architecture/13-runner-isolation.md#networking)
 - Driver: `packages/sandbox-driver/src/docker-driver.ts`
-- Closes the soft-control gap from #188.

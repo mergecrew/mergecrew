@@ -141,6 +141,6 @@ that pool instead of `runTask` if cold start is unacceptable.
 - `packages/sandbox-driver/src/fargate-driver.ts`
 - `packages/sandbox-driver/src/fargate-api-client.ts`
 - `infra/terraform/fargate-runner/main.tf`
-- `docs/02-architecture/13-runner-isolation.md` § 5.1, § 7
+- [Runner isolation](../02-architecture/13-runner-isolation.md)
 - `docs/03-infrastructure/30-runner-kubernetes.md` for the
   comparable k8s flow.

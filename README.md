@@ -113,7 +113,7 @@ The combination of *scheduled lifecycle + multi-tenant + mandatory prod gate* is
 
 ## Architecture in one paragraph
 
-Mergecrew is a pnpm-workspace monorepo. Four NestJS services (`api`, `orchestrator`, `runner`, `worker-cron`) plus a Next.js web app share a Postgres database with row-level security, a Redis instance for BullMQ queues, and an S3-compatible blob store for artifacts. Agents run as [LangGraph](https://github.com/langchain-ai/langgraphjs) state graphs over a pluggable LLM router. Deploy and VCS are behind adapter interfaces — GitHub Actions and Vercel ship by default. The full spec lives in [`docs/`](docs/README.md).
+Mergecrew is a pnpm-workspace monorepo. Four NestJS services (`api`, `orchestrator`, `runner`, `worker-cron`) plus a Next.js web app share a Postgres database with row-level security, a Redis instance for BullMQ queues, and an S3-compatible blob store for artifacts. Agents run as [LangGraph](https://github.com/langchain-ai/langgraphjs) state graphs over a pluggable LLM router. The runner runs each step's build and test commands in its own sandbox container, reached through a restricted Docker API proxy, and gets only that step's secrets from the API. Orgs without access to the built-in runner bring their own (`runner-agent`). One readiness check and a monthly spend limit (on by default) decide whether a run may start. Deploy and VCS are behind adapter interfaces — GitHub Actions and Vercel ship by default. The full spec lives in [`docs/`](docs/README.md); the [architecture overview](docs/02-architecture/01-overview.md) has the diagrams.
 
 ## Status
 

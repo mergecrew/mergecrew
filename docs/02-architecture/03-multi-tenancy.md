@@ -59,12 +59,16 @@ Even if the API forgets to filter, RLS makes cross-tenant reads return empty and
 - Webhooks dispatched to user-supplied URLs are signed with a per-org HMAC.
 - Cross-tenant fanout (e.g., the daily metrics email) is built from a single SystemRepository query that loops orgs explicitly.
 
-### Layer 5 — Runner workspace isolation
+### Layer 5 — Runner isolation
 
-- Each `DailyRun` executes in a per-run working directory under `/var/mergecrew/work/{run_id}/`.
-- The directory is created (and the connected repo cloned into it) by the first agent step in the run; subsequent steps reuse the same working tree so the coder sees the planner's branch, the reviewer sees the coder's diff, etc. Cleanup is run-terminal: the orchestrator (on `done`) and the API (on `cancelled`) enqueue a `runner.workspace-cleanup` job that rms the directory.
-- Skills that touch the filesystem are restricted (chrooted-by-convention) to the working directory; absolute paths outside are rejected at the skill level.
-- Network egress from runners is allowlisted: GitHub, configured deploy adapters, configured LLM providers, observability sinks. Outbound to arbitrary URLs requires the user-defined `web.fetch_url` skill which logs the URL.
+Full design: [runner isolation](13-runner-isolation.md).
+
+- **Where steps run.** Only orgs the deployment trusts may use its own Docker host (`instance_builtin`). Every other org brings its own runner, so its code is built on its own machine or cloud account ([ADR-0006](../adrs/0006-trusted-org-gating.md), [ADR-0008](../adrs/0008-default-profile-none.md)).
+- **A container per step.** On the built-in runner each step's commands run in their own sandbox container: non-root, read-only root, no capabilities, no network unless the project declares an egress allowlist. The runner reaches Docker only through a restricted API proxy.
+- **A directory per run.** Each `DailyRun` executes in a per-run working directory under `/var/mergecrew/work/{run_id}/`. The first agent step creates it and clones the connected repo; later steps reuse the same tree so the coder sees the planner's branch, the reviewer sees the coder's diff, etc. Cleanup is run-terminal: the orchestrator (on `done`) and the API (on `cancelled`) enqueue a `runner.workspace-cleanup` job that removes the directory. Dependency caches are kept per org and project, never shared.
+- **Paths.** File writes are normalised and refused if they resolve outside the working directory, then checked against the built-in path rules.
+- **Secrets per step.** The runner gets only the secrets of the step it is running, through a credential the orchestrator signs for that step, and GitHub tokens limited to the project's connected repository ([ADR-0010](../adrs/0010-step-scoped-credentials.md)).
+- **Egress.** HTTP-bound skills check the project's allowlist before every request; with an operator-provisioned egress network, the same list applies to all sandbox traffic ([runner network policy](../03-infrastructure/23-runner-network-policy.md)).
 
 ## Identity boundaries
 

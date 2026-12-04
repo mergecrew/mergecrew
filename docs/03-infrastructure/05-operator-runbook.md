@@ -4,6 +4,27 @@ What to do when something looks wrong in a self-hosted Mergecrew. Each entry is 
 
 ## Failure modes
 
+### Run now refused, or scheduled runs skipped (`RUN_NOT_READY`)
+
+<a id="run-not-ready"></a>
+
+**Symptom.** **Run now** is disabled or answers `409 RUN_NOT_READY`. A project's schedule fires but no run appears, and worker-cron logs a skip with one or more blocker codes. The project's Status tile says "Runs can't start yet".
+
+**Likely cause.** The [run readiness check](../02-architecture/06-workflow-engine.md#run-readiness) found a blocker. The same check feeds the status, Run now and the scheduler, so the code in the 409 body (`details`), the worker-cron log and the Status tile agree. The most common codes:
+
+| Code                                                                             | Fix                                                                                                                                         |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runner_profile_missing`, `runner_not_trusted`                                   | Pick a runner profile, or trust the org for the built-in runner ([self-host runbook § Trust an org](16-self-host-runbook.md#trusted-orgs)). |
+| `runner_not_checked_in`                                                          | Start the org's runner agent and wait for `agent online` ([runner agent](34-runner-agent.md#troubleshooting)).                              |
+| `llm_provider_missing`, `llm_provider_unusable`, `llm_no_routable_model`         | Add or fix an LLM provider, and make sure the LLM profile's preference order names one of its models.                                       |
+| `spend_limit_reached`                                                            | Raise or turn off the monthly limit, or wait for the 1st (UTC) ([monthly spend limit](08-monthly-spend-cap.md)).                            |
+| `repo_not_connected`, `repo_disabled`, `dev_target_missing`, `lifecycle_missing` | Finish the project's setup checklist.                                                                                                       |
+| `runs_paused_org`, `runs_paused_project`                                         | Resume runs ([pause / resume](33-pause-resume.md)).                                                                                         |
+
+**Recovery.** Fix what the first blocker names, then retry. Changes take effect on the next check; nothing needs a restart. `GET /v1/orgs/:slug/readiness` returns the full list.
+
+**Source.** `packages/domain/src/run-readiness.ts` (codes and order), `packages/db/src/run-readiness.ts` (facts), `apps/worker-cron/src/schedule-readiness.ts` (scheduler).
+
 ### Step stuck running for >10 min
 <a id="step-stuck-running"></a>
 
@@ -23,8 +44,10 @@ What to do when something looks wrong in a self-hosted Mergecrew. Each entry is 
 
 **Symptom.** A run stops on a spend limit. The eventlog shows `AGENT_STEP_FAILED` with one of: `org_spend_limit_reached` (the run fails, `failureReason = org_spend_limit_reached`), `run_budget_exhausted` (the run's own cap), `org_daily_budget_exhausted`, or a per-step `BudgetTracker` exhaustion. A run that came due after the monthly limit was reached is cancelled with `cancelReason = org_spend_limit_reached`.
 
-**Likely cause.** One of three gates fired:
-- The org-wide **monthly spend limit** (#282, #888): on by default at $100/month; month-to-date spend met or exceeded it. Checked when a run starts, when a step starts and before every model call.
+**Likely cause.** One of these gates fired:
+
+- The org-wide **monthly spend limit** (#282, #888): on by default at $100/month; month-to-date spend met or exceeded it. Checked when a run is triggered (readiness), when a step starts and before every model call.
+- The **per-run cap** (`run_budget_exhausted`): new projects' default lifecycle caps each run at $10 (`budgetProfiles.default.run.usd`), and the Run now dialog can lower it.
 - The org-wide **daily budget** (`organizations.dailyBudgetUsd`) — same idea, scoped to today.
 - The **per-step budget** on the agent definition (`agents.<ref>.budget`) — the step exhausted its own tokens/usd allowance mid-iteration.
 
@@ -34,7 +57,7 @@ The daily budget is checked at *step entry*. The monthly limit is also checked b
 1. Read the eventlog payload to identify which gate fired.
 2. To raise the monthly limit: org settings → "Monthly spend limit" → set a new value (or turn it off, which needs a confirmation), or `PATCH /v1/orgs/:slug/spend-cap` with `{"monthlySpendCapUsd": <value>}` as an org admin. See [08-monthly-spend-cap.md](08-monthly-spend-cap.md).
 3. To bump the daily budget: org settings page → "Daily LLM budget" or `update organizations set daily_budget_usd = <new value> where id = '<org-id>'`.
-4. To bump the per-step cap: edit `agents.<ref>.budget.{tokens,usd}` in `mergecrew.yaml` and save (creates a new lifecycle version).
+4. To bump the per-step cap: edit `agents.<ref>.budget.{tokens,usd}` in `mergecrew.yaml` and save (creates a new lifecycle version). To raise the per-run cap, edit `budgetProfiles.<name>.run.usd` the same way.
 5. To wait it out: the daily budget resets at UTC midnight, the monthly cap on the 1st of the next month (UTC). There's no override.
 
 **Source.** Monthly limit: `packages/db/src/org-spend-limit.ts` (`orgSpendLimitStatus`), used by `apps/runner/src/step.ts`, the orchestrator, worker-cron and the API. Daily budget: `apps/runner/src/step.ts` (`checkDailyBudget`). Per-step cap: `packages/agent-runtime/src/budget.ts`.
@@ -65,7 +88,7 @@ The daily budget is checked at *step entry*. The monthly limit is also checked b
 1. **The change really is sensitive and a human should review it.** Open a tracker issue describing what the agent wanted to do, do the change manually, and merge. Mergecrew's policy is "automate the easy 80%, escalate the rest."
 2. **The pattern is too aggressive for this project.** Edit `lifecycle.human_gates.sensitive_path_patterns` in `mergecrew.yaml` (or the per-agent `do_not_touch` list) and save. The next run picks up the relaxed policy. Built-in rules can't be relaxed per project.
 
-**Source.** `apps/runner/src/step.ts` (look for `projectSensitivePatterns`). Policy engine: `packages/agent-runtime/src/policy.ts`.
+**Source.** `apps/runner/src/step.ts` (look for `projectSensitivePatterns`). Policy engine: `packages/agent-runtime/src/policy.ts`. Built-in rules: `PATH_RULES` in `packages/domain/src/path-rules.ts`. Paths are normalised before matching, so `docs/../.env` is checked as `.env`.
 
 ### GitHub App can't clone the repo
 <a id="vcs-clone-failed"></a>
@@ -132,14 +155,14 @@ The daily budget is checked at *step entry*. The monthly limit is also checked b
 **Likely cause.** One of:
 - The orchestrator stopped consuming. Check `mergecrew_orchestrator_tick_age_seconds` — anything above the configured staleness threshold means the sweeper is wedged.
 - Redis ran out of memory. With the shipped `noeviction` policy new enqueues fail with `OOM command not allowed` in the service logs; with an evicting policy BullMQ jobs get silently dropped. Check `redis-cli info memory` and `redis-cli config get maxmemory-policy`.
-- The runner pool is too small for the offered load. Each runner consumes one `runner.step` job at a time; the orchestrator dispatches concurrently up to the org concurrency cap.
+- The runner pool is too small for the offered load. Each runner takes up to `RUNNER_CONCURRENCY` `runner.step.instance` jobs at once; the orchestrator dispatches up to each org's concurrency cap.
 - A specific job keeps poisoning the worker (BullMQ retries it forever by default). Check the queue's `failed` state and look at the failed jobs' `failedReason`.
 
 **Recovery.**
 1. **Wedged orchestrator:** restart it. The heartbeat sweeper resumes from where it left off (the DB rows are the source of truth, not the queue). Look at the orchestrator logs in the minute before the restart to find the trigger.
 2. **Redis OOM:** raise `REDIS_MAXMEMORY` (and `REDIS_MEM_LIMIT`, which must stay above it) in `.env` and recreate the redis container. Keep `maxmemory-policy noeviction`: BullMQ requires it, and any evicting policy (`allkeys-lru`, `allkeys-lfu`, ...) drops job and lock keys, losing in-flight runs (see [03-credit-and-rate-handling.md](03-credit-and-rate-handling.md) for the cost-tracking risk).
-3. **Runner pool too small:** scale up the runner replica count. The orchestrator's `ORG_CONCURRENCY_CAP` is the upper bound — set it as wide as the runner pool can handle.
-4. **Poison job:** purge it from BullMQ's `failed` state. Filter to a specific job with `redis-cli LRANGE bull:runner.step:failed 0 -1` and use BullMQ's job-removal pattern; in extreme cases, `redis-cli DEL bull:runner.step:failed` drops them all.
+3. **Runner pool too small:** raise `RUNNER_CONCURRENCY` (mind the sandbox ceilings: the host needs `RUNNER_CONCURRENCY` × `RUNNER_SANDBOX_MAX_MEMORY` of memory) or add runner replicas. Each org's concurrency cap is the per-org bound; for orgs the deployment doesn't trust it is at most `ORG_CONCURRENCY_CAP_MAX`.
+4. **Poison job:** purge it from BullMQ's `failed` state. Filter to a specific job with `redis-cli ZRANGE bull:runner.step.instance:failed 0 -1` (Redis needs the password from `.env`: set `REDISCLI_AUTH`) and use BullMQ's job-removal pattern; in extreme cases, `redis-cli DEL bull:runner.step.instance:failed` drops them all.
 
 **Source.** Orchestrator queue wiring: `apps/orchestrator/src/main.ts`. Per-job retry behavior: each `Worker(...)` instance there. Concurrency cap: `apps/orchestrator/src/orchestrator.ts` (look for `OrgCapacityGate`).
 

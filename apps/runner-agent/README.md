@@ -6,7 +6,16 @@ See [ADR-0002](../../docs/adrs/0002-per-org-runner-profile.md) and [ADR-0003](..
 
 ## Status
 
-Per [ADR-0009](../../docs/adrs/0009-byo-agent-as-remote-sandbox-driver.md), the agent is the **remote `SandboxDriver`** for steps owned by orgs whose `runner_profile.kind = 'agent'`. The deployment-side supervisor (`apps/runner`) runs the agent loop (`runStep`) and marshals each shell command / file op into a POST that the agent picks up via long-poll, executes locally (using a process or docker driver), and replies to.
+Per [ADR-0009](../../docs/adrs/0009-byo-agent-as-remote-sandbox-driver.md), the agent is the **remote `SandboxDriver`** for steps owned by orgs whose `runner_profile.kind` is `agent` (and, launched per step, `github_actions` and `fargate_byo`). The deployment-side supervisor (`apps/runner`) runs the agent loop (`runStep`) and marshals each shell command / file op into a POST that the agent picks up via long-poll, executes locally (using a process or docker driver), and replies to.
+
+What the agent holds and checks:
+
+- **Its token.** An `mca_…` agent token from the org settings, or, for a per-step agent, a one-time `mcx_…` launch code that it trades at startup for a token bound to that step. A step-bound token expires with the step.
+- **Claims.** The agent that takes a step's job is the only one that may poll or answer that step's operations.
+- **Signed operations.** With each job the agent receives a per-step key. It runs only operations whose HMAC signature, step id and age check out, and each operation id once (`src/op-verifier.ts`). On `start` it always uses its own per-run directory and ignores host paths in the request.
+- **Nothing else.** No database access, no deployment encryption key, no LLM keys and no GitHub App private key. Model calls stay on the deployment.
+
+Protocol details: [docs/03-infrastructure/34-runner-agent.md § Protocol](../../docs/03-infrastructure/34-runner-agent.md#protocol-for-debugging). Where it fits: [runner isolation](../../docs/02-architecture/13-runner-isolation.md#bring-your-own-runners).
 
 Setup, Docker Compose and systemd examples, and troubleshooting: [docs/03-infrastructure/34-runner-agent.md](../../docs/03-infrastructure/34-runner-agent.md).
 
@@ -63,7 +72,7 @@ Resolution order is **repeated `--token`** > `MERGECREW_AGENT_TOKENS` (csv) > le
 ### Recommended setup
 
 - **Outbound HTTPS only.** The agent makes no inbound connections; no port exposure needed.
-- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs.
+- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs. Socket access is root-equivalent on that host, so run the agent on a machine dedicated to builds; [Docker socket security](../../docs/03-infrastructure/37-runner-docker-sock-security.md) lists hardening options.
 
 ### Self-host: skip the agent
 

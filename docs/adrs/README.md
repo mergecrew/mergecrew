@@ -25,14 +25,16 @@ Keep each ADR short — one page is the goal, two is the limit. If you need more
 
 ## Index
 
-| #     | Title                                                                            | Status   |
-| ----- | -------------------------------------------------------------------------------- | -------- |
-| 0001  | [Adopt ADR format under `docs/adrs/`](0001-adopt-adr-format.md)                  | Accepted |
-| 0002  | [Per-org `runner_profile` replaces global `RUNNER_SANDBOX`](0002-per-org-runner-profile.md) | Accepted |
-| 0003  | [Pull-based long-poll transport for runner-agent](0003-runner-agent-long-poll.md) | Accepted |
-| 0004  | [Enrollment token format and storage for runner-agent](0004-runner-agent-token-storage.md) | Accepted |
-| 0005  | [Per-run driver dispatch via profile-specific BullMQ queues](0005-per-profile-queues.md) | Accepted |
-| 0006  | [Trusted-org gating for the instance-builtin profile](0006-trusted-org-gating.md) | Accepted |
-| 0007  | [AWS auth via STS role assumption; envelope-encrypt PATs](0007-byo-cloud-credentials.md) | Accepted |
-| 0008  | [Default runner profile is `none`; runs blocked at scheduling](0008-default-profile-none.md) | Accepted |
-| 0009  | [BYO runner agent as a remote `SandboxDriver`](0009-byo-agent-as-remote-sandbox-driver.md) | Accepted |
+| #    | Title                                                                                        | Status   |
+| ---- | -------------------------------------------------------------------------------------------- | -------- |
+| 0001 | [Adopt ADR format under `docs/adrs/`](0001-adopt-adr-format.md)                              | Accepted |
+| 0002 | [Per-org `runner_profile` replaces global `RUNNER_SANDBOX`](0002-per-org-runner-profile.md)  | Accepted |
+| 0003 | [Pull-based long-poll transport for runner-agent](0003-runner-agent-long-poll.md)            | Accepted |
+| 0004 | [Enrollment token format and storage for runner-agent](0004-runner-agent-token-storage.md)   | Accepted |
+| 0005 | [Per-run driver dispatch via profile-specific BullMQ queues](0005-per-profile-queues.md)     | Accepted |
+| 0006 | [Trusted-org gating for the instance-builtin profile](0006-trusted-org-gating.md)            | Accepted |
+| 0007 | [AWS auth via STS role assumption; envelope-encrypt PATs](0007-byo-cloud-credentials.md)     | Accepted |
+| 0008 | [Default runner profile is `none`; runs blocked at scheduling](0008-default-profile-none.md) | Accepted |
+| 0009 | [BYO runner agent as a remote `SandboxDriver`](0009-byo-agent-as-remote-sandbox-driver.md)   | Accepted |
+| 0010 | [Step-scoped credentials for the runner](0010-step-scoped-credentials.md)                    | Accepted |
+| 0011 | [Sandbox containers through a restricted Docker API proxy](0011-docker-api-proxy.md)         | Accepted |

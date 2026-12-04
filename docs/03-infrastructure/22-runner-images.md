@@ -5,7 +5,7 @@ The runner has two distinct sets of Docker images:
 1. **Supervisor images** (`infra/docker/Dockerfile.*`) — the long-running services (api / orchestrator / runner / worker-cron / web). Built on the host by `scripts/deploy.sh` for the [single-VM deploy](19-vm-deploy.md), or built and pushed by `deploy-services.yml` for ECS. Only the runner supervisor image's [full vs slim variants](#runner-supervisor-image-full-vs-slim) are covered here.
 2. **Workspace images** (`infra/images/runner-*/`) — the *per-run* containers the docker `SandboxDriver` (#557) launches for each agent step. The rest of this doc is about those.
 
-When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its agent's shell commands (`build.*`, `repo.git.*`) inside one of these images. The supervisor process never executes user-derived shell.
+With the docker driver (the default), every `runner.step.instance` job runs its agent's build and shell commands (`build.*`, `repo.git.*`) inside one of these images. The supervisor process never executes user-derived shell. How the sandbox is started and stopped is in [runner isolation](../02-architecture/13-runner-isolation.md#the-docker-driver).
 
 ## Available images
 
@@ -27,16 +27,16 @@ When `RUNNER_SANDBOX=docker`, every `runner.step` BullMQ job ends up running its
 
 These are checked in CI; an image build that violates any of them fails to publish.
 
-- **Non-root user.** A user `mergecrew` with uid/gid `1001`. The driver launches the container with `--user 1001:1001`, so root inside the image is irrelevant — but uid 1001 must own its writable mount points.
+- **Non-root user.** A user `mergecrew` with uid/gid `1001`. The driver always passes `--user` with the sandbox uid, so root inside the image is never used. That uid is `RUNNER_SANDBOX_UID` (default `1001`); `docker-compose.prod.yml` sets it to the runner's own uid, 10003, which owns the host workspace. Images must therefore work for a uid that may have no `/etc/passwd` entry; the writable places are `/workspace` (the bind-mounted workspace) and the tmpfs mounts at `/tmp` and `/home/mergecrew`.
 - **`/workspace` exists.** Owned by `1001:1001`, mode `0775`. The driver bind-mounts the host workspace here.
 - **Required tools.** `bash`, `git`, `curl`, `ca-certificates`, `tini`, and `mise` are present on `$PATH`. Build skills assume `git`; `tini` reaps zombies under the driver's sleep-loop entrypoint; `mise` (#568) honors `.tool-versions`.
-- **No secrets.** The image cannot ship a `.npmrc` with a token, an SSH key, a service-account JSON, etc. The CI build runs in a clean env; runtime secrets come from the per-project `ProjectSecret` rows the supervisor injects via `--env` at exec time.
+- **No secrets.** The image cannot ship a `.npmrc` with a token, an SSH key, a service-account JSON, etc. The CI build runs in a clean env. A sandbox starts from an environment allowlist, and the supervisor's own secrets never reach it.
 - **Read-only-root tolerant.** The driver mounts `/` read-only and provides tmpfs at `/tmp` and `/home/mergecrew`. The image must run without writing outside those mounts and `/workspace`.
 - **Size.** Per-image budgets are enforced in CI:
   - `runner-node` ≤ 250 MB compressed
   - `runner-python` / `runner-go` / `runner-java` ≤ 800 MB compressed
   - `runner-polyglot` ≤ 1.5 GB compressed
-- **Entrypoint is `tini --`.** The driver overrides `CMD` with `sh -c 'while true; do sleep 3600; done'` so multiple `docker exec`s share one container.
+- **Entrypoint is `tini --`.** The driver overrides `CMD` with `sleep <lifetime>` (`RUNNER_SANDBOX_MAX_LIFETIME`) so multiple `docker exec`s share one container, and the container ends on its own if it is ever left behind.
 
 ## Publishing
 
@@ -61,21 +61,19 @@ The job runs five contract checks before declaring success:
 1. **`.devcontainer/devcontainer.json` in the project repo (#570) — disabled by default.** Building a devcontainer runs the tenant's Dockerfile on the supervisor host's Docker daemon, with network access during `RUN` steps. **This is unsafe on any host shared between tenants or with the control plane.** It only runs when the operator sets `MERGECREW_ENABLE_DEVCONTAINER_BUILD=1`, which should be limited to dedicated single-tenant runner hosts. When enabled, the supervisor runs the `@devcontainers/cli` version pinned in the runner's lockfile (no `npx -y`), with a minimal environment; it rejects configs that use `runArgs`, `mounts`, `privileged`, `capAdd`, `securityOpt`, `workspaceMount`, `initializeCommand`, `dockerComposeFile`, `build.options` or network settings, and any build context or Dockerfile outside the workspace. Images are tagged and cached per organization, keyed by a hash of the full build context, so two organizations never share an image. Failures and rejections fall back transparently to the next step.
 2. `SandboxStartOpts.image` from `mergecrew.yaml` `runner.image` (#559).
 3. `RUNNER_DEFAULT_IMAGE` env on the supervisor.
-4. The hard-coded fallback `node:20-bookworm-slim` (kept narrow because Phase 2 stack detection (#566) picks the right image automatically — operators should set `RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26` until stack-based image resolution lands).
-
-Once #566 lands (lockfile-based stack detection), the supervisor picks the right `runner-<stack>` image without operator input.
+4. The hard-coded fallback `node:20-bookworm-slim`. Set `RUNNER_DEFAULT_IMAGE` (`.env.example` suggests `ghcr.io/mergecrew/runner-polyglot:lts`) so projects without a `runner.image` get a maintained stock image.
 
 ## Workspace ownership (host side)
 
-The DockerDriver bind-mounts the supervisor's host workspace at `/workspace` inside the container, and the container runs as uid 1001 — so the host workspace **must be owned by uid 1001** for the build to read/write it. The driver attempts a best-effort recursive `chown 1001:1001` before `docker run` (`packages/sandbox-driver/src/workspace-prep.ts`). For that chown to succeed, the supervisor needs **CAP_CHOWN** (or equivalent).
+The driver bind-mounts the step's host workspace at `/workspace` and runs the container as the sandbox uid, so that uid must own the workspace. `docker-compose.prod.yml` makes this hold without a chown at run time: the runner and its sandboxes share uid 10003, and the one-shot `prepare-volumes` service gives `/var/mergecrew/work` and `/var/mergecrew/cache` to 10003 before the runner starts. The runner itself has no `CAP_CHOWN`.
 
-Three setups satisfy this:
+Outside that compose file, one of these must hold:
 
-1. **Supervisor runs as root inside its own container.** Standard pattern for self-hosters using the default `docker-compose.full.yml`. CAP_CHOWN is present.
-2. **Rootless Docker with user-namespace remapping.** uid 1001 inside the container maps to a non-1001 uid on the host that the supervisor already owns. The chown is then a no-op.
-3. **External workspace preparation.** Operator owns the workspace dir at uid 1001 from the start (e.g., systemd `User=mergecrew-runner`) and the supervisor never needs to chown.
+1. **Same uid.** Run the supervisor as the sandbox uid (`RUNNER_SANDBOX_UID`), and own the workspace and cache roots with it.
+2. **Rootless Docker with user-namespace remapping.** The sandbox uid maps to a host uid the supervisor already owns.
+3. **External preparation.** The operator owns the workspace dir at the sandbox uid from the start (e.g., a systemd `User=` or a provisioning step).
 
-If the chown fails (EPERM/EACCES), the driver logs a warning and the build inside the sandbox may surface EACCES on writes. The fix is one of the three setups above, not a code change.
+If ownership is wrong, the driver logs a warning and builds inside the sandbox fail with `EACCES` on writes (`packages/sandbox-driver/src/workspace-prep.ts`).
 
 ## Building locally
 
@@ -218,7 +216,7 @@ With `RUNNER_SANDBOX=process` build and test commands run inside the runner cont
 
 - `node` (the runner);
 - `git` over HTTPS (workspace clone / fetch / commit / push; SSH transports are disabled by the hardened git wrapper);
-- `docker` CLI against the bind-mounted socket (`DockerDriver`, and the devcontainer build when enabled);
+- `docker` CLI against the Docker API proxy (`DockerDriver`; `DOCKER_HOST=tcp://docker-proxy:2375` with `docker-compose.prod.yml`);
 - the entrypoint's `gosu`, `stat`, `getent`, `addgroup`, `adduser`.
 
 The slim image is well under half the size (about 0.6 GB unpacked, against about 1.4 GB for the full one). It sets `MERGECREW_RUNNER_IMAGE_VARIANT=slim`, and the runner exits at startup with a clear error if it is started with `RUNNER_SANDBOX` unset or `process`, rather than failing mid-run on a missing compiler.
@@ -236,6 +234,6 @@ With `docker-compose.prod.yml`, set `RUNNER_IMAGE_VARIANT=slim` (together with `
 ## Refs
 
 - Parent EPIC: #555
-- RFC: `docs/02-architecture/13-runner-isolation.md` § 5.2 (Image strategy), § 5.3 (Tooling install)
+- [Runner isolation § Image strategy](../02-architecture/13-runner-isolation.md#image-strategy) and [§ Tooling install](../02-architecture/13-runner-isolation.md#tooling-install)
 - Driver: `packages/sandbox-driver/src/docker-driver.ts` (#557)
 - Tracking: #558 (this image), #567 (other stacks), #568 (mise + .tool-versions), #571 (BYO)

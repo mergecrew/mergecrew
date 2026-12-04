@@ -2,58 +2,68 @@
 
 ## Component map
 
+The production layout, as `docker-compose.prod.yml` runs it on one host. Edge labels name the Docker network a connection uses. `redis` and `docker-api` are internal-only networks; sandbox containers join none of the stack's networks.
+
 ```mermaid
-graph TD
-    Browser[Browser — Next.js<br/>Server Components, SSE client]
-    BFF[BFF — Next.js Route Handlers<br/>NextAuth, per-org session, SSR]
-    API[Mergecrew API — NestJS<br/>Auth · Org · Project · Lifecycle · Run ·<br/>Approval · Changeset · Timeline · Cost · LLM]
-    PG[(Postgres<br/>RLS-enforced)]
-    Redis[(Redis<br/>BullMQ, pubsub, rate buckets)]
-    Blob[(Object store<br/>artifacts, transcripts, diffs)]
-    Vec[(Vector store<br/>pgvector, shares PG)]
-    Hooks[Outbound webhooks<br/>Slack, email, analytics]
-    Orch[Orchestrator<br/>BullMQ workers + durable engine]
-    Runner[Runner<br/>BullMQ consumer of runner.step<br/>hosts agent-runtime + skills + llm router<br/>per-step git workspace]
-    Ext[External providers<br/>Anthropic · OpenAI · Bedrock · Ollama<br/>GitHub · GitHub Actions · Vercel · Linear · Sentry · Slack]
+flowchart LR
+    browser([Browser]) -->|HTTPS| web
+    agent["runner-agent<br/>(org's own machine)"] -->|HTTPS long-poll| api
 
-    Browser -->|HTTPS REST + SSE| BFF
-    BFF -->|JWT + BFF_TRUST_TOKEN| API
-    API --> PG
-    API --> Redis
-    API --> Blob
-    API --> Vec
-    API --> Hooks
-    Orch <--> PG
-    Orch <--> Redis
-    Orch -->|dispatch runner.step| Runner
-    Runner -->|step-reply| Orch
-    Runner -->|tool calls| Ext
+    subgraph host["Host: docker-compose.prod.yml"]
+        web["web<br/>Next.js BFF"]
+        api["api<br/>NestJS"]
+        orch[orchestrator]
+        cron[worker-cron]
+        runner["runner<br/>step supervisor"]
+        redis[("Redis<br/>password required")]
+        proxy["docker-proxy<br/>restricted Docker API"]
+        pg[("Postgres 18<br/>RLS")]
+        daemon["Docker daemon"]
+        sandbox["sandbox containers<br/>one per step"]
+    end
 
-    classDef edge fill:#eef2ff,stroke:#4f46e5,color:#312e81
-    classDef svc fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    classDef store fill:#fef3c7,stroke:#d97706,color:#92400e
-    classDef ext fill:#fee2e2,stroke:#dc2626,color:#991b1b
-    class Browser,BFF edge
-    class API,Orch,Runner svc
-    class PG,Redis,Blob,Vec store
-    class Hooks,Ext ext
+    web -->|internal| api
+    api -->|redis| redis
+    orch -->|redis| redis
+    cron -->|redis| redis
+    runner -->|redis| redis
+    api --> pg
+    orch --> pg
+    cron --> pg
+    runner --> pg
+    runner -->|internal: step credentials| api
+    runner -->|docker-api| proxy
+    proxy -->|socket| daemon
+    daemon --> sandbox
+    runner -->|HTTPS| ext["LLM providers, GitHub,<br/>deploy targets"]
 ```
+
+- **web** is the only service a browser talks to. It is the BFF: NextAuth sessions, server-side rendering and a proxy to the API. It doesn't join the Redis network or hold database credentials.
+- **api** owns tenant-aware CRUD, auth, gates, cost tracking, the runner-agent endpoints, and the step-credential exchange that hands the runner its per-step secrets.
+- **orchestrator** runs the durable run engine on BullMQ and Postgres, routes each step by the org's runner profile, and signs a credential for every step it dispatches.
+- **runner** runs the agent loop for one step at a time per slot. It calls the model, applies tool policy, and runs build and shell work in a sandbox container through the Docker API proxy. It never mounts the Docker socket.
+- **docker-proxy** is the only container with the Docker socket. It allows only the API calls the sandbox driver needs ([ADR-0011](../adrs/0011-docker-api-proxy.md)).
+- **worker-cron** finds due schedules, checks readiness, and runs nightly evals.
+- **runner-agent** runs on an org's own machine for bring-your-own runners. It pulls work from the API over HTTPS; nothing connects to it.
+- **Postgres** usually runs on the host (Postgres 18 with pgvector, RLS). **Redis** backs BullMQ, pubsub for live updates, and rate-limit counters.
+
+A one-shot `prepare-volumes` service sets data-directory ownership before the others start, and a `migrate` service (its own image) applies migrations during a deploy. See [VM deploy](../03-infrastructure/19-vm-deploy.md).
 
 ## Layering
 
 Mergecrew is a layered system. Each layer has a single responsibility and one well-defined interface to the layer below.
 
-| Layer | Concern | Implementation |
-|---|---|---|
-| **UI** | rendering, input, real-time view | Next.js 16 (App Router) + Tailwind + lucide-react |
-| **BFF** | session, per-org guarding, SSR data, SSE proxy | Next.js route handlers; trust-token exchange with API |
-| **API** | tenant-aware CRUD, business rules, gate evaluation, cost tracking | NestJS modules (`apps/api`) |
-| **Orchestration** | durable run scheduling, retries, rate-limit pause/resume, idempotency | Custom engine on BullMQ + Postgres (`apps/orchestrator`) |
-| **Runner** | execute one agent step inside a sandboxed workspace | BullMQ `runner.step` consumer (`apps/runner`) |
-| **Agent runtime** | LangGraph StateGraph: agent node ↔ tools node loop | `@mergecrew/agent-runtime` (`packages/agent-runtime/src/loop.ts`) |
-| **LLM abstraction** | LangChain `BaseChatModel` factory + capability router | `@mergecrew/llm` (`packages/llm`) |
-| **Skill abstraction** | side-effecting capabilities the agent can invoke | `@mergecrew/skills` (`packages/skills`) |
-| **Adapter layer** | VCS, deploy, tracker, comms | One package per family under `packages/adapters-*` |
+| Layer                 | Concern                                                               | Implementation                                                                       |
+| --------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| **UI**                | rendering, input, real-time view                                      | Next.js 16 (App Router) + Tailwind + lucide-react                                    |
+| **BFF**               | session, per-org guarding, SSR data, SSE proxy                        | Next.js route handlers; trust-token exchange with API                                |
+| **API**               | tenant-aware CRUD, business rules, gate evaluation, cost tracking     | NestJS modules (`apps/api`)                                                          |
+| **Orchestration**     | durable run scheduling, retries, rate-limit pause/resume, idempotency | Custom engine on BullMQ + Postgres (`apps/orchestrator`)                             |
+| **Runner**            | execute one agent step; build and shell work in a sandbox container   | BullMQ `runner.step.instance` consumer (`apps/runner`) + `@mergecrew/sandbox-driver` |
+| **Agent runtime**     | LangGraph StateGraph: agent node ↔ tools node loop                    | `@mergecrew/agent-runtime` (`packages/agent-runtime/src/loop.ts`)                    |
+| **LLM abstraction**   | LangChain `BaseChatModel` factory + capability router                 | `@mergecrew/llm` (`packages/llm`)                                                    |
+| **Skill abstraction** | side-effecting capabilities the agent can invoke                      | `@mergecrew/skills` (`packages/skills`)                                              |
+| **Adapter layer**     | VCS, deploy, tracker, comms                                           | One package per family under `packages/adapters-*`                                   |
 
 Layers above can call layers below. Below cannot call above (events bubble up via the eventlog; not synchronous).
 
@@ -65,7 +75,9 @@ mergecrew/
     web/                  Next.js 16 (App Router)
     api/                  NestJS HTTP + SSE (port 4000)
     orchestrator/         BullMQ workers + custom durable engine
-    runner/               BullMQ consumer of `runner.step`
+    runner/               BullMQ consumer of `runner.step.instance` (step supervisor)
+    runner-agent/         Bring-your-own runner (runs on the org's machine)
+    runner-dns/           Optional DNS allowlist resolver for sandbox egress
     worker-cron/          Schedule scanner (enqueues `run.due`)
   packages/
     domain/               Zod-shaped domain types & enums
@@ -77,11 +89,13 @@ mergecrew/
     adapters-tracker/     LinearProvider, GitHubIssuesProvider
     adapters-comms/       SlackProvider, EmailProvider (SMTP + Resend)
     db/                   Prisma schema, migrations, RLS, withTenant/withSystem
+    sandbox-driver/       docker, kubernetes, fargate, http (runner agent) and process drivers
     eventlog/             Append-only timeline event types & repository
     config-yaml/          mergecrew.yaml parser/validator
   infra/
     aws/                  Terraform sketch (not yet wired up)
-    docker/               Dockerfiles for api, runner, orchestrator, web, worker-cron
+    docker/               Dockerfiles for api (+ migrate target), runner, orchestrator, web, worker-cron
+    images/               Sandbox workspace images (runner-node, -python, -go, -java, -polyglot)
     sql/                  RLS bootstrap + init scripts
 ```
 
@@ -91,9 +105,9 @@ Mergecrew runs as four backend services plus the web app, each independently sca
 
 - `web` — Next.js, stateless, autoscales on request count. Port 3000.
 - `api` — NestJS HTTP + SSE, stateless, autoscales on request count. Port 4000.
-- `orchestrator` — Six BullMQ workers (`run.due`, `orchestrator.dispatch`, `orchestrator.gate.resume`, `orchestrator.rate-limit.resume`, `webhook.inbound`, `orchestrator.step-reply`). State lives in Postgres; multiple replicas can run in parallel because BullMQ guarantees per-job exclusivity. See `apps/orchestrator/src/main.ts:23-57`.
-- `runner` — BullMQ consumer of `runner.step` (default `RUNNER_CONCURRENCY=4`). The only process that holds an LLM client and a per-step git workspace. See `apps/runner/src/main.ts`.
-- `worker-cron` — Polls `Schedule` rows on an interval (`WORKER_CRON_TICK_MS`, default 60s) and enqueues `run.due` jobs when a project's cron is due. See `apps/worker-cron/src/main.ts`.
+- `orchestrator` — BullMQ workers (`run.due`, `orchestrator.dispatch`, `orchestrator.gate.resume`, `orchestrator.rate-limit.resume`, `orchestrator.org-cap-wait`, `orchestrator.step-reply`, webhooks, digests) plus the heartbeat sweeper. State lives in Postgres; BullMQ guarantees per-job exclusivity. See `apps/orchestrator/src/main.ts`.
+- `runner` — BullMQ consumer of `runner.step.instance` (default `RUNNER_CONCURRENCY=4`). The only process that holds an LLM client and a per-run git workspace. In production it holds no KMS key and no GitHub App key: it gets each step's secrets from the API. See `apps/runner/src/main.ts` and [runner isolation](13-runner-isolation.md).
+- `worker-cron` — Polls `Schedule` rows on an interval (`WORKER_CRON_TICK_MS`, default 60s), runs the [run readiness](06-workflow-engine.md#run-readiness) check, and enqueues `run.due` jobs when a project's cron is due and the project can run. See `apps/worker-cron/src/main.ts`.
 
 ## Data flow: a run, end to end
 
@@ -103,33 +117,34 @@ sequenceDiagram
     participant Cron as worker-cron
     participant Orch as orchestrator
     participant Run as runner
-    participant Agent as agent-runtime<br/>(LangGraph)
+    participant API as api
     participant LLM as LLM provider
-    participant DB as Postgres
+    participant Sbx as sandbox
     participant Bus as Redis pubsub → SSE
 
+    Cron->>Cron: readiness check passes
     Cron->>Orch: enqueue run.due
-    Orch->>DB: create DailyRun + WorkflowRun
-    Orch->>Run: dispatch runner.step
-    Run->>Agent: runAgentStep()
-    loop until tool_calls = 0 or budget/iteration cap
-        Agent->>LLM: bound.invoke(messages)
-        LLM-->>Agent: AIMessage + usage_metadata
-        Agent->>Agent: execute tool calls via SkillExecutor
+    Orch->>Orch: create run, sign step credential
+    Orch->>Run: runner.step.instance
+    Run->>API: exchange credential for step secrets
+    API-->>Run: LLM keys, repo-scoped GitHub token
+    loop until no tool calls, or a budget or loop limit
+        Run->>LLM: model call
+        LLM-->>Run: reply + usage
+        Run->>Sbx: build and test commands
     end
-    Run->>Orch: enqueue orchestrator.step-reply
-    Orch->>DB: persist new state, evaluate next step
-    Orch->>Bus: emit timeline events
-    Bus-->>Run: SSE clients receive updates
-    Note over Orch,Run: rate_limited → delayed resume on orchestrator.rate-limit.resume<br/>gated_reject → pause branch until human approval/rejection
+    Run->>Orch: orchestrator.step-reply
+    Orch->>Orch: persist state, pick next step
+    Orch->>Bus: timeline events
+    Note over Orch,Run: rate_limited → delayed resume<br/>gated_reject → wait for a human
 ```
 
-1. `worker-cron` finds a due `Schedule` and enqueues `run.due` with `{organizationId, projectId}`.
-2. The orchestrator's `run.due` worker creates a `DailyRun` + initial `WorkflowRun` and dispatches the first agent step onto the `runner.step` queue.
-3. `runner` picks up the job, sets up the git workspace, and calls `runAgentStep()` from `@mergecrew/agent-runtime`. This builds a LangGraph `StateGraph` with two nodes:
+1. `worker-cron` finds a due `Schedule`, checks that the project can run ([run readiness](06-workflow-engine.md#run-readiness)), and enqueues `run.due` with `{organizationId, projectId}`. **Run now** goes through the same check in the API.
+2. The orchestrator's `run.due` worker creates a `DailyRun` + initial `WorkflowRun` and dispatches the first agent step. For the built-in runner that is a `runner.step.instance` job carrying a credential signed for that step; for a bring-your-own runner the step also goes on the org's agent queue.
+3. `runner` picks up the job, trades the credential with the API for the step's secrets, sets up the git workspace, starts a sandbox and calls `runAgentStep()` from `@mergecrew/agent-runtime`. This builds a LangGraph `StateGraph` with two nodes:
    - **agent node**: resolves a `(provider, model)` via `CapabilityRouter`, builds a LangChain `BaseChatModel` (`ChatAnthropic` / `ChatOpenAI` / `ChatBedrockConverse` / `ChatOllama`), binds the agent's tools, and invokes it.
-   - **tools node**: validates each tool call against `PolicyEngine`, executes the matching skill via `SkillExecutor`, appends a `ToolMessage` for the model.
-4. On step completion, the runner enqueues a reply on `orchestrator.step-reply` with the outcome.
+   - **tools node**: validates each tool call against `PolicyEngine`, executes the matching skill via `SkillExecutor` (build and shell commands run in the sandbox), appends a `ToolMessage` for the model.
+4. On step completion, the runner removes the sandbox and enqueues a reply on `orchestrator.step-reply` with the outcome.
 5. The orchestrator persists the new state, evaluates which step(s) come next, and dispatches them.
 6. SSE clients receive timeline events through Redis pubsub (`@mergecrew/eventlog`).
 7. On `rate_limited`, the agent runtime returns up to the orchestrator, which enqueues a delayed job on `orchestrator.rate-limit.resume`. Runners stay free to serve other tenants.
@@ -165,6 +180,7 @@ The orchestrator must be **durable** because runs span hours, processes restart,
 
 - **Tenancy**: every record carries `organization_id`. Postgres RLS enforces isolation. `withTenant(orgId, fn)` and `withSystem(fn)` in `@mergecrew/db` set the connection's `app.org_id` GUC. See `docs/02-architecture/03-multi-tenancy.md`.
 - **Auth**: NextAuth on the BFF; the BFF exchanges an authenticated email for a JWT at the API using a shared `BFF_TRUST_TOKEN` header (`apps/api/src/modules/auth/auth.controller.ts:18`).
-- **Secrets**: BYOK provider keys are stored per-tenant in Postgres, envelope-encrypted with `KMS_MASTER_KEY`. They are never logged and never returned in API responses.
+- **Secrets**: BYOK provider keys are stored per-tenant in Postgres, envelope-encrypted with `KMS_MASTER_KEY`. They are never logged and never returned in API responses. The API, orchestrator and worker-cron hold the KMS key; the runner gets only the current step's secrets, through a step credential ([security § Credential map](11-security.md#credential-map)).
+- **Readiness and spend**: one [run readiness](06-workflow-engine.md#run-readiness) check decides whether a run may start; the org's monthly spend limit (on by default) and the per-run cap stop runs that would overspend.
 - **Cost ledger**: every model call writes a `ModelTurn` row with input/output/cache tokens, latency, and `usdEstimate` from `priceFor()` (`packages/llm/src/pricing.ts`).
 - **Eventlog**: append-only `timeline_events` table; the canonical source of "what happened." Streamed to SSE clients via Redis pubsub.

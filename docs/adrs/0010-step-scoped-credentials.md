@@ -1,0 +1,55 @@
+# ADR-0010: Step-scoped credentials for the runner
+
+**Status:** Accepted — 2026-12-04.
+
+## Context
+
+The runner (`apps/runner`) executes agent steps for many organizations. Each step needs a few tenant secrets: the org's LLM provider keys, the project's tracker and error-tracker tokens, and a GitHub installation token to clone, push and open pull requests.
+
+The simplest design gives the runner the deployment-wide keys that produce these secrets: `KMS_MASTER_KEY`, the GitHub App private key and an internal API token. The runner is also the service closest to code the agents write and run. We want the process that sits next to tenant code to hold as little as possible, and every secret it does receive to be limited to one step.
+
+Constraints:
+
+- [ADR-0009](0009-byo-agent-as-remote-sandbox-driver.md) keeps the agent loop on the deployment side, so the runner still needs real secrets for the step it is running.
+- Local development and the trial compose stack run every service with every key. They must keep working without extra setup.
+- Steps are retried and re-dispatched by the heartbeat sweeper, so a credential cannot be single-use per dispatch.
+
+## Decision
+
+We will give each dispatched step a short-lived credential signed by the orchestrator, and the runner will trade it with the API for that step's secrets.
+
+1. **Signing.** The orchestrator signs a credential into every `runner.step.instance` job and every re-dispatch. The format is `mcs1.<claims>.<HMAC-SHA256>`. The claims are the step, org and project ids and an expiry of at most 24 hours. The key is `MERGECREW_STEP_CREDENTIAL_KEY`, which only the orchestrator and the API hold (`packages/db/src/step-credential.ts`).
+2. **Exchange.** The runner calls the API once per step:
+   - `POST /v1/runner/steps/:stepId/credentials` returns the org's decrypted LLM provider keys, the project's tracker and error-tracker tokens and, for the GitHub Actions runner profile, the org's runner token.
+   - `POST /v1/runner/steps/:stepId/installation-token` returns a GitHub installation token for the project's connected repository only, with an explicit permission set: contents, pull requests, issues, metadata, checks, statuses and actions. It never includes `workflows` or administration.
+3. **Checks.** Both routes accept a credential only if its signature is valid, it has not expired, its step matches the path, and that step is still `pending` or `running` in the claimed org and project. Both log what was issued (counts and names, never values).
+4. **Runner environment.** The production runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or client secret, or `MERGECREW_INTERNAL_TOKEN`, and it no longer mounts `./secrets`. A runner that does have the keys (local development, the trial stack) keeps decrypting and minting locally.
+5. **Bring-your-own runners.** The credential is never given to a runner agent. The supervisor uses it to authenticate the sandbox ops it dispatches to the agent.
+
+## Consequences
+
+**Good.**
+
+- The runner can only obtain secrets for steps that are live right now, and only for the org and project the step belongs to.
+- GitHub tokens are limited to one repository and cannot change workflow files, so a token taken from a step can't widen its own reach.
+- The KMS key and the GitHub App key live in fewer processes: api, orchestrator and worker-cron hold the KMS key; api and orchestrator hold the App key.
+- Every issue of a secret is an API log line tied to a step.
+
+**Bad.**
+
+- One more required production secret, `MERGECREW_STEP_CREDENTIAL_KEY`. `scripts/check-prod-env.sh` requires 32 or more characters and a value different from `SKILL_SIGNING_KEY`.
+- The runner now depends on the API being up to start a step.
+- api, orchestrator and runner must be deployed from the same release. Steps queued by an older orchestrator carry no credential and fail with a clear message; retrying the run fixes them.
+- The runner still holds some deployment-wide values: `DATABASE_SYSTEM_URL`, email settings, deploy-provider tokens and AWS variables. Moving those behind the API is follow-up work.
+
+## Alternatives considered
+
+- **Keep the keys in the runner and rely on the sandbox.** Simpler, but the runner would hold more than any single step needs.
+- **Per-step database rows with one-time tokens.** Single use breaks retries and heartbeat re-dispatch, and adds writes on every dispatch. An HMAC credential bound to the step's live status gives the same scope without new tables.
+- **Signed JWTs with a public key.** Only two services verify, and both are ours. A shared HMAC key is enough and keeps the format small.
+- **A secrets broker (Vault or a cloud secret manager).** Strong, but a heavy dependency for a self-hosted project that runs on one VM. The API already owns decryption, so it acts as the broker.
+
+## Realized in
+
+- #1041: credential signing, the two API routes, the runner client (`apps/runner/src/step-credentials.ts`), the compose and preflight changes.
+- [Security § Secret handling](../02-architecture/11-security.md#secret-handling-byok-keys-project-secrets) and [VM deploy § 6](../03-infrastructure/19-vm-deploy.md#6-step-credentials-runner-without-the-kms-or-github-app-key) describe the result.
