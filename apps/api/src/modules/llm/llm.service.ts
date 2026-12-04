@@ -18,31 +18,36 @@ import { TenantContextService } from '../../common/tenant-context.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
 
 export function defaultProbeModel(kind: string): string | undefined {
-  // Cheap, widely-available models for connectivity checks. Customers can
-  // still override via the request body if these aren't available on
-  // their account.
+  // The cheap tier of each provider, for connectivity checks. Customers
+  // can still override via the request body if these aren't available
+  // on their account.
   if (kind === 'anthropic') return 'claude-haiku-5-5';
-  if (kind === 'openai') return 'gpt-4o-mini';
+  if (kind === 'openai') return 'gpt-6-luna';
   if (kind === 'bedrock') return 'global.anthropic.claude-haiku-5-5';
   if (kind === 'ollama') return 'qwen3:4b';
   return undefined;
 }
 
 // Initial model list seeded into `capabilityOverrides.models` when an
-// admin creates a hosted-API provider without declaring any models. Both
-// entries match the catalog prefixes in `packages/llm/src/models.ts` so
-// `capabilitiesFor()` returns `{ tools: true, longContext: 200_000 }` —
-// the capability profile the runner's planner/coder/reviewer require.
+// admin creates a hosted-API provider without declaring any models: the
+// provider's current flagship first (the default profile prefers it),
+// then its cheap tier. Both match the catalog prefixes in
+// `packages/llm/src/models.ts`, so `capabilitiesFor()` gives them the
+// tools + long-context profile the planner/coder/reviewer require.
+//
+// The list is copied into the provider row (and the default profile)
+// when the provider is created, so changing it here never changes the
+// model an existing provider or project runs on.
 //
 // Ollama is excluded because `createProvider` already auto-probes the
 // endpoint and discovers the real list of pulled models.
 export function defaultModelsForKind(kind: string): string[] {
-  if (kind === 'anthropic') return ['claude-sonnet-5-5', 'claude-haiku-5-5'];
-  if (kind === 'openai') return ['gpt-4o', 'gpt-4o-mini'];
+  if (kind === 'anthropic') return ['claude-opus-5-5', 'claude-haiku-5-5'];
+  if (kind === 'openai') return ['gpt-6.2-astra', 'gpt-6-luna'];
   if (kind === 'bedrock')
     // Bedrock serves these through inference profiles only (no bare
     // on-demand model ID); `global.` works from every region.
-    return ['global.anthropic.claude-sonnet-5-5', 'global.anthropic.claude-haiku-5-5'];
+    return ['global.anthropic.claude-opus-5-5', 'global.anthropic.claude-haiku-5-5'];
   return [];
 }
 

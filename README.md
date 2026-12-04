@@ -364,12 +364,14 @@ The provider abstraction routes through LangChain's official integrations, so no
 PID=$(curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/providers \
   -H "$H" -H 'content-type: application/json' \
   -d '{"kind":"anthropic","label":"Anthropic","apiKey":"'"$ANTHROPIC_API_KEY"'",
-       "capabilityOverrides":{"models":["claude-sonnet-5-5"]}}' | jq -r .id)
+       "capabilityOverrides":{"models":["claude-opus-5-5","claude-haiku-5-5"]}}' | jq -r .id)
 
 curl -sS -X POST http://localhost:4000/v1/orgs/demo/llm/profiles \
   -H "$H" -H 'content-type: application/json' \
-  -d "{\"name\":\"anthropic\",\"preferenceOrder\":[\"$PID/claude-sonnet-5-5\"],\"capabilityRouting\":{}}"
+  -d "{\"name\":\"anthropic\",\"preferenceOrder\":[\"$PID/claude-opus-5-5\",\"$PID/claude-haiku-5-5\"],\"capabilityRouting\":{}}"
 ```
+
+If you leave `capabilityOverrides.models` out, a new provider gets its current flagship and cheap tier: `claude-opus-5-5` + `claude-haiku-5-5` (Anthropic), `global.anthropic.claude-opus-5-5` + `global.anthropic.claude-haiku-5-5` (Bedrock inference profiles) or `gpt-6.2-astra` + `gpt-6-luna` (OpenAI). The list is stored on the provider, so later default changes never move an existing provider to another model.
 
 Credentials are envelope-encrypted at rest using `KMS_MASTER_KEY` from `.env`.
 

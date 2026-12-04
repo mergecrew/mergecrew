@@ -17,7 +17,7 @@ The runtime turns an `AgentDefinition` into work performed against the connected
 type AgentDefinition = {
   kind: AgentKind;                // e.g., "BackendEngineer"
   systemPrompt?: string;          // role-shaped, optional; falls back to defaultSystemPrompt(kind)
-  model?: string;                 // either "capability:..." or a concrete ProviderRef ("anthropic/claude-sonnet-4-6")
+  model?: string;                 // either "capability:..." or a concrete ProviderRef ("anthropic/claude-opus-5-5")
   skills: (string | { name: string })[];   // skill names; resolved via SkillExecutor
   doNotTouch?: string[];          // glob patterns checked by PolicyEngine
   maxStepsPerRun?: number;        // default 12
@@ -126,7 +126,7 @@ The runner builds a fresh `ProviderRegistry` per agent step, so BYOK keys are no
 
 ## Capability requirements & routing
 
-Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` (e.g., `anthropic/claude-sonnet-4-6`).
+Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` (e.g., `anthropic/claude-opus-5-5`).
 
 `CapabilityRouter.resolve()` (`packages/llm/src/router.ts:28-41`) walks `[override, ...profile.preferenceOrder]`, accepts the first candidate where:
 

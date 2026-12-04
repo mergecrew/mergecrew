@@ -136,6 +136,20 @@ function adaptiveMaxTokens(maxTokens: number | undefined): number {
 }
 
 /**
+ * OpenAI reasoning models: the o-series, GPT-5 and GPT-6 (not their
+ * `-chat` variants). They reject non-default `temperature`, count
+ * reasoning tokens toward the output limit, and (GPT-6) only support
+ * function calling on the Responses API.
+ * https://developers.openai.com/api/docs/guides/reasoning
+ */
+export function isOpenAIReasoningModel(modelId: string): boolean {
+  if (/^o\d/.test(modelId)) return true;
+  const m = /^gpt-(\d+)/.exec(modelId);
+  if (!m || Number(m[1]) < 5) return false;
+  return !/^gpt-\d+(?:\.\d+)?-chat/.test(modelId);
+}
+
+/**
  * Build a LangChain BaseChatModel for a given provider config + modelId.
  * The runner instantiates this per agent step (BYOK keys live only as long as
  * the step) — do not cache instances across requests.
@@ -169,6 +183,18 @@ export function buildChatModel(
       });
     }
     case 'openai':
+      if (isOpenAIReasoningModel(modelId)) {
+        // No sampling params. The Responses API is the one that supports
+        // function calling on these models; it takes `max_output_tokens`,
+        // which also covers reasoning tokens, hence the same floor as
+        // adaptive-thinking Claude.
+        return new ChatOpenAI({
+          apiKey: cfg.apiKey,
+          model: modelId,
+          maxTokens: adaptiveMaxTokens(opts.maxTokens),
+          useResponsesApi: true,
+        });
+      }
       return new ChatOpenAI({
         apiKey: cfg.apiKey,
         model: modelId,
@@ -260,11 +286,11 @@ export function capabilitiesFor(
       if (modelId.startsWith('text-embedding-')) {
         return { embedding: true };
       }
-      if (modelId.startsWith('gpt-4') || modelId.startsWith('gpt-5') || modelId.startsWith('o')) {
+      if (modelId.startsWith('gpt-4') || modelId.startsWith('gpt-5') || modelId.startsWith('gpt-6') || modelId.startsWith('o')) {
         return {
           tools: true,
           parallelTools: true,
-          vision: modelId.startsWith('gpt-4o') || modelId.startsWith('gpt-5'),
+          vision: modelId.startsWith('gpt-4o') || modelId.startsWith('gpt-5') || modelId.startsWith('gpt-6'),
           responseJsonSchema: true,
           longContext: 200_000,
         };

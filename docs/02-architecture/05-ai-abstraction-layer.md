@@ -37,28 +37,18 @@ interface ProviderConfig {
 
 ## Building a chat model
 
-`buildChatModel(cfg, modelId, opts)` returns a fresh LangChain `BaseChatModel` per call:
+`buildChatModel(cfg, modelId, opts)` (`packages/llm/src/models.ts`) returns a fresh LangChain `BaseChatModel` per call. The request shape depends on the model family:
 
-```ts
-// packages/llm/src/models.ts:30-68
-switch (cfg.kind) {
-  case 'anthropic':
-    return new ChatAnthropic({
-      apiKey: cfg.apiKey, model: modelId,
-      temperature: opts.temperature ?? 0.2,
-      maxTokens: opts.maxTokens ?? 4096,
-      ...(opts.thinkingBudgetTokens
-          ? { thinking: { type: 'enabled', budget_tokens: opts.thinkingBudgetTokens } }
-          : {}),
-    });
-  case 'openai':
-    return new ChatOpenAI({ apiKey: cfg.apiKey, model: modelId, temperature, maxTokens });
-  case 'bedrock':
-    return new ChatBedrockConverse({ region: cfg.awsRegion ?? 'us-east-1', model: modelId, temperature, maxTokens });
-  case 'ollama':
-    return new ChatOllama({ baseUrl: cfg.endpoint ?? 'http://localhost:11434', model: modelId, temperature, numPredict: maxTokens });
-}
-```
+| Provider / family | Client | Sampling | Output limit | Thinking / reasoning |
+|---|---|---|---|---|
+| Anthropic Claude Opus 4.7+ and every 5.x (`isAdaptiveThinkingClaude`) | `ChatAnthropic` (Messages API) | none sent: these models 400 on `temperature` / `top_p` / `top_k` | `max_tokens`, at least 16,000 (thinking counts toward it) | `thinking: { type: 'adaptive' }` |
+| Older Claude | `ChatAnthropic` | `temperature` (default 0.2) | `max_tokens` (default 4096) | `budget_tokens` only when asked |
+| OpenAI reasoning models: GPT-5, GPT-6, o-series (`isOpenAIReasoningModel`) | `ChatOpenAI` on the **Responses API** (`useResponsesApi`): GPT-6 supports function calling only there | none sent | `max_output_tokens`, at least 16,000 (reasoning tokens count toward it) | model default effort |
+| Older OpenAI chat models (`gpt-4o`, `gpt-4.1`) | `ChatOpenAI` on Chat Completions | `temperature` (default 0.2) | `max_tokens` (default 4096) | none |
+| Bedrock | `ChatBedrockConverse` with the provider row's region and credentials | dropped for adaptive Claude, as on Anthropic | `maxTokens`, same floors | Converse sends no thinking config; adaptive Claude runs adaptive |
+| Ollama | `ChatOllama` via the safe fetch | `temperature` | `numPredict` | none |
+
+`packages/llm/test/claude-models.test.ts` and `openai-models.test.ts` assert these request bodies.
 
 The runner constructs a `ProviderRegistry` per agent step, so BYOK API keys do not live in memory across requests (`packages/llm/src/registry.ts:9-13`).
 
@@ -83,7 +73,7 @@ export const ModelCapability = z.object({
 `capabilitiesFor(cfg, modelId)` (`packages/llm/src/models.ts:75-117`) returns a `ModelCapability` either from `cfg.capabilityOverrides` (per-org override stored in the DB) or from a small built-in catalog keyed by provider kind + model prefix:
 
 - `anthropic` `claude-{opus,sonnet,haiku}` → `tools, parallelTools, vision, promptCache, longContext: 200_000`; `thinking` for opus/sonnet.
-- `openai` `gpt-4` / `gpt-5` / `o*` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*` and `gpt-5*`.
+- `openai` `gpt-4` / `gpt-5` / `gpt-6` / `o*` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*`, `gpt-5*` and `gpt-6*`.
 - `bedrock` claude models → `tools, parallelTools, vision, longContext: 200_000`.
 - `ollama` `qwen3*` → `tools, longContext: 200_000`. `nomic-embed*` → `embedding`. `llama3*` → `tools: false`.
 
@@ -110,7 +100,7 @@ satisfies(have: ModelCapability, need: ModelCapability): boolean {
 }
 ```
 
-`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-sonnet-4-6", "bedrock-1/anthropic.claude-sonnet-4-6", "openai-1/gpt-5"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
+`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-opus-5-5", "bedrock-1/global.anthropic.claude-opus-5-5", "openai-1/gpt-6.2-astra"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
 
 ## Circuit breaker
 
