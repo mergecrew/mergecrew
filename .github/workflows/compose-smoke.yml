@@ -22,6 +22,7 @@ on:
       - 'scripts/e2e-local.sh'
       - 'scripts/quickstart-smoke.sh'
       - 'scripts/quickstart-demo-run-smoke.sh'
+      - 'scripts/check-compose-image-pins.sh'
       - '.github/workflows/compose-smoke.yml'
   schedule:
     # Nightly at 04:00 UTC — catches Dockerfile base-image drift and
@@ -49,6 +50,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Third-party images in compose files must be pinned (#893).
+      - name: Compose image pins
+        run: bash scripts/check-compose-image-pins.sh
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

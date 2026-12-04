@@ -346,9 +346,12 @@ services:
 
   # OSS-only LLM path. Slow on first run (model pull is ~2GB) so off by
   # default. Operators with their own Anthropic/OpenAI key don't need this.
+  # Pinned by tag + digest (#893); ollama-pull below uses the same image.
+  # Bump both together (`docker buildx imagetools inspect ollama/ollama:<tag>`
+  # prints the index digest).
   ollama:
     profiles: ['with-ollama']
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     container_name: mergecrew-ollama
     volumes:
       - ollama_data:/root/.ollama
@@ -367,7 +370,7 @@ services:
   # cached in the named volume across compose restarts.
   ollama-pull:
     profiles: ['with-ollama']
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     container_name: mergecrew-ollama-pull
     entrypoint: >
       /bin/sh -c "
