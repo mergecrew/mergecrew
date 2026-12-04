@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProviderRef } from './capability.js';
 import { validatePathGlob } from './path-glob.js';
+import { DEFAULT_MAX_STEPS_PER_RUN, DEFAULT_MAX_TOOL_CALLS_PER_STEP } from './agent-tool-policy.js';
 
 export const GateKind = z.enum(['auto', 'notify', 'require-approval']);
 export type GateKind = z.infer<typeof GateKind>;
@@ -86,8 +87,10 @@ export const AgentDefinition = z.object({
   fallback: z.array(ProviderRef).default([]),
   skills: z.array(SkillBindingDef).default([]),
   do_not_touch: z.array(z.string()).default([]),
-  maxStepsPerRun: z.number().int().positive().default(12),
-  maxToolCallsPerStep: z.number().int().positive().default(8),
+  /** Model turns in one agent step. */
+  maxStepsPerRun: z.number().int().positive().default(DEFAULT_MAX_STEPS_PER_RUN),
+  /** Tool calls across all turns of one agent step. */
+  maxToolCallsPerStep: z.number().int().positive().default(DEFAULT_MAX_TOOL_CALLS_PER_STEP),
   budget: z
     .object({
       tokens: z.number().int().positive().optional(),

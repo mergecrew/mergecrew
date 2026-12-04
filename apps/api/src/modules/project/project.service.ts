@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   AutoPromoteRule,
   ForbiddenError,
+  GraphProfile,
   NotFoundError,
   ValidationError,
   findStockLifecycleTemplate,
@@ -25,6 +26,8 @@ import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
 import { isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
+import { projectRunReadiness } from '../../common/run-readiness.js';
+import { scheduleTimezone } from './schedule-timezone.js';
 
 const PAUSE_REASON_MAX = 500;
 
@@ -161,18 +164,22 @@ export class ProjectService {
       }
     }
 
-    // Default schedule.
-    await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.schedule.create({
+    // Default schedule: weekdays at 08:00 in the org's timezone.
+    await this.prisma.withTenant(t.organizationId, async (tx) => {
+      const org = await tx.organization.findUnique({
+        where: { id: t.organizationId },
+        select: { timezone: true },
+      });
+      return tx.schedule.create({
         data: {
           organizationId: t.organizationId,
           projectId: project.id,
           cron: '0 8 * * 1-5',
-          timezone: 'UTC',
+          timezone: scheduleTimezone(org?.timezone),
           enabled: true,
         },
-      }),
-    );
+      });
+    });
 
     // New projects always start paused (#229) — no repo, no deploy
     // target yet. The `paused` field lets us measure onboarding
@@ -191,6 +198,18 @@ export class ProjectService {
     );
     if (!p) throw new NotFoundError();
     return p;
+  }
+
+  /**
+   * Project detail plus its run readiness: whether runs can start and
+   * every reason they can't. The sidebar status, the Status tile and the
+   * "Run now" button all read `readiness`, so they agree.
+   */
+  async detailWithReadiness(slug: string) {
+    const t = this.tenant.require();
+    const p = await this.detail(slug);
+    const readiness = await projectRunReadiness(this.prisma, t.organizationId, p.id);
+    return { ...p, readiness };
   }
 
   async getById(id: string) {
@@ -214,7 +233,7 @@ export class ProjectService {
       deniedPaths?: string[];
       autoMergeThreshold?: number;
       sensitivePaths?: string[];
-      graphProfile?: 'fast' | 'careful' | 'custom';
+      graphProfile?: GraphProfile;
       graphYaml?: string | null;
       egressAllowlist?: string[] | null;
     },
@@ -279,8 +298,8 @@ export class ProjectService {
       data.sensitivePaths = patch.sensitivePaths.map((p) => p.trim());
     }
     if (patch.graphProfile !== undefined) {
-      if (!['fast', 'careful', 'custom'].includes(patch.graphProfile)) {
-        throw new ValidationError(`graphProfile must be 'fast', 'careful', or 'custom'`);
+      if (!GraphProfile.safeParse(patch.graphProfile).success) {
+        throw new ValidationError(`graphProfile must be 'fast', 'careful', 'roster', or 'custom'`);
       }
       data.graphProfile = patch.graphProfile;
     }

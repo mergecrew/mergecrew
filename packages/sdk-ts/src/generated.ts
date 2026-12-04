@@ -180,6 +180,22 @@ export interface paths {
         patch: operations["OrgController_updateMember"];
         trace?: never;
     };
+    "/v1/orgs/{slug}/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["OrgController_readiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{slug}/onboarding": {
         parameters: {
             query?: never;
@@ -2832,6 +2848,23 @@ export interface operations {
         };
     };
     OrgController_updateMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    OrgController_readiness: {
         parameters: {
             query?: never;
             header?: never;
