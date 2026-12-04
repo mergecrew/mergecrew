@@ -188,7 +188,7 @@ export default async function OrgSettingsPage({
 
   const NAV = [
     {
-      label: 'Organisation',
+      label: 'Organization',
       items: [
         { id: 'general', label: 'General' },
         { id: 'members', label: 'Members' },

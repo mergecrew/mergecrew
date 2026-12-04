@@ -15,9 +15,11 @@ import {
   CapabilityRouter,
   type LlmProfile,
   type Usage,
-  capabilitiesFor,
+  DEFAULT_RETRY_AFTER_MS,
+  classifyProviderError,
   estimateUsd,
   extractUsage,
+  isTruncatedReply,
   priceFor,
 } from '@mergecrew/llm';
 import { SkillExecutor, type SkillExecutionContext } from '@mergecrew/skills';
@@ -228,6 +230,38 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
   };
 
+  // Replies cut off at the output token limit (see handleTruncatedReply).
+  let truncatedInARow = 0;
+  let truncatedText: string[] = [];
+
+  // Unpriced models seen this step, so the warning is emitted once each.
+  const unpricedReported = new Set<string>();
+  const reportUnpricedModel = async (
+    providerKind: string,
+    modelId: string,
+    price: { inputPerMillionUsd: number; outputPerMillionUsd: number },
+  ): Promise<void> => {
+    const key = `${providerKind}/${modelId}`;
+    if (unpricedReported.has(key)) return;
+    unpricedReported.add(key);
+    await ctx.eventlog.emit({
+      organizationId: ctx.organizationId,
+      projectId: ctx.projectId,
+      dailyRunId: ctx.runId,
+      workflowRunId: ctx.workflowRunId,
+      agentStepId: ctx.agentStepId,
+      changesetId: ctx.changesetId ?? null,
+      type: 'MODEL_PRICE_MISSING',
+      actor: { kind: 'system' },
+      payload: {
+        providerKind,
+        modelId,
+        inputPerMillionUsd: price.inputPerMillionUsd,
+        outputPerMillionUsd: price.outputPerMillionUsd,
+      },
+    });
+  };
+
   const agentNode = async (state: State): Promise<Partial<State>> => {
     if (abortSignal.aborted) {
       return { outcome: { kind: 'cancelled' } };
@@ -258,8 +292,10 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     // at ~0.1x instead of paying full input price again. `state.messages`
     // is append-only and the AI messages (thinking blocks included) are
     // replayed as returned, so the prefix stays byte-identical.
+    // maxTokens is left to the model's default (its output limit, capped
+    // at what a non-streaming request allows), so a coder writing a whole
+    // file isn't cut off at a few thousand tokens.
     const model = ctx.router.registryHandle().buildModel(resolved.providerId, resolved.modelId, {
-      maxTokens: 4096,
       temperature: 0.2,
       promptCaching: true,
     });
@@ -276,19 +312,30 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       ctx.router.recordOutcome(resolved.providerId, resolved.modelId, true);
     } catch (e: any) {
       ctx.router.recordOutcome(resolved.providerId, resolved.modelId, false);
-      const msg = String(e?.message ?? e);
-      if (/rate.?limit|429/i.test(msg)) {
-        return { outcome: { kind: 'rate_limited' } };
+      // Rate limits and overloads are classified by the SDK error's typed
+      // fields (status, error type, AWS exception name), not its message.
+      const err = classifyProviderError(e);
+      if (err.kind === 'rate_limited' || err.kind === 'overloaded') {
+        return {
+          outcome: {
+            kind: 'rate_limited',
+            retryAfterMs: err.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS[err.kind],
+            reason: err.kind,
+          },
+        };
       }
-      return { outcome: { kind: 'failed', reason: msg } };
+      return { outcome: { kind: 'failed', reason: String(e?.message ?? e) } };
     }
     const latencyMs = Date.now() - startedAt;
 
     const usage = extractUsage(aiMessage);
-    const price = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
-    const usd =
-      (price ? estimateUsd(price, usage) : 0) +
-      webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
+    // Never $0 for an unknown model: an unpriced model is charged at the
+    // provider's highest list rate, so USD budgets and caps still trip.
+    const priced = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
+    const usd = estimateUsd(priced.price, usage) + webSearchRequests(aiMessage) * WEB_SEARCH_USD_PER_REQUEST;
+    if (priced.source === 'fallback') {
+      await reportUnpricedModel(cfg.kind, resolved.modelId, priced.price);
+    }
     ctx.budget.add(usage, usd);
     await ctx.recordModelTurn({
       providerId: resolved.providerId,
@@ -303,8 +350,65 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       new Date(startedAt + latencyMs),
     );
 
+    if (isTruncatedReply(aiMessage)) {
+      return handleTruncatedReply(aiMessage, state);
+    }
+    truncatedInARow = 0;
+    // A reply with tool calls starts new work: text cut off before it is
+    // no longer part of the final answer.
+    if ((aiMessage.tool_calls ?? []).length > 0) truncatedText = [];
+
     return {
       messages: [aiMessage],
+      iteration: state.iteration + 1,
+    };
+  };
+
+  /**
+   * A reply that hit the output token limit (`stop_reason: max_tokens`)
+   * is never treated as complete:
+   *   - Its tool calls are not run: the last one's input may be cut off.
+   *     Each gets an error result asking the model to send it again
+   *     (smaller), which also keeps every tool_use paired with a result.
+   *   - A text-only reply is kept and the model is asked to continue; the
+   *     pieces are joined into the step's output when it finishes.
+   * After `MAX_TRUNCATED_REPLIES_IN_A_ROW` truncated replies in a row the
+   * step fails with a clear reason instead of looping.
+   */
+  const handleTruncatedReply = (aiMessage: AIMessage, state: State): Partial<State> => {
+    truncatedInARow++;
+    if (truncatedInARow > MAX_TRUNCATED_REPLIES_IN_A_ROW) {
+      return {
+        messages: [aiMessage],
+        iteration: state.iteration + 1,
+        outcome: {
+          kind: 'failed',
+          reason: `model reply cut off at the output token limit (max_tokens) ${truncatedInARow} times in a row`,
+        },
+      };
+    }
+    // Calls whose cut-off input didn't parse land in invalid_tool_calls;
+    // they need a result too.
+    const toolCalls = [...(aiMessage.tool_calls ?? []), ...(aiMessage.invalid_tool_calls ?? [])];
+    if (toolCalls.length > 0) {
+      truncatedText = [];
+      return {
+        messages: [
+          aiMessage,
+          ...toolCalls.map(
+            (tc, i) =>
+              new ToolMessage({
+                tool_call_id: tc.id ?? `call_truncated_${i}`,
+                content: stringifyResult({ error: TRUNCATED_TOOL_CALL_ERROR }),
+              }),
+          ),
+        ],
+        iteration: state.iteration + 1,
+      };
+    }
+    truncatedText.push(aiMessageText(aiMessage));
+    return {
+      messages: [aiMessage, new HumanMessage(CONTINUE_TRUNCATED_REPLY)],
       iteration: state.iteration + 1,
     };
   };
@@ -445,6 +549,9 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
 
   const routeAgent = (state: State): 'tools' | 'agent' | typeof END => {
     if (state.outcome) return END;
+    // A truncated reply was answered (tool errors / "continue"): the
+    // model's turn again.
+    if (state.messages[state.messages.length - 1]?.getType() !== 'ai') return 'agent';
     const last = state.messages[state.messages.length - 1] as AIMessage | undefined;
     const toolCalls = last?.tool_calls ?? [];
     if (toolCalls.length > 0) return 'tools';
@@ -488,7 +595,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
 
   // No outcome set means we ended naturally — last AI message has the answer.
   const last = final.messages[final.messages.length - 1] as AIMessage | undefined;
-  const text = aiMessageText(last);
+  // A final answer that took continuations is the pieces joined back up.
+  const text = truncatedText.join('') + aiMessageText(last);
   return {
     kind: 'completed',
     output: text,
@@ -644,6 +752,16 @@ function serializeTranscript(messages: BaseMessage[]): unknown[] {
     return out;
   });
 }
+
+/** Truncated replies allowed back to back before the step fails. */
+export const MAX_TRUNCATED_REPLIES_IN_A_ROW = 2;
+
+export const TRUNCATED_TOOL_CALL_ERROR =
+  'not run: your reply hit the output token limit, so this call\'s input may be incomplete. ' +
+  'Send the call again; split a large file write into smaller edits.';
+
+export const CONTINUE_TRUNCATED_REPLY =
+  'Your previous reply was cut off at the output token limit. Continue exactly where it stopped, without repeating anything.';
 
 function aiMessageText(msg: AIMessage | undefined): string {
   if (!msg) return '';

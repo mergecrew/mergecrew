@@ -247,7 +247,7 @@ The fast profile runs one agent. The careful profile runs three. Token math in p
 
 Empirically: careful runs cost **~2-2.5× fast** when the reviewer approves on the first round, **~3-4× fast** when the reviewer loops once, **~5× fast** in the worst-case three-round path.
 
-You can soften the multiplier by routing the planner and reviewer to a cheaper model. Edit the LLM profile's `capabilityRouting` to map `planner` and `reviewer` kinds to a fast-tier model (Haiku, Sonnet, gpt-5-mini) while keeping the coder on the smart-tier model. The cheap reviewer is still much better than no review — its job is catching the obvious mistakes, not subtle ones.
+You can soften the multiplier by routing the planner and reviewer to a cheaper model. Edit the LLM profile's `capabilityRouting` to map `planner` and `reviewer` kinds to a fast-tier model (Claude Haiku 5.5, Claude Sonnet 5.5, GPT-6 Luna) while keeping the coder on the smart-tier model. The cheap reviewer is still much better than no review — its job is catching the obvious mistakes, not subtle ones.
 
 ## When the reviewer keeps rejecting
 

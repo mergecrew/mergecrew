@@ -50,6 +50,12 @@ export const TimelineEventType = z.enum([
   'TASK_CLAIMED',
   'AGENT_TOOL_CALL',
   'AGENT_DECISION',
+  // A model turn ran on a model with no known price (#883). The turn's
+  // cost was recorded at a conservative stand-in rate (the provider's
+  // highest list price) instead of $0, so USD budgets and caps still
+  // trip. Payload: { providerKind, modelId, inputPerMillionUsd,
+  // outputPerMillionUsd }. Emitted once per model per agent step.
+  'MODEL_PRICE_MISSING',
   // Multi-agent (#332-#334). PLAN_PROPOSED carries the planner's
   // markdown plan; the coder consumes it. REVIEW_APPROVED /
   // REVIEW_CHANGES_REQUESTED gate the changeset before PR open.

@@ -179,8 +179,9 @@ export async function runFixturesForProfile(input: RunForProfileInput): Promise<
         messages: [new SystemMessage(system), new HumanMessage(human)],
         maxTokens: 2000,
       });
-      const price = await priceFor(organizationId, providerCfg.kind, modelId!, new Date());
-      const usd = price ? estimateUsd(price, result.usage) : 0;
+      // Unpriced models are charged at a conservative stand-in rate, never $0.
+      const priced = await priceFor(organizationId, providerCfg.kind, modelId!, new Date());
+      const usd = estimateUsd(priced.price, result.usage);
       totalUsd += usd;
       totalLatencyMs += result.latencyMs;
       const expectedDiff = await fs.readFile(fixture.expectedDiffPath, 'utf8');

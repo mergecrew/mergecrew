@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { seedDemoProject } from './demo-project-seed.js';
 import { ensureDemoOrg } from './demo-org-seed.js';
+import { seedModelPrices } from './model-prices-seed.js';
 
 // Prisma 7 (#794): the seed runs against the migrator-shaped URL so
 // it can bypass RLS for cross-tenant data (demo org + user). Same
@@ -23,43 +24,16 @@ const API_KEY_PREFIX = 'mc_live_';
 async function main() {
   console.log('[seed] Starting seed…');
 
-  // Price table: representative rows for V1 pricing.
-  const prices = [
-    { providerKind: 'anthropic', modelId: 'claude-opus-4-7', input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
-    { providerKind: 'anthropic', modelId: 'claude-sonnet-4-6', input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-    { providerKind: 'anthropic', modelId: 'claude-haiku-4-5-20251001', input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
-    { providerKind: 'anthropic', modelId: 'claude-sonnet-5-5', input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-    { providerKind: 'anthropic', modelId: 'claude-haiku-5-5', input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
-    { providerKind: 'openai', modelId: 'gpt-5', input: 5, output: 20, cacheRead: 0.5, cacheWrite: null },
-    { providerKind: 'openai', modelId: 'gpt-5-codex', input: 4, output: 16, cacheRead: 0.4, cacheWrite: null },
-    { providerKind: 'openai', modelId: 'text-embedding-3-small', input: 0.02, output: 0, cacheRead: null, cacheWrite: null },
-    { providerKind: 'bedrock', modelId: 'anthropic.claude-opus-4-7', input: 15, output: 75, cacheRead: null, cacheWrite: null },
-    { providerKind: 'bedrock', modelId: 'anthropic.claude-sonnet-4-6', input: 3, output: 15, cacheRead: null, cacheWrite: null },
-    { providerKind: 'ollama', modelId: 'qwen3:32b', input: 0, output: 0, cacheRead: null, cacheWrite: null },
-  ];
-
-  for (const p of prices) {
-    await prisma.modelPriceTable.upsert({
-      where: {
-        providerKind_modelId_effectiveAt: {
-          providerKind: p.providerKind,
-          modelId: p.modelId,
-          effectiveAt: new Date('2026-01-01T00:00:00Z'),
-        },
-      },
-      update: {},
-      create: {
-        providerKind: p.providerKind,
-        modelId: p.modelId,
-        effectiveAt: new Date('2026-01-01T00:00:00Z'),
-        inputPerMillionUsd: p.input,
-        outputPerMillionUsd: p.output,
-        cacheReadPerMillionUsd: p.cacheRead ?? null,
-        cacheWritePerMillionUsd: p.cacheWrite ?? null,
-      },
-    });
+  // Price table: the built-in price list (model-prices.ts). Changed
+  // prices get a new row with their own effective date; existing rows
+  // are never rewritten.
+  const priceSeed = await seedModelPrices(prisma);
+  console.log(
+    `[seed] Price rows: ${priceSeed.inserted.length} inserted, ${priceSeed.unchanged.length} unchanged.`,
+  );
+  for (const c of priceSeed.conflicts) {
+    console.warn(`[seed] Price row ${c} already exists with different prices; give the change a new effectiveAt.`);
   }
-  console.log(`[seed] Upserted ${prices.length} price rows.`);
 
   // Demo org for local dev.
   // Fixed id (DEMO_ORG_ID) + a runner profile that matches the current
