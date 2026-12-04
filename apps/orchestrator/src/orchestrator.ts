@@ -3,10 +3,14 @@ import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import {
   ORG_SPEND_LIMIT_REACHED,
-  issueStepCredential,
+  dispatchGeneration,
+  issueStepDispatch,
+  lockStepIfCurrent,
   orgSpendLimitStatus,
   spendLimitReachedMessage,
+  updateStepIfCurrent,
   withTenant,
+  type StepDispatch,
 } from '@mergecrew/db';
 import { RUN_CANCEL_CHANNEL, type Eventlog, type RunCancelMessage } from '@mergecrew/eventlog';
 import type { GraphDefinition, MergecrewConfig } from '@mergecrew/domain';
@@ -168,11 +172,13 @@ export class Orchestrator {
     // for this step's secrets and GitHub tokens. Never put it in the BYO
     // agent's claim below. Issuing it bumps the step's credential
     // generation, so the credential of any earlier dispatch of this step
-    // stops working. It lives for the step's max lifetime on this kind of
-    // runner plus a margin.
+    // stops working and every write the earlier runner makes about the
+    // step is dropped (credentialGeneration, see @mergecrew/db
+    // step-dispatch). It lives for the step's max lifetime on this kind
+    // of runner plus a margin.
     const issueCredential = (executor: 'local' | 'remote') =>
       withTenant(args.organizationId, (tx) =>
-        issueStepCredential(tx, {
+        issueStepDispatch(tx, {
           stepId: args.stepId,
           organizationId: args.organizationId,
           projectId: args.projectId,
@@ -181,14 +187,14 @@ export class Orchestrator {
       );
 
     if (kind === 'instance_builtin') {
-      const stepCredential = await issueCredential('local');
+      const dispatch = await issueCredential('local');
       this.deps.logger.info(
         { organizationId: args.organizationId, kind, queue: 'runner.step.instance' },
         'runner.profile_dispatch',
       );
       await this.runnerInstance.add(
         'step',
-        { ...payload, stepCredential },
+        { ...payload, ...dispatch },
         {
           removeOnComplete: 1000,
           removeOnFail: 1000,
@@ -231,11 +237,11 @@ export class Orchestrator {
         },
         'runner.profile_dispatch',
       );
-      const stepCredential = await issueCredential('remote');
+      const dispatch = await issueCredential('remote');
       await this.deps.connection.lpush(agentKey, JSON.stringify(payload));
       await this.runnerInstance.add(
         'step',
-        { ...payload, executor, stepCredential },
+        { ...payload, executor, ...dispatch },
         { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 },
       );
       return;
@@ -1344,6 +1350,14 @@ export class Orchestrator {
     runId: string;
     workflowRunId: string;
     stepId: string;
+    /**
+     * The dispatch the reply belongs to (the runner echoes its job). A
+     * reply from a dispatch that is no longer the step's current one is
+     * ignored: the step has been dispatched again and the new runner
+     * owns it. See `dispatchGeneration` for jobs without the field.
+     */
+    credentialGeneration?: number;
+    stepCredential?: string;
     outcome:
       | { kind: 'completed'; output?: unknown; toolCallsMade?: number; totalTokens?: number }
       | { kind: 'failed'; reason: string }
@@ -1354,20 +1368,26 @@ export class Orchestrator {
       | { kind: 'budget_exhausted'; reason?: string };
   }): Promise<void> {
     const { organizationId, projectId, runId, workflowRunId, stepId, outcome } = data;
+    // Every step write below is conditional on this dispatch still being
+    // the step's current one; a stale reply changes nothing.
+    const dispatch: StepDispatch = { stepId, generation: dispatchGeneration(data) };
+    const stale = () => {
+      this.deps.logger.warn(
+        { organizationId, runId, stepId, generation: dispatch.generation, outcome: outcome.kind },
+        'step reply ignored: the step was dispatched again since',
+      );
+    };
     if (outcome.kind === 'gate_pending') {
       // Runner persisted an ApprovalRequest + RunPause(kind='gate') already.
       // We just transition the run + step into paused_gate and stop here —
       // we explicitly do NOT advance the workflow. resumeGate re-dispatches
       // this step once a human approves.
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: { status: 'paused_gate' },
-        }),
-      );
-      await withTenant(organizationId, (tx) =>
-        tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_gate' } }),
-      );
+      const current = await withTenant(organizationId, async (tx) => {
+        if (!(await updateStepIfCurrent(tx, dispatch, { status: 'paused_gate' }))) return false;
+        await tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_gate' } });
+        return true;
+      });
+      if (!current) return stale();
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1381,8 +1401,9 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'rate_limited') {
-      await withTenant(organizationId, (tx) =>
-        tx.runPause.create({
+      const current = await withTenant(organizationId, async (tx) => {
+        if (!(await lockStepIfCurrent(tx, dispatch))) return false;
+        await tx.runPause.create({
           data: {
             organizationId,
             dailyRunId: runId,
@@ -1390,11 +1411,11 @@ export class Orchestrator {
             kind: 'rate_limit',
             wakeAt: new Date(Date.now() + outcome.retryAfterMs + Math.floor(Math.random() * 30_000)),
           },
-        }),
-      );
-      await withTenant(organizationId, (tx) =>
-        tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_rate_limit' } }),
-      );
+        });
+        await tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_rate_limit' } });
+        return true;
+      });
+      if (!current) return stale();
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1417,17 +1438,16 @@ export class Orchestrator {
       // steps before returning; `outcome.output` is only the loop's raw
       // text and must not overwrite it, or routing (`output.verdict`) and
       // the next agent's input (`planMarkdown`, `spec`) are lost.
-      await withTenant(organizationId, async (tx) => {
+      const current = await withTenant(organizationId, async (tx) => {
+        if (!(await lockStepIfCurrent(tx, dispatch))) return false;
         const existing = await tx.agentStep.findUnique({ where: { id: stepId }, select: { output: true } });
-        await tx.agentStep.update({
-          where: { id: stepId },
-          data: {
-            status: 'done',
-            finishedAt: new Date(),
-            ...(existing?.output == null ? { output: (outcome.output ?? null) as any } : {}),
-          },
+        return updateStepIfCurrent(tx, dispatch, {
+          status: 'done',
+          finishedAt: new Date(),
+          ...(existing?.output == null ? { output: (outcome.output ?? null) as any } : {}),
         });
       });
+      if (!current) return stale();
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1455,12 +1475,14 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'gated_reject') {
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: { status: 'failed', failureReason: outcome.reason, finishedAt: new Date() },
+      const current = await withTenant(organizationId, (tx) =>
+        updateStepIfCurrent(tx, dispatch, {
+          status: 'failed',
+          failureReason: outcome.reason,
+          finishedAt: new Date(),
         }),
       );
+      if (!current) return stale();
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1483,20 +1505,27 @@ export class Orchestrator {
       // advancing: the runner already persisted the transcript and
       // closed any PR the run opened.
       const kind = outcome.reason!.startsWith(ORG_SPEND_LIMIT_REACHED) ? ORG_SPEND_LIMIT_REACHED : RUN_BUDGET_EXHAUSTED;
-      await this.failRunForBudget(organizationId, projectId, runId, workflowRunId, stepId, outcome.reason!, kind);
+      const current = await this.failRunForBudget(
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        dispatch,
+        outcome.reason!,
+        kind,
+      );
+      if (!current) return stale();
       return;
     }
     if (outcome.kind === 'failed' || outcome.kind === 'budget_exhausted' || outcome.kind === 'cancelled') {
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: {
-            status: outcome.kind === 'cancelled' ? 'cancelled' : 'failed',
-            failureReason: (outcome as any).reason ?? outcome.kind,
-            finishedAt: new Date(),
-          },
+      const current = await withTenant(organizationId, (tx) =>
+        updateStepIfCurrent(tx, dispatch, {
+          status: outcome.kind === 'cancelled' ? 'cancelled' : 'failed',
+          failureReason: (outcome as any).reason ?? outcome.kind,
+          finishedAt: new Date(),
         }),
       );
+      if (!current) return stale();
       await this.deps.eventlog.emit({
         organizationId,
         projectId,
@@ -1771,16 +1800,23 @@ export class Orchestrator {
     projectId: string,
     runId: string,
     workflowRunId: string,
-    stepId: string,
+    dispatch: StepDispatch,
     reason: string,
     kind: typeof RUN_BUDGET_EXHAUSTED | typeof ORG_SPEND_LIMIT_REACHED = RUN_BUDGET_EXHAUSTED,
-  ) {
+  ): Promise<boolean> {
+    const { stepId } = dispatch;
     const now = new Date();
-    await withTenant(organizationId, async (tx) => {
-      await tx.agentStep.update({
-        where: { id: stepId },
-        data: { status: 'failed', failureReason: reason, finishedAt: now },
-      });
+    // Only the step's current dispatch may stop the run.
+    const current = await withTenant(organizationId, async (tx) => {
+      if (
+        !(await updateStepIfCurrent(tx, dispatch, {
+          status: 'failed',
+          failureReason: reason,
+          finishedAt: now,
+        }))
+      ) {
+        return false;
+      }
       await tx.workflowRun.update({
         where: { id: workflowRunId },
         data: { status: 'failed', finishedAt: now },
@@ -1795,7 +1831,9 @@ export class Orchestrator {
           metadata: { ...metadata, failureReason: kind, failureDetail: reason } as any,
         },
       });
+      return true;
     });
+    if (!current) return false;
     await this.deps.eventlog.emit({
       organizationId,
       projectId,
@@ -1825,6 +1863,7 @@ export class Orchestrator {
       );
     void telemetry.emit(organizationId, 'run.completed', { status: 'failed' });
     await this.afterRunEnded(organizationId, projectId, runId);
+    return true;
   }
 
   // ─── 5. Resumes ─────────────────────────────────────────────────────────

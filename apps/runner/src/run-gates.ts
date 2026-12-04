@@ -2,7 +2,9 @@ import type { Logger } from 'pino';
 import {
   ORG_SPEND_LIMIT_REACHED,
   effectiveBaseBranch,
+  StepSupersededError,
   orgSpendLimitStatus,
+  updateStepIfCurrent,
   withTenant,
   type OrgSpendLimitStatus,
 } from '@mergecrew/db';
@@ -86,8 +88,11 @@ export async function skipStepForRunWhen(opts: {
   agentDef: AgentDefinition;
   decision: RunWhenDecision;
   eventlog: Eventlog;
+  /** This dispatch's generation; 0 for a step never dispatched with one. */
+  credentialGeneration?: number;
 }): Promise<StepOutcome> {
   const { organizationId, projectId, runId, workflowRunId, stepId, agentRef, agentDef, decision, eventlog } = opts;
+  const generation = opts.credentialGeneration ?? 0;
   const reason = decision.reason;
   const output = {
     skipped: true,
@@ -97,9 +102,10 @@ export async function skipStepForRunWhen(opts: {
       ? { verdict: 'approve', reasoning: `Skipped: ${reason}.`, requestedChanges: [] as string[] }
       : {}),
   };
-  await withTenant(organizationId, (tx) =>
-    tx.agentStep.update({ where: { id: stepId }, data: { output: output as any } }),
+  const current = await withTenant(organizationId, (tx) =>
+    updateStepIfCurrent(tx, { stepId, generation }, { output: output as any }),
   );
+  if (!current) throw new StepSupersededError(stepId, generation);
   await eventlog.emit({
     organizationId,
     projectId,

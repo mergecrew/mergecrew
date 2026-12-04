@@ -26,6 +26,7 @@ import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { integrationEnv } from './integration-env.js';
+import { dispatchGenerationOf } from './dispatch-generation.js';
 
 const env = integrationEnv({ db: true, redis: true });
 
@@ -147,6 +148,7 @@ async function completeStep(seed: Seed, stepId: string, output: unknown) {
     runId: seed.runId,
     workflowRunId: seed.workflowRunId,
     stepId,
+    credentialGeneration: await dispatchGenerationOf(prisma, stepId),
     outcome: { kind: 'completed', output: 'raw final message from the agent loop' },
   });
 }

@@ -18,6 +18,7 @@ import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { integrationEnv } from './integration-env.js';
+import { dispatchGenerationOf } from './dispatch-generation.js';
 
 const env = integrationEnv({ db: true, redis: true });
 
@@ -104,6 +105,7 @@ async function reply(seed: Seed, workflowRunId: string, stepId: string, outcome:
     runId: seed.runId,
     workflowRunId,
     stepId,
+    credentialGeneration: await dispatchGenerationOf(prisma, stepId),
     outcome,
   });
 }

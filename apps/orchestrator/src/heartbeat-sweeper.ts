@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import type { Queue } from 'bullmq';
-import { issueStepCredential, withSystem, withTenant } from '@mergecrew/db';
+import { issueStepDispatch, withSystem, withTenant } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { effectiveRunnerKind } from './runner-trust.js';
 
@@ -169,6 +169,9 @@ export class HeartbeatSweeper {
             finishedAt: new Date(),
             heartbeatAt: null,
             failureReason: `runner_dead: heartbeat stale ${staleSeconds}s, attempts ${attempt}/${this.maxAttempts}`,
+            // Ends the last dispatch too: if its runner is still alive,
+            // its credential and its writes about the step stop working.
+            credentialGeneration: { increment: 1 },
           },
         }),
       );
@@ -226,6 +229,7 @@ export class HeartbeatSweeper {
             finishedAt: new Date(),
             heartbeatAt: null,
             failureReason: `runner_dead: heartbeat stale ${staleSeconds}s, not re-dispatchable for runner kind ${kind}`,
+            credentialGeneration: { increment: 1 },
           },
         }),
       );
@@ -250,13 +254,15 @@ export class HeartbeatSweeper {
     // runner.runStep does that itself by writing 'running' on entry. We just
     // refresh the heartbeat timestamp so the next sweep doesn't immediately
     // re-trigger before the new runner picks the job up, and issue the new
-    // dispatch's step credential, which revokes the previous dispatch's.
-    const stepCredential = await withTenant(organizationId, async (tx) => {
+    // dispatch's step credential, which revokes the previous dispatch's
+    // credential and makes the previous runner's writes about the step
+    // no-ops (its generation no longer matches).
+    const dispatch = await withTenant(organizationId, async (tx) => {
       await tx.agentStep.update({
         where: { id: stepId },
         data: { heartbeatAt: new Date() },
       });
-      return issueStepCredential(tx, { stepId, organizationId, projectId, executor: 'local' });
+      return issueStepDispatch(tx, { stepId, organizationId, projectId, executor: 'local' });
     });
     await this.deps.runnerQueue.add(
       'step',
@@ -267,7 +273,7 @@ export class HeartbeatSweeper {
         workflowRunId,
         stepId,
         agentRef,
-        stepCredential,
+        ...dispatch,
       },
       { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 },
     );

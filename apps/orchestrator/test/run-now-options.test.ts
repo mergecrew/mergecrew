@@ -19,6 +19,7 @@ import { RUN_BUDGET_EXHAUSTED } from '@mergecrew/domain';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { integrationEnv } from './integration-env.js';
+import { dispatchGenerationOf } from './dispatch-generation.js';
 
 const env = integrationEnv({ db: true, redis: true });
 
@@ -126,6 +127,7 @@ async function reply(s: Seed, workflowRunId: string, stepId: string, outcome: Ou
     runId,
     workflowRunId,
     stepId,
+    credentialGeneration: await dispatchGenerationOf(prisma, stepId),
     outcome,
   });
 }

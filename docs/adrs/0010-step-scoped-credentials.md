@@ -34,6 +34,7 @@ We will give each dispatched step a short-lived credential signed by the orchest
 - GitHub tokens are limited to one repository and cannot change workflow files, so a token taken from a step can't widen its own reach.
 - The KMS key and the GitHub App key live in fewer processes: api, orchestrator and worker-cron hold the KMS key; api and orchestrator hold the App key.
 - Every issue of a secret is an API log line tied to a step.
+- The same generation binds the runner's writes about a step to its dispatch: a runner whose step was dispatched again can't change the step's status, output, totals or transcript, and the orchestrator ignores its reply (see [workflow engine § Crash & restart](../02-architecture/06-workflow-engine.md#crash--restart)).
 
 **Bad.**
 
