@@ -126,6 +126,40 @@ describe('repo.edit_file goes through the same path policy as repo.write_file', 
   });
 });
 
+describe('agent writable paths (DocWriter writes docs only)', () => {
+  const docs = ['docs/**', 'doc/**', '**/docs/**', '**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc'];
+  const policy = new PolicyEngine({ ...base, agentWritablePaths: docs });
+
+  it.each(['README.md', 'docs/guide/setup.md', 'packages/api/README.md', 'docs/conf.py', 'CHANGELOG.md'])(
+    'allows %s',
+    (path) => {
+      expect(policy.check('repo.write_file', { path })).toEqual({ ok: true });
+    },
+  );
+
+  it.each(['src/index.ts', 'package.json', 'apps/web/src/page.tsx', '.github/workflows/ci.yml'])(
+    'refuses %s and lets the agent carry on',
+    (path) => {
+      expect(policy.check('repo.edit_file', { path })).toMatchObject({ ok: false, refuse: true });
+    },
+  );
+
+  it('applies to the staged diff at commit time', async () => {
+    const p = new PolicyEngine({
+      ...base,
+      agentWritablePaths: docs,
+      stagedPathsProvider: async () => ['docs/a.md', 'src/b.ts'],
+    });
+    const d = await p.checkCall('repo.git.commit', { message: 'docs' });
+    expect(d).toMatchObject({ ok: false, refuse: true });
+    expect(d.detail).toContain('src/b.ts');
+  });
+
+  it('is off when unset', () => {
+    expect(new PolicyEngine(base).check('repo.write_file', { path: 'src/index.ts' })).toEqual({ ok: true });
+  });
+});
+
 describe('built-in path rules at tool time (#887)', () => {
   // How the runner builds it for the default lifecycle: no project hard
   // blocks, no project sensitive globs, the coder has no do-not-touch.

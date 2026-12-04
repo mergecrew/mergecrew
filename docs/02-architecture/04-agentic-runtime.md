@@ -20,8 +20,8 @@ type AgentDefinition = {
   model?: string;                 // either "capability:..." or a concrete ProviderRef ("anthropic/claude-sonnet-5-5")
   skills: (string | { name: string })[];   // skill names; resolved via SkillExecutor
   doNotTouch?: string[];          // glob patterns checked by PolicyEngine
-  maxStepsPerRun?: number;        // default 12
-  maxToolCallsPerStep?: number;   // default 8
+  maxStepsPerRun?: number;        // model turns per step, default 16
+  maxToolCallsPerStep?: number;   // tool calls per step, default 40
   budget?: { tokens?: number; usd?: number };
   runBudget?: { tokens?: number; usd?: number };   // this agent's total across one run
   runWhen?: { changedPaths: string[] };            // run only when the change touches these globs
@@ -170,7 +170,7 @@ Skills must:
 
 Three layered budgets enforced by `BudgetTracker` (`packages/agent-runtime/src/budget.ts`):
 
-- **Per-step.** `maxToolCallsPerStep` (default 8), `maxStepsPerRun` (default 12). Enforced inside the loop.
+- **Per-step.** `maxStepsPerRun` (model turns in one step, default 16) and `maxToolCallsPerStep` (tool calls across those turns, default 40). Enforced inside the loop: the step fails with `step_iteration_budget_exhausted` or `tool_call_budget_exhausted`. The default lifecycle sets both explicitly per agent; see [Loop limits](../03-infrastructure/18-multi-agent.md#loop-limits).
 - **Per-changeset.** Optional `agent.budget.{tokens,usd}` cap. After every model turn (and every tool call for safety) the tracker is consulted; on exhaustion the loop returns `budget_exhausted`.
 - **Per-run / per-org.** Hard ceilings tracked outside the runtime; the orchestrator pauses dispatch when they are reached. A lifecycle [budget profile](../03-infrastructure/18-multi-agent.md#budget-profiles-per-task-budgets) can add a whole-run USD/token cap: each step's tracker gets at most what is left of the run, and a run that reaches the cap stops as failed (`run_budget_exhausted`).
 

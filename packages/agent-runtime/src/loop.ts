@@ -1,4 +1,10 @@
 import {
+  DEFAULT_MAX_STEPS_PER_RUN,
+  DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+  RESTRICTED_AGENT_KIND_TOOLS,
+  RESTRICTED_KIND_NETWORK_PROBES,
+  agentKindMayUseSkill,
+  isRestrictedAgentKind,
   type AgentDefinition,
   type ModelCapability,
   type ProviderRef,
@@ -134,24 +140,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
 
   const { agent, abortSignal } = ctx;
   const useCaps = skillUseCaps(agent.skills);
-  const readOnlyKind = READ_ONLY_AGENT_KINDS.has(agent.kind);
-  const tools: ToolSpec[] = [];
-  for (const sb of agent.skills) {
-    const name = typeof sb === 'string' ? sb : sb.name;
-    const skill = ctx.skills.get(name);
-    if (!skill) continue;
-    // Read-only kinds (Planner / Reviewer / Discovery / PM / QA /
-    // DesignReviewer / Observation / BugTriage) get their tool surface
-    // filtered to `sideEffectClass === 'read'` defensively at runtime.
-    // Even if a misconfigured lifecycle YAML binds a write skill to one
-    // of them, the model never sees the tool — it's filtered before
-    // `bindTools`. The single source of truth is `READ_ONLY_AGENT_KINDS`
-    // below.
-    if (readOnlyKind && !readOnlyKindMayUse(skill.name, skill.sideEffectClass, useCaps)) {
-      continue;
-    }
-    tools.push({ name: skill.name, description: skill.description, inputSchema: skill.inputSchema });
-  }
+  const readOnlyKind = isRestrictedAgentKind(agent.kind);
+  const tools = toolsForAgent(agent, ctx.skills);
 
   // OpenAI requires `tools[].function.name` to match `^[a-zA-Z0-9_-]+$`,
   // which rejects our dotted skill namespace (`repo.read_file`,
@@ -191,8 +181,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       ? ctx.initialInput
       : JSON.stringify(ctx.initialInput, null, 2);
 
-  const maxIters = agent.maxStepsPerRun ?? 12;
-  const maxToolCalls = agent.maxToolCallsPerStep ?? 8;
+  const maxIters = agent.maxStepsPerRun ?? DEFAULT_MAX_STEPS_PER_RUN;
+  const maxToolCalls = agent.maxToolCallsPerStep ?? DEFAULT_MAX_TOOL_CALLS_PER_STEP;
   let toolCallSeq = 0;
   // Per-step use counts for skills bound with `config.maxUses`.
   const usesBySkill = new Map<string, number>();
@@ -854,59 +844,56 @@ export const BUG_TRIAGE_AGENT_KIND = 'BugTriage';
 export const DOC_WRITER_AGENT_KIND = 'DocWriter';
 
 /**
- * Kinds whose tool surface is filtered to `sideEffectClass === 'read'`
- * before they reach the model. A misconfigured lifecycle YAML binding
- * a write skill to one of these still won't expose it — the runtime
- * drops it before `bindTools`.
- *
- * Includes Planner + Reviewer (legacy) plus the read-only kinds in the
- * roster: Discovery scans, PM drafts specs (no repo writes), QA runs
- * test commands (build skills, not file edits), DesignReviewer reads
- * the deployed UI, Observation hits the smoke endpoint, BugTriage
- * files tracker issues. Engineers / SRE / DocWriter are NOT here —
- * they write to the workspace.
+ * Restricted kinds (Planner, Reviewer, Discovery, PM, QA, DesignReviewer,
+ * Observation, BugTriage) only get `read` skills plus a short per-kind
+ * allowlist; everything else they are bound to is dropped before
+ * `bindTools`, so the model never sees it. The table lives in
+ * `@mergecrew/domain` (`RESTRICTED_AGENT_KIND_TOOLS`), which lifecycle
+ * validation also uses to warn about bindings that would be dropped.
+ * Engineers, SRE, DocWriter and Coder are unrestricted (DocWriter's
+ * writes are limited to docs paths by the policy engine instead).
  */
-/**
- * `web.*` skills are classed `write_external` (they send agent-chosen
- * data to external hosts). The Observation / DesignReviewer kinds still
- * need to probe the deployed URL, so these specific probes stay
- * available to read-only kinds; their inputs are secret-scanned and
- * egress-checked like every outbound skill. `web.fetch_url` (arbitrary
- * URL + headers + body) is deliberately NOT on this list.
- */
-export const READ_ONLY_KIND_NETWORK_PROBES = new Set<string>([
-  'web.smoke_check',
-  'web.screenshot_url',
-  'web.lighthouse',
-]);
+export const READ_ONLY_AGENT_KINDS: ReadonlySet<string> = new Set(Object.keys(RESTRICTED_AGENT_KIND_TOOLS));
+
+/** `web.*` probes every restricted kind may use. */
+export const READ_ONLY_KIND_NETWORK_PROBES = RESTRICTED_KIND_NETWORK_PROBES;
 
 /**
- * May a read-only kind see this skill? `read` skills and the probes
- * above, plus `web.fetch_url` only when the lifecycle binds it with a
- * `config.maxUses` cap (a source-checking reviewer opening cited
- * links). Such calls are GET-only (custom headers are refused in the
- * loop), counted against the cap, secret-scanned and egress-checked.
+ * May a read-only kind see this skill, ignoring per-kind extras? `read`
+ * skills and the network probes, plus `web.fetch_url` only when bound
+ * with a `config.maxUses` cap. Kept for callers that predate the per-kind
+ * table; the loop uses `toolsForAgent`.
  */
 export function readOnlyKindMayUse(
   skillName: string,
   sideEffectClass: string,
   useCaps: ReadonlyMap<string, number>,
 ): boolean {
-  if (sideEffectClass === 'read') return true;
-  if (READ_ONLY_KIND_NETWORK_PROBES.has(skillName)) return true;
-  return skillName === READ_ONLY_CAPPED_FETCH_SKILL && useCaps.has(skillName);
+  return agentKindMayUseSkill(PLANNER_AGENT_KIND, { name: skillName, sideEffectClass }, {
+    capped: useCaps.has(skillName),
+  });
 }
 
-export const READ_ONLY_AGENT_KINDS = new Set<string>([
-  PLANNER_AGENT_KIND,
-  REVIEWER_AGENT_KIND,
-  DISCOVERY_AGENT_KIND,
-  PM_AGENT_KIND,
-  QA_AGENT_KIND,
-  DESIGN_REVIEWER_AGENT_KIND,
-  OBSERVATION_AGENT_KIND,
-  BUG_TRIAGE_AGENT_KIND,
-]);
+/**
+ * The tools an agent step actually binds: each bound skill that exists in
+ * the registry and that the agent's kind may use. Provider-native skills
+ * (`web.search`) are not in the registry; the loop adds them separately.
+ */
+export function toolsForAgent(
+  agent: Pick<AgentDefinition, 'kind' | 'skills'>,
+  registry: Pick<SkillExecutor, 'get'>,
+): ToolSpec[] {
+  const useCaps = skillUseCaps(agent.skills);
+  const tools: ToolSpec[] = [];
+  for (const sb of agent.skills) {
+    const name = typeof sb === 'string' ? sb : sb.name;
+    const skill = registry.get(name);
+    if (!skill) continue;
+    if (!agentKindMayUseSkill(agent.kind, skill, { capped: useCaps.has(skill.name) })) continue;
+    tools.push({ name: skill.name, description: skill.description, inputSchema: skill.inputSchema });
+  }
+  return tools;
+}
 
 /**
  * The coder's job is to take the planner's markdown plan (#332) and
@@ -2140,8 +2127,7 @@ export const DESIGN_REVIEWER_SYSTEM_PROMPT = [
   '  1. Resolve the dev URL via deploy.url_for_branch. If unavailable, exit cleanly with the no-vision fallback verdict below.',
   '  2. Capture a screenshot via web.screenshot_url at desktop viewport.',
   '  3. Pass the resulting dataUrl to design.review_screenshot, including any project-specific criteria you found in memory.',
-  '  4. For each finding with severity >= "major", file a tracker issue with the area, severity, finding text, and a link to the dev URL.',
-  '  5. Store the screenshot dataUrl + findings count in memory so the next run can compare.',
+  '  4. For each finding with severity >= "major", file an issue with tracker.create_issue if you have that tool (area, severity, finding text); otherwise list it in FINDINGS.',
   '',
   'Constraints:',
   '  - Skip silently when no vision-capable model is configured for the org. Do not invent findings.',
@@ -2171,9 +2157,9 @@ export const DESIGN_REVIEWER_SYSTEM_PROMPT = [
 ].join('\n');
 
 /**
- * Observation runs a smoke check against the dev deploy and files a
- * synthetic intent if the page is unhealthy. Read-only — the next
- * run reacts to the intent, not this one.
+ * Observation runs a smoke check against the dev deploy and, when it
+ * has `tracker.create_issue`, files an issue if the page is unhealthy.
+ * Never writes to the repo.
  */
 export const OBSERVATION_SYSTEM_PROMPT = [
   'You are the Observation agent. Run after a successful dev deploy.',
@@ -2181,8 +2167,7 @@ export const OBSERVATION_SYSTEM_PROMPT = [
   'Workflow:',
   '  1. Resolve the dev URL for the current branch via deploy.url_for_branch. If no URL is available, exit cleanly with the no-deploy fallback verdict below — there is nothing to check.',
   '  2. Run web.smoke_check against that URL. Assert HTTP 2xx. If the project supplied keyword expectations in memory, pass them as mustContain / mustNotContain.',
-  '  3. If the smoke check fails, file a synthetic intent describing the failure (URL, status, failure list, first 400 bytes of body) so tomorrow\'s discovery run can act on it.',
-  '  4. Store a "last smoke" memory note so subsequent runs know whether the deploy was healthy.',
+  '  3. If the smoke check fails and you have tracker.create_issue, file an issue describing the failure (HTTP status and the failed checks) so a maintainer can queue the fix.',
   '',
   'Do not retry forever. Do not log the body of healthy responses — the brief summary is enough.',
   '',
@@ -2222,11 +2207,9 @@ export const BUG_TRIAGE_SYSTEM_PROMPT = [
   '',
   'Workflow:',
   '  1. List errors from the last hour via errors.list_recent.',
-  '  2. Compare fingerprints against memory of known errors.',
-  '  3. For any new fingerprint or any existing error whose rate increased meaningfully, build an intent record: a one-line title (humanized fingerprint), the source fingerprint id, and a body that pairs the sample stack trace with the most recent changeset that touched a file on the trace.',
-  '  4. Store the seen fingerprints in memory so future runs do not refile them.',
+  '  2. For any new fingerprint or any existing error whose rate increased meaningfully, build an intent record: a one-line title (humanized fingerprint), the source fingerprint id, and a body that pairs the sample stack trace with the most recent changeset that touched a file on the trace.',
   '',
-  'Do not file duplicates. If nothing is new, return zero intents and exit.',
+  'Report each fingerprint once; the runner skips fingerprints that already have a queued intent. If nothing is new, return zero intents and exit.',
   '',
   'Output your report as a single JSON code fence as your final message:',
   '',
