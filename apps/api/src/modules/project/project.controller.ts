@@ -33,7 +33,7 @@ export class ProjectController {
 
   @Get(':projectSlug')
   async detail(@Param('projectSlug') projectSlug: string) {
-    return this.projects.detail(projectSlug);
+    return this.projects.detailWithReadiness(projectSlug);
   }
 
   @Patch(':projectSlug')
@@ -50,7 +50,7 @@ export class ProjectController {
       deniedPaths?: string[];
       autoMergeThreshold?: number;
       sensitivePaths?: string[];
-      graphProfile?: 'fast' | 'careful' | 'custom';
+      graphProfile?: 'fast' | 'careful' | 'roster' | 'custom';
       graphYaml?: string | null;
       egressAllowlist?: string[] | null;
     },

@@ -151,6 +151,12 @@ export class OrgController {
     return this.orgs.removeMember(id);
   }
 
+  /** Whether runs can start org-wide, and why not (see RunReadiness). */
+  @Get('orgs/:slug/readiness')
+  async readiness(@Param('slug') _slug: string) {
+    return this.orgs.runReadiness();
+  }
+
   @Get('orgs/:slug/onboarding')
   async onboarding(@Param('slug') slug: string) {
     return this.orgs.onboarding(slug);

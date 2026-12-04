@@ -6,6 +6,7 @@ import { orgSpendLimitStatus, withSystem, withTenant, type OrgSpendLimitStatus }
 import { Eventlog, RedisPubSub, fanoutToBullmq } from '@mergecrew/eventlog';
 import { digestTick } from './digest-tick.js';
 import { isSkipped, dateInTz } from './skip.js';
+import { scheduleSkipLog, scheduledRunReadiness } from './schedule-readiness.js';
 import { auditRetentionTick } from './audit-retention-tick.js';
 import { stuckRunWatchdog } from './stuck-run-watchdog.js';
 import { evalTick } from './eval-tick.js';
@@ -40,11 +41,10 @@ const TICK_MS = Number(process.env.WORKER_CRON_TICK_MS ?? 60_000);
 const ACTIVE_RUN_WINDOW_MS = Number(process.env.WORKER_CRON_ACTIVE_RUN_WINDOW_MIN ?? 90) * 60_000;
 
 async function tick() {
-  // Pull the project's connectedRepo + deployTargets + run pause state
-  // alongside the schedule so we can short-circuit on every reason the
-  // run.due path can refuse to advance: missing config (#229/#252), or
-  // an operator-set pause (#625). We still keep `lastFiredAt` ticking
-  // in those branches but never enqueue.
+  // Pull the run pause state alongside the schedule (#625); the rest of
+  // readiness (runner, LLM, repo, dev target, lifecycle) is checked per
+  // due schedule below. Skipped schedules keep `lastFiredAt` ticking
+  // but never enqueue.
   const schedules = await withSystem((tx) =>
     tx.schedule.findMany({
       where: { enabled: true },
@@ -56,11 +56,6 @@ async function tick() {
             organization: {
               select: { runsPausedAt: true, runsPauseReason: true },
             },
-            connectedRepo: { select: { id: true } },
-            deployTargets: { select: { kind: true } },
-            // Pull only the id; we just need to know whether *any*
-            // lifecycle row exists for the project (#252).
-            lifecycles: { select: { id: true }, take: 1 },
           },
         },
       },
@@ -93,7 +88,7 @@ async function tick() {
     // Operator kill switch (#625). Org-level pause beats project-level.
     // Bump lastSkippedAt so the UI's paused banner can say "your cron
     // ran but nothing happened, here's when" — same accounting as the
-    // missing-config branch below.
+    // readiness branch below.
     const orgPausedAt = s.project?.organization?.runsPausedAt ?? null;
     const projectPausedAt = s.project?.runsPausedAt ?? null;
     if (orgPausedAt || projectPausedAt) {
@@ -117,27 +112,23 @@ async function tick() {
       continue;
     }
 
-    const hasRepo = s.project?.connectedRepo != null;
-    const hasDevTarget = (s.project?.deployTargets ?? []).some((d) => d.kind === 'dev');
-    const hasLifecycle = (s.project?.lifecycles ?? []).length > 0;
-    if (!hasRepo || !hasDevTarget || !hasLifecycle) {
-      // Paused project: bump lastFiredAt so we don't recompute "due" on
-      // every tick, set lastSkippedAt so the UI's paused banner can
-      // show "your cron ran but nothing happened, here's when" (#246),
-      // and log once so an operator wondering "why didn't my daily
-      // run fire" has a breadcrumb in the worker-cron output. Three
-      // missing-config classes ride the same skip branch (#229, #252):
-      // missing repo, missing dev target, missing lifecycle.
+    // Readiness (#870): the same check as "Run now" and the project
+    // status — runner profile (and a checked-in runner when it needs
+    // one), a usable LLM provider, repo, dev deploy target, lifecycle.
+    // A project that can't run is skipped here instead of getting a run
+    // that fails at its first step. Bump lastFiredAt so "due" isn't
+    // recomputed every tick, set lastSkippedAt so the UI can show "your
+    // cron ran but nothing happened" (#246), and log the blockers.
+    const readiness = await scheduledRunReadiness(s.organizationId, s.projectId);
+    if (!readiness?.runnable) {
       await withTenant(s.organizationId, (tx) =>
         tx.schedule.update({
           where: { id: s.id },
           data: { lastFiredAt: now, lastSkippedAt: now },
         }),
       );
-      logger.info(
-        { projectId: s.projectId, hasRepo, hasDevTarget, hasLifecycle },
-        'skipping run.due: project not run-ready (missing repo, dev target, or lifecycle)',
-      );
+      const skip = scheduleSkipLog(s.projectId, readiness);
+      logger.info(skip.fields, skip.msg);
       continue;
     }
 

@@ -58,9 +58,9 @@ x-env-backend: &env-backend
   MERGECREW_ALLOW_PRIVATE_EGRESS:
   MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS:
 
-# instance_builtin runner trust (packages/domain trusted-orgs; api +
-# orchestrator). The *_SLUG pair is legacy and only read to log that it
-# is ignored.
+# instance_builtin runner trust (packages/domain trusted-orgs; api,
+# orchestrator, and worker-cron's run readiness check). The *_SLUG pair
+# is legacy and only read to log that it is ignored.
 x-env-trust: &env-trust
   MERGECREW_TRUSTED_ORG_IDS:
   MERGECREW_OWNER_ORG_ID:
@@ -378,7 +378,7 @@ services:
     # KMS key (BYOK provider decryption; Bedrock credentials are stored
     # per provider, not taken from the environment).
     environment:
-      <<: *env-backend
+      <<: [*env-backend, *env-trust]
       WORKER_CRON_TICK_MS:
       EVAL_CRON_MIN_INTERVAL_MS:
       STUCK_RUN_RUNNING_MS:

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { clsx } from 'clsx';
 import { HealthBadge } from '../ui';
+import { readinessLabel, type RunReadinessStatus } from '../../lib/run-readiness';
 
 type Item = { label: string; href: string; count?: string; livePending?: boolean };
 type Group = { label: string; items: Item[] };
@@ -180,14 +181,15 @@ export function ProjectSidebar({
   orgSlug,
   projectSlug,
   projectName,
-  status = 'running',
+  status = null,
   awaitingApproval,
   health,
 }: {
   orgSlug: string;
   projectSlug: string;
   projectName?: string;
-  status?: 'running' | 'paused' | 'failed';
+  /** The project's run readiness status; null when unknown. */
+  status?: RunReadinessStatus | null;
   awaitingApproval?: boolean;
   health?: {
     worstState: 'OK' | 'AT_RISK' | 'BREACHING' | 'INSUFFICIENT_DATA' | 'UNCONFIGURED';
@@ -232,17 +234,21 @@ export function ProjectSidebar({
         <div className="mt-1 text-[15.5px] font-semibold tracking-[-0.015em]">
           {projectName ?? projectSlug}
         </div>
-        <div className="mt-[6px] flex items-center gap-2 font-mono text-[10.5px] text-muted whitespace-nowrap">
-          <span
-            className={clsx(
-              'h-[6px] w-[6px] rounded-full',
-              status === 'running' && 'bg-positive animate-live-pulse',
-              status === 'paused' && 'bg-warn',
-              status === 'failed' && 'bg-energy',
-            )}
-          />
-          <span>{status}</span>
-        </div>
+        {status && (
+          <div className="mt-[6px] flex items-center gap-2 font-mono text-[10.5px] text-muted whitespace-nowrap">
+            <span
+              aria-hidden
+              className={clsx(
+                'h-[6px] w-[6px] rounded-full',
+                status === 'active' && 'bg-positive animate-live-pulse',
+                status === 'paused' && 'bg-warn',
+                status === 'setup_incomplete' && 'bg-energy',
+                status === 'demo' && 'bg-muted',
+              )}
+            />
+            <span>{readinessLabel(status)}</span>
+          </div>
+        )}
         {health && (
           <div className="mt-[8px]">
             <Link

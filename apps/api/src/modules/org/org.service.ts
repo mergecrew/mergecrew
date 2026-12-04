@@ -13,6 +13,7 @@ import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
+import { orgRunReadiness } from '../../common/run-readiness.js';
 import { startOfUtcDay, startOfUtcMonth, sumSpendUsd } from '../../common/spend.js';
 import { rolesAbove } from '../api-key/api-key.service.js';
 
@@ -304,6 +305,18 @@ export class OrgService {
     );
     if (!org) throw new NotFoundError();
     return org;
+  }
+
+  /**
+   * Whether runs can start org-wide (pause, runner profile and check-in,
+   * LLM provider), with every blocker. The org dashboard's Status tile;
+   * project-level readiness rides on the project detail.
+   */
+  async runReadiness() {
+    const t = this.tenant.require();
+    const readiness = await orgRunReadiness(this.prisma, t.organizationId);
+    if (!readiness) throw new NotFoundError();
+    return readiness;
   }
 
   /**

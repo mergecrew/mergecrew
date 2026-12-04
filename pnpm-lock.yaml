@@ -547,6 +547,9 @@ importers:
       '@mergecrew/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@mergecrew/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
       '@mergecrew/eval-runner':
         specifier: workspace:*
         version: link:../eval-runner
