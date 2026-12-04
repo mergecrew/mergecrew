@@ -84,17 +84,17 @@ Hosted providers (Anthropic, OpenAI, Bedrock) work via BYOK — register them th
 
 ## Configuration
 
-Configuration is driven by environment variables (`.env.example` is the source of truth). Categories:
+Configuration is driven by environment variables (`.env.example` is the source of truth; CI runs `pnpm lint:env-example`, which fails when the code or compose files read a variable `.env.example` does not document, or `.env.example` lists one nothing reads). Categories:
 
 - **Core / DB / Redis.** `DATABASE_URL` (runtime app role, RLS enforced), `DATABASE_SYSTEM_URL` (runtime cross-tenant role: BYPASSRLS, DML only; required in production), `DATABASE_MIGRATE_URL` (table-owning role for migrations only), `REDIS_URL`. See [`infra/sql/README.md`](../../infra/sql/README.md).
-- **Object storage.** `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE` (LocalStack-friendly defaults).
+- **Object storage.** `TRANSCRIPT_S3_BUCKET` (plus `S3_ENDPOINT_URL` for MinIO / LocalStack) or `TRANSCRIPT_LOCAL_DIR` for agent transcripts; AWS credentials via `AWS_*`.
 - **Auth.** `MERGECREW_DEV_AUTO_LOGIN` (default `true` outside production), `MERGECREW_DEV_USER_EMAIL`, `BFF_TRUST_TOKEN` (shared header the API uses to trust the BFF on `/v1/auth/exchange`), `JWT_SECRET`, `NEXTAUTH_SECRET`. Optional GitHub / Google OAuth for real sign-in.
 - **Integrations.** `GITHUB_APP_*`, `VERCEL_TOKEN`, etc. — empty in dev, filled in for self-hosted deployments that need them.
-- **LLM (optional).** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_URL`, `BEDROCK_REGION`. These are convenience defaults; per-org BYOK is set through the API.
+- **LLM.** No deployment-wide keys: providers are BYOK per org, set through the API / Settings. `OLLAMA_URL` only tells `pnpm bootstrap` where the demo org's Ollama provider points.
 - **Demo mode.** `MERGECREW_DEMO_MODE=1` (default on the `docker-compose.full.yml` path) makes every agent step return a deterministic stub instead of calling an LLM, so the full multi-agent loop, PR opening, deploy, and digest all run end-to-end with no keys configured. Set `MERGECREW_DEMO_MODE=0` once a real LLM provider is registered. The web UI shows an amber "demo mode" banner whenever the flag is on so the mode is unambiguous.
 - **Email.** Two providers wired today, both BYOK: SMTP and Resend. Set `SMTP_URL=smtps://user:pass@host:port` for SMTP, or `RESEND_API_KEY` for Resend. `EMAIL_PROVIDER` (`smtp` / `resend` / `auto`) picks one explicitly; `auto` (default) prefers Resend when only the API key is set. `MERGECREW_EMAIL_FROM` overrides the sender (default `noreply@mergecrew.dev`). Source of truth: `packages/adapters-comms/src/env.ts`.
 - **Encryption.** `KMS_MASTER_KEY` (32-byte base64) wraps per-tenant data keys for credential storage.
-- **Observability.** `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_LEVEL`. Optional.
+- **Observability.** `LOG_LEVEL`, `METRICS_TOKEN`, opt-in `MERGECREW_TELEMETRY_URL`. Optional.
 
 There are no env-specific code branches; environment shape comes entirely from these variables.
 
@@ -104,7 +104,7 @@ Mergecrew has no managed offering. To run it for a team:
 
 - Provision Postgres 16 with the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions enabled. RLS is applied via the migrations and the bootstrap SQL in `infra/sql`.
 - Provision Redis 7 (TLS recommended; AUTH on; not internet-exposed).
-- Provision an S3-compatible bucket for artifacts/transcripts. Any region works; the runner uses path-style URLs when `S3_FORCE_PATH_STYLE=true`.
+- Provision an S3-compatible bucket for transcripts (`TRANSCRIPT_S3_BUCKET`). Any region works; setting `S3_ENDPOINT_URL` (MinIO / LocalStack) switches to path-style URLs.
 - Build and run the four service Dockerfiles in `infra/docker/`:
   - `Dockerfile.api`
   - `Dockerfile.orchestrator`

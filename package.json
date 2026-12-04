@@ -12,6 +12,7 @@
     "dev": "dotenv -e .env -- turbo run dev",
     "lint": "turbo run lint",
     "lint:no-raw-sql": "node scripts/check-no-raw-sql.mjs",
+    "lint:env-example": "node scripts/check-env-example.mjs",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "format": "prettier --write .",
