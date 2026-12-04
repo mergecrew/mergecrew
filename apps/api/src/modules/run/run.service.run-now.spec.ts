@@ -322,11 +322,18 @@ describe('RunService.runNow with options', () => {
 
   it('refuses to start once the org reached its monthly spend limit ($100 by default), and says why', async () => {
     const atDefault = makeOptionsService({ monthToDateUsd: 100 });
-    await expect(atDefault.svc.runNow('widgets', { next: 1 })).rejects.toThrow(
-      /reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)/,
-    );
+    const err = await atDefault.svc.runNow('widgets', { next: 1 }).catch((e: unknown) => e);
+    // Through the shared readiness check: a 409 with the spend-limit blocker.
+    expect(err).toBeInstanceOf(RunNotReadyError);
+    expect(err).toMatchObject({
+      httpStatus: 409,
+      message: expect.stringMatching(/reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)/),
+      details: { blockers: [expect.objectContaining({ code: 'spend_limit_reached', area: 'spend', scope: 'org' })] },
+    });
     expect(atDefault.create).not.toHaveBeenCalled();
-    expect((await atDefault.svc.runNowOptions('widgets')).blockedReason).toMatch(/monthly spend limit/);
+    const opts = await atDefault.svc.runNowOptions('widgets');
+    expect(opts.blockedReason).toMatch(/monthly spend limit/);
+    expect(opts.blockers).toEqual([expect.objectContaining({ code: 'spend_limit_reached' })]);
 
     // Under the limit, or a higher limit the org set: runs start.
     const under = makeOptionsService({ monthToDateUsd: 99.5 });

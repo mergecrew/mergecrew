@@ -2,8 +2,8 @@
 # installed reverse proxy (Caddy / nginx / etc). Containers reach Postgres via
 # host.docker.internal; the host reverse-proxies to web:3000 and api:4000 via
 # the localhost port bindings below.
-# Usage: ./scripts/deploy.sh (build on the VM) or ./scripts/deploy-pull.sh
-# (pull from GHCR).
+# Usage: ./scripts/deploy.sh on the VM (builds the images there). Deploys are
+# manual; see docs/03-infrastructure/19-vm-deploy.md.
 #
 # Environment layout
 # ------------------
@@ -261,9 +261,7 @@ services:
   #   slim   target `runtime-slim`, tag `<tag>-slim`: no build toolchain,
   #          about half the size. Requires RUNNER_SANDBOX=docker (or another
   #          container driver); the runner refuses to start otherwise.
-  #          Pulling it needs the deploy workflow to publish `-slim` tags
-  #          (repo variable RUNNER_IMAGE_VARIANT=slim, see
-  #          docs/03-infrastructure/22-runner-images.md).
+  #          See docs/03-infrastructure/22-runner-images.md.
   runner:
     build:
       context: .

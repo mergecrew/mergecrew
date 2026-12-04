@@ -1,21 +1,36 @@
 import type { Tx } from './client.js';
+import {
+  effectiveMonthlySpendLimit,
+  orgMonthToDateSpendUsd,
+  spendLimitReachedMessage,
+  spendLimitStatus,
+} from './org-spend-limit.js';
 
 /**
  * Loads the facts `evaluateRunReadiness` (`@mergecrew/domain`) needs:
- * org and project pause, runner profile and checked-in runners, LLM
- * providers and profiles, repo, dev deploy target and lifecycle.
+ * org and project pause, the org's monthly spend limit, runner profile
+ * and checked-in runners, LLM providers and profiles, repo, dev deploy
+ * target and lifecycle.
  *
  * The shape matches the domain's `RunReadinessFacts` minus what depends
  * on the deployment's environment (built-in runner trust, the stub agent,
  * demo mode), which the caller adds. Queries run one after another: they
  * share one transaction client, which must not run two at once.
  *
- * Imports only types, so tests that mock `@mergecrew/db` can load the
- * real loader from `@mergecrew/db/run-readiness`.
+ * Imports only types and the spend-limit helpers (which import only
+ * types), so tests that mock `@mergecrew/db` can load the real loader
+ * from `@mergecrew/db/run-readiness`.
  */
 
 export interface LoadedRunReadinessOrgFacts {
   org: { runsPausedAt: Date | null; runsPauseReason: string | null };
+  /**
+   * The org's monthly spend limit (#888): reached when month-to-date
+   * spend is at or over the limit in force. Same numbers as
+   * `orgSpendLimitStatus`, so Run now, the status and the scheduler
+   * agree with the runner and orchestrator.
+   */
+  spendLimit: { reached: boolean; message?: string };
   runner: { kind: string; checkedInAgents: number };
   llm: {
     providers: Array<{
@@ -49,16 +64,26 @@ function declaredModels(capabilityOverrides: unknown): string[] {
   return Array.isArray(models) ? models.filter((m): m is string => typeof m === 'string') : [];
 }
 
-/** Org-level facts: pause, runner, LLM. Null when the org doesn't exist. */
+/** Org-level facts: pause, spend limit, runner, LLM. Null when the org doesn't exist. */
 export async function loadRunReadinessOrgFacts(
   tx: Tx,
   organizationId: string,
+  now: Date = new Date(),
 ): Promise<LoadedRunReadinessOrgFacts | null> {
   const org = await tx.organization.findUnique({
     where: { id: organizationId },
-    select: { runsPausedAt: true, runsPauseReason: true },
+    select: {
+      runsPausedAt: true,
+      runsPauseReason: true,
+      monthlySpendCapUsd: true,
+      monthlySpendCapDisabledAt: true,
+    },
   });
   if (!org) return null;
+  // Skip the month-to-date sum when the org turned its limit off.
+  const limitOff = effectiveMonthlySpendLimit(org).source === 'off';
+  const spent = limitOff ? 0 : await orgMonthToDateSpendUsd(tx, organizationId, now);
+  const spend = spendLimitStatus(org, spent, now);
   const profile = await tx.runnerProfile.findUnique({
     where: { organizationId },
     select: { kind: true },
@@ -82,6 +107,9 @@ export async function loadRunReadinessOrgFacts(
   });
   return {
     org: { runsPausedAt: org.runsPausedAt, runsPauseReason: org.runsPauseReason },
+    spendLimit: spend.reached
+      ? { reached: true, message: spendLimitReachedMessage(spend) }
+      : { reached: false },
     runner: { kind: profile?.kind ?? 'none', checkedInAgents },
     llm: {
       providers: providers.map((p) => ({
@@ -101,6 +129,7 @@ export async function loadRunReadinessFacts(
   tx: Tx,
   organizationId: string,
   projectId: string,
+  now: Date = new Date(),
 ): Promise<LoadedRunReadinessFacts | null> {
   const project = await tx.project.findFirst({
     where: { id: projectId, organizationId, deletedAt: null },
@@ -114,7 +143,7 @@ export async function loadRunReadinessFacts(
     },
   });
   if (!project) return null;
-  const org = await loadRunReadinessOrgFacts(tx, organizationId);
+  const org = await loadRunReadinessOrgFacts(tx, organizationId, now);
   if (!org) return null;
   return {
     ...org,

@@ -14,7 +14,8 @@ import { defaultConfig } from './default.js';
  *   - skills: union by skill-name, project entry replaces base entry
  *   - human_gates: project value replaces base value when present
  *   - runner, build, budgetProfiles: project-only blocks, carried over
- *     as-is (the default lifecycle defines none of them)
+ *     as-is. The default lifecycle's own budgetProfiles (the $10 run cap
+ *     new projects start with) are never added to a project's config.
  *
  * The merge is shallow within each entry (whole agent/workflow/skill swaps),
  * not deep-merge of fields. Users that want a partial agent override should

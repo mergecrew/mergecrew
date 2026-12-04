@@ -13,6 +13,8 @@ function fakeTx(rows: {
   agents?: number;
   providers?: Array<Record<string, unknown>>;
   profiles?: Array<Record<string, unknown>>;
+  /** Sum of `llm_invocations.usd_estimate` this month. */
+  monthToDateUsd?: number;
 }) {
   const calls: Array<[string, any]> = [];
   let inFlight = 0;
@@ -40,6 +42,9 @@ function fakeTx(rows: {
     runnerAgent: { count: op('runnerAgent.count', () => rows.agents ?? 0) },
     llmProvider: { findMany: op('llmProvider.findMany', () => rows.providers ?? []) },
     llmProfile: { findMany: op('llmProfile.findMany', () => rows.profiles ?? []) },
+    llmInvocation: {
+      aggregate: op('llmInvocation.aggregate', () => ({ _sum: { usdEstimate: rows.monthToDateUsd ?? 0 } })),
+    },
     project: {
       findFirst: op('project.findFirst', () => (rows.project === undefined ? null : rows.project)),
     },
@@ -74,6 +79,7 @@ describe('loadRunReadinessOrgFacts', () => {
     });
     expect(await loadRunReadinessOrgFacts(tx, ORG)).toEqual({
       org: { runsPausedAt: pausedAt, runsPauseReason: 'incident' },
+      spendLimit: { reached: false },
       runner: { kind: 'agent', checkedInAgents: 2 },
       llm: {
         providers: [
@@ -110,6 +116,64 @@ describe('loadRunReadinessOrgFacts', () => {
       checkedInAgents: 0,
     });
     expect(await loadRunReadinessOrgFacts(fakeTx({ org: null }).tx, ORG)).toBeNull();
+  });
+});
+
+describe('loadRunReadinessOrgFacts: monthly spend limit (#888)', () => {
+  const NOW = new Date('2026-12-15T12:00:00Z');
+  const org = (cap: number | null, disabledAt: Date | null = null) => ({
+    runsPausedAt: null,
+    runsPauseReason: null,
+    monthlySpendCapUsd: cap,
+    monthlySpendCapDisabledAt: disabledAt,
+  });
+
+  it('is reached at the $100 default, with the product message', async () => {
+    const { tx, calls } = fakeTx({ org: org(null), monthToDateUsd: 100 });
+    const facts = await loadRunReadinessOrgFacts(tx, ORG, NOW);
+    expect(facts!.spendLimit).toEqual({
+      reached: true,
+      message: expect.stringMatching(
+        /^This organization reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)\. New runs won't start until the limit resets on Jan 1 \(UTC\)/,
+      ),
+    });
+    // Month-to-date: this org, from 00:00 UTC on the 1st.
+    const agg = calls.find(([n]) => n === 'llmInvocation.aggregate')![1];
+    expect(agg.where).toEqual({ organizationId: ORG, occurredAt: { gte: new Date('2026-12-01T00:00:00Z') } });
+    // The org's limit is read with the pause, in one query.
+    const find = calls.find(([n]) => n === 'organization.findUnique')![1];
+    expect(find.select).toMatchObject({ monthlySpendCapUsd: true, monthlySpendCapDisabledAt: true });
+  });
+
+  it('is not reached under the limit, or under a higher limit the org set', async () => {
+    expect((await loadRunReadinessOrgFacts(fakeTx({ org: org(null), monthToDateUsd: 99.99 }).tx, ORG, NOW))!.spendLimit)
+      .toEqual({ reached: false });
+    expect((await loadRunReadinessOrgFacts(fakeTx({ org: org(300), monthToDateUsd: 150 }).tx, ORG, NOW))!.spendLimit)
+      .toEqual({ reached: false });
+    expect((await loadRunReadinessOrgFacts(fakeTx({ org: org(300), monthToDateUsd: 300 }).tx, ORG, NOW))!.spendLimit)
+      .toMatchObject({ reached: true, message: expect.stringContaining('$300.00 spent of $300.00') });
+  });
+
+  it('is never reached when the org turned the limit off, and skips the spend sum', async () => {
+    const { tx, calls } = fakeTx({ org: org(50, new Date('2026-12-01T00:00:00Z')), monthToDateUsd: 1000 });
+    expect((await loadRunReadinessOrgFacts(tx, ORG, NOW))!.spendLimit).toEqual({ reached: false });
+    expect(calls.some(([n]) => n === 'llmInvocation.aggregate')).toBe(false);
+  });
+
+  it('carries into the project facts', async () => {
+    const { tx } = fakeTx({
+      org: org(10),
+      monthToDateUsd: 12,
+      project: {
+        demo: false,
+        runsPausedAt: null,
+        runsPauseReason: null,
+        connectedRepo: { disabledAt: null },
+        deployTargets: [{ kind: 'dev' }],
+        lifecycles: [{ id: 'l' }],
+      },
+    });
+    expect((await loadRunReadinessFacts(tx, ORG, PROJECT, NOW))!.spendLimit).toMatchObject({ reached: true });
   });
 });
 
