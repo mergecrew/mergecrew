@@ -89,21 +89,21 @@ The runner image's `docker` CLI honors `DOCKER_HOST`, so no driver changes are n
 
 ## Mitigation 2 — rootless docker (strongest)
 
-[Docker rootless mode](https://docs.docker.com/engine/security/rootless/) runs the daemon as the unprivileged user (e.g. `ec2-user`), not root. Socket-RCE then only grants attacker-equivalent privileges to that user — not host root.
+[Docker rootless mode](https://docs.docker.com/engine/security/rootless/) runs the daemon as an unprivileged user (the one that owns the deploy), not root. Socket-RCE then only grants attacker-equivalent privileges to that user — not host root.
 
 ```sh
-# On AL2023:
-sudo dnf install -y docker-rootless-extras
+# On Ubuntu, with Docker's apt repository (see the self-host runbook):
+sudo apt-get install -y docker-ce-rootless-extras uidmap
 # Drop the system daemon if you want only the rootless path.
-sudo systemctl disable --now docker
-# Bootstrap rootless under ec2-user.
+sudo systemctl disable --now docker.service docker.socket
+# Bootstrap rootless as the deploy user (not root).
 dockerd-rootless-setuptool.sh install
 # The socket now lives at $XDG_RUNTIME_DIR/docker.sock (per-user).
 ```
 
 **Caveats.**
 
-- Requires **cgroups v2**. AL2023 ships cgroups v2 by default — verify with `stat -fc %T /sys/fs/cgroup` → `cgroup2fs`.
+- Requires **cgroups v2**. Ubuntu 22.04 and later use cgroups v2 by default — verify with `stat -fc %T /sys/fs/cgroup` → `cgroup2fs`. Ubuntu 24.04 also restricts unprivileged user namespaces through AppArmor; `dockerd-rootless-setuptool.sh` prints the AppArmor profile to install if that blocks it.
 - Networking goes through **slirp4netns**, which has measurable throughput overhead (~10-20% on small packets). Usually irrelevant for build-step traffic; relevant if you're shipping large artifacts through skills.
 - Cannot use `--network=host` (no shared host netns); not relevant for mergecrew sandboxes since we use `--network none` by default and a project-specific egress network when allowlisted.
 - The runner container's bind mount in `docker-compose.prod.yml` needs to point at the per-user socket path: `${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock`.
@@ -121,7 +121,7 @@ RUNNER_OCI_RUNTIME=sysbox-runc  # nested-container-friendly, stronger uid mappin
 
 The driver passes this through unchanged (`packages/sandbox-driver/src/docker-driver.ts` `--runtime`).
 
-- **gVisor** (`runsc`): syscalls inside the sandbox are intercepted by a Go-implemented userspace kernel. A kernel exploit inside the sandbox sees gVisor's surface, not Linux's. Tradeoff: ~5-20% syscall overhead, some syscalls unsupported (rarely matters for build steps). [Install on AL2023](https://gvisor.dev/docs/user_guide/install/).
+- **gVisor** (`runsc`): syscalls inside the sandbox are intercepted by a Go-implemented userspace kernel. A kernel exploit inside the sandbox sees gVisor's surface, not Linux's. Tradeoff: ~5-20% syscall overhead, some syscalls unsupported (rarely matters for build steps). [Install guide](https://gvisor.dev/docs/user_guide/install/) (apt repository for Ubuntu).
 - **sysbox-runc**: lets the sandbox itself spawn nested containers safely (useful if a build step needs `docker build` inside). Slightly heavier than `runc` but with proper uid namespacing.
 
 This doesn't address the supervisor compromise directly — it makes lateral movement from a *compromised sandbox* into host kernel space much harder. Combine with Mitigation 1 or 2 for defense in depth.
@@ -148,7 +148,7 @@ docker exec mergecrew-runner docker volume ls 2>&1
 # → "API access denied" if VOLUMES=0 (default) — proves the allowlist is enforced
 
 # Mitigation 2 — rootless
-ps -ef | grep dockerd | grep -v root      # daemon runs as ec2-user
+ps -ef | grep dockerd | grep -v root      # daemon runs as the deploy user
 docker info | grep -i rootless            # → "rootless: true"
 
 # Mitigation 3 — gVisor on sandboxes

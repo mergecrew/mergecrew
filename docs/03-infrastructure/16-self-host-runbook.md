@@ -17,11 +17,12 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 | GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes) |
 | Need to rotate `KMS_MASTER_KEY` | [Rotate KMS](#rotate-kms) |
 | Need to backup the DB | [Backup + restore Postgres](#backup-postgres) |
+| Upgrade a host-installed Postgres 16 to 18 | [Upgrade Postgres](#upgrade-postgres) |
 | Migrating from Ollama to Anthropic mid-project | [Switch LLM provider](#switch-llm) |
 | Configure outbound email (digests, magic-link) | [Configure outbound email](#configure-email) |
 | Worker stuck, want to restart safely | [Restart a worker without losing in-flight runs](#safe-restart) |
 | Switch the runner to the docker sandbox driver | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker) |
-| Stand up a fresh deployment on an AWS EC2 (Amazon Linux 2023) box | [Deploy to AWS EC2](#deploy-ec2) |
+| Stand up a fresh deployment on a single Ubuntu host | [Deploy to an Ubuntu host](#deploy-ubuntu) |
 | Understand the host-root exposure when mounting `/var/run/docker.sock` | [Docker socket security](37-runner-docker-sock-security.md) |
 
 ---
@@ -180,7 +181,7 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 **Recovery — running the docker driver.**
 
-If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to AWS EC2 (Amazon Linux 2023)](#deploy-ec2) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
+If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to an Ubuntu host](#deploy-ubuntu) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
 
 1. **Confirm the supervisor can talk to a Docker socket.** Both `docker-compose.prod.yml` and `docker-compose.full.yml` now bind-mount `/var/run/docker.sock` into the `runner` service and the runner image ships the `docker` CLI plus a GID-aligning entrypoint (#828 / #829 / #830). If you're running the supervisor as a host process (not in compose), make sure the runner user is in the docker group.
 2. **Pre-create the workspace dir** on the host (one-time):
@@ -324,32 +325,38 @@ A standalone `docs/03-infrastructure/34-runner-agent.md` lands with [#766](https
 
 ## Recipes
 
-### Deploy to AWS EC2 (Amazon Linux 2023)
+### Deploy to an Ubuntu host
+<a id="deploy-ubuntu"></a>
 <a id="deploy-ec2"></a>
 
-Reference deployment for a single-operator self-host: one AL2023 EC2 box runs the full mergecrew stack via `docker compose`, and the operator's own org is the only one allowed to use the host's docker daemon for sandbox isolation. Other people who sign up land on `runner_profile.kind = 'none'` and have to BYO via `runner-agent` or `fargate-byo`.
+Reference deployment for a single-operator self-host: one Ubuntu LTS host (24.04, x86_64 or arm64; a cloud VM or bare metal) runs the full mergecrew stack via `docker compose`, with Postgres 18 installed natively on the host. The operator's own org is the only one allowed to use the host's docker daemon for sandbox isolation. Other people who sign up land on `runner_profile.kind = 'none'` and have to BYO via `runner-agent` or `fargate-byo`.
 
-**1. Provision the box.** `t3.medium` minimum (2 vCPU, 4 GB RAM). Security group: open 22 (SSH from your IP), 80/443 (the reverse proxy). EBS gp3 ≥ 30 GB — the runner image plus per-stack sandbox images and per-run workspaces add up.
+**1. Provision the host.** 2 vCPU / 4 GB RAM minimum, 4 vCPU / 8 GB if runs use the docker sandbox driver. Firewall: SSH from your IP, 80/443 for the reverse proxy, nothing else. At least 30 GB of disk: the service images, the per-stack sandbox images and per-run workspaces add up, and a deploy needs room for the new images next to the old ones (`scripts/deploy-pull.sh` stops early when free space is low).
 
-**2. Install Docker + the compose plugin.**
-
-AL2023 ships docker in the default `dnf` repo; the compose plugin is a separate install. The docker group's GID is **non-deterministic** on AL2023 — the package's post-install picks the next available system GID — but the runner image's entrypoint (#829) detects the host socket's GID at boot, so you don't need to pin it.
+**2. Install Docker + the compose plugin** from Docker's apt repository (Ubuntu's own `docker.io` package works too, but its compose plugin lags):
 
 ```sh
-sudo dnf install -y docker
-sudo systemctl enable --now docker
-sudo usermod -aG docker ec2-user
-
-# Compose plugin
-sudo mkdir -p /usr/local/lib/docker/cli-plugins
-sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" \
-  -o /usr/local/lib/docker/cli-plugins/docker-compose
-sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-
-# Log out + back in so ec2-user's docker group membership takes effect.
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER"
+# Log out + back in so the docker group membership takes effect.
 ```
 
-SELinux is **permissive** by default on AL2023, so the compose bind mounts work without `:z` / `:Z` flags.
+The docker group's GID differs between hosts (the package picks the next free system GID), but the runner image's entrypoint (#829) detects the host socket's GID at boot, so you don't need to pin it. Ubuntu uses AppArmor rather than SELinux, so the compose bind mounts need no `:z` / `:Z` flags.
+
+**2b. Install Postgres 18** from the PostgreSQL project's apt repository (PGDG), with pgvector:
+
+```sh
+sudo apt-get install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+sudo apt-get install -y postgresql-18 postgresql-18-pgvector
+```
+
+Then create the roles and allow the docker bridge as described in [VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql).
 
 **3. Pre-create the workspace dir.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve:
 
@@ -494,6 +501,34 @@ docker compose up -d
 ```
 
 **Status.** An in-place re-encrypt script is not yet shipped. Until it is, a rotation means "re-add every credential through the UI."
+
+### Upgrade Postgres
+<a id="upgrade-postgres"></a>
+
+Mergecrew targets Postgres 18 (16 and 17 still work). Nothing in this repo upgrades a database for you: plan the upgrade, take a backup first, and keep it until the new cluster has run for a while.
+
+**Host-installed Postgres on Ubuntu / Debian (PGDG packages).** `pg_upgradecluster` copies (or, with `--method=upgrade --link`, hard-links) the old cluster into a new major and switches the port over:
+
+```sh
+# 0. Back up, and stop the stack so nothing writes during the upgrade.
+sudo -u postgres pg_dump -Fc mergecrew > mergecrew-pre-18.dump
+docker compose -f docker-compose.prod.yml stop
+# 1. Install 18 next to 16. The package creates an empty "18/main"
+#    cluster on the next port; drop it so the upgrade can create its own.
+sudo apt-get install -y postgresql-18 postgresql-18-pgvector
+sudo pg_dropcluster 18 main --stop
+# 2. Upgrade 16/main to 18/main. The new cluster takes over 16's port
+#    and starts; 16/main is left stopped on another port.
+sudo pg_upgradecluster -v 18 16 main
+# 3. Bring the stack back (the deploy runs any pending migrations).
+./scripts/deploy-pull.sh <tag>      # or ./scripts/deploy.sh
+# 4. Once everything checks out, remove the old cluster.
+sudo pg_dropcluster 16 main
+```
+
+`pg_upgradecluster` carries over roles, grants, `pg_hba.conf` and `postgresql.conf`. Check that `listen_addresses` and the docker-bridge `pg_hba.conf` line survived ([VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql)). pgvector needs the `postgresql-18-pgvector` package installed before the upgrade, or the upgrade check fails on the `vector` extension.
+
+**The compose stacks (`docker-compose.yml`, `docker-compose.full.yml`).** These moved to a new volume rather than upgrading the old one. See [Upgrading the local Postgres to 18](01-overview.md#upgrading-the-local-postgres-to-18).
 
 ### Backup + restore Postgres
 <a id="backup-postgres"></a>

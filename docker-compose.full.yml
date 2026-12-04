@@ -20,14 +20,21 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    # Postgres 18 + pgvector (#898). PG18 images keep the cluster in a
+    # per-major subdirectory (PGDATA=/var/lib/postgresql/18/docker), so
+    # the volume mounts at /var/lib/postgresql, not .../data. The volume
+    # is new (`postgresql_data`): a Postgres 16 volume (`postgres_data`)
+    # is left as it was and never upgraded in place. To carry data over,
+    # see "Upgrading the local Postgres to 18" in
+    # docs/03-infrastructure/01-overview.md.
+    image: pgvector/pgvector:0.8.7-pg18-trixie
     container_name: mergecrew-postgres
     environment:
       POSTGRES_USER: mergecrew
       POSTGRES_PASSWORD: mergecrew
       POSTGRES_DB: mergecrew
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgresql_data:/var/lib/postgresql
       - ./infra/sql/init:/docker-entrypoint-initdb.d:ro
     networks: [internal]
     healthcheck:
@@ -391,7 +398,7 @@ networks:
   internal:
 
 volumes:
-  postgres_data:
+  postgresql_data:
   redis_data:
   minio_data:
   ollama_data:

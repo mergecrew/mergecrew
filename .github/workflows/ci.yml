@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ github.event_name == 'push' && vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:0.8.7-pg18-trixie
         env:
           POSTGRES_USER: mergecrew
           POSTGRES_PASSWORD: mergecrew
@@ -72,7 +72,7 @@ jobs:
           docker run --rm --network host \
             -e PGPASSWORD=mergecrew \
             -v "$PWD/infra/sql/init:/sql:ro" \
-            postgres:16-alpine \
+            postgres:18-alpine \
             psql -h localhost -U mergecrew -d mergecrew -f /sql/00-roles.sql
       - run: pnpm --filter @mergecrew/db generate
       - run: pnpm --filter @mergecrew/db migrate

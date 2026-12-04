@@ -125,7 +125,7 @@ Mergecrew is a pnpm-workspace monorepo. Four NestJS services (`api`, `orchestrat
 
 - **Backend.** NestJS 11 across four services: `api`, `orchestrator`, `runner`, `worker-cron`.
 - **Frontend.** Next.js 16 (App Router), Tailwind, lucide-react.
-- **Data.** Postgres 16 (pgvector + RLS) and Redis (BullMQ + pubsub).
+- **Data.** Postgres 18 (pgvector + RLS) and Redis (BullMQ + pubsub).
 - **Agent runtime.** [LangGraph.js](https://github.com/langchain-ai/langgraphjs) graph + [LangChain.js](https://github.com/langchain-ai/langchainjs) provider integrations (Anthropic, OpenAI, AWS Bedrock, Ollama).
 - **Tooling.** pnpm workspaces, Turbo, TypeScript, Prisma.
 
@@ -222,9 +222,11 @@ pnpm install
 pnpm compose:up
 ```
 
-This brings up `mergecrew-postgres` (pgvector/pg16) on `:5432` and `mergecrew-redis` on `:6379`. The Postgres init script creates the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector` / `uuid-ossp` / `pgcrypto` extensions.
+This brings up `mergecrew-postgres` (Postgres 18 + pgvector) on `:5432` and `mergecrew-redis` on `:6379`. The Postgres init script creates the `mergecrew`, `mergecrew_app`, and `mergecrew_migrator` roles, the `mergecrew` database, and the `pgvector` / `uuid-ossp` / `pgcrypto` extensions.
 
 To stop: `pnpm compose:down`. To wipe: `docker compose down -v`.
+
+Upgrading from a checkout that ran Postgres 16: the compose file now uses a new `postgresql_data` volume, so the first `compose:up` starts an empty Postgres 18 and your old data stays in the old `postgres_data` volume, untouched. Nothing is upgraded automatically. To keep the old data, follow [Upgrading the local Postgres to 18](docs/03-infrastructure/01-overview.md#upgrading-the-local-postgres-to-18).
 
 ### 4. Apply migrations and seed
 
