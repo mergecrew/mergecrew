@@ -47,8 +47,9 @@ class PostResultDto {
  *
  *   POST  /v1/runner-agent/sandbox-ops-poll
  *      → agent-initiated. Body { stepId, timeoutSec }. Bearer-token
- *        authenticated (resolveAgent). BRPOPs the next op for the
- *        step; returns idle on timeout.
+ *        authenticated (resolveAgent); only the agent that claimed the
+ *        step (or the per-step agent bound to it) may poll. BRPOPs the
+ *        next op for the step; returns idle on timeout.
  *
  *   POST  /v1/runner-agent/sandbox-ops/:stepId/:opId/result
  *      → agent-initiated. Body { ok, result?, error? }. Posts the
@@ -91,7 +92,7 @@ export class SandboxOpsController {
     @Body() body: PollOpsDto,
   ) {
     const identity = await this.resolveAgentBearer(authHeader);
-    await this.ops.assertStepBelongsToOrg(body.stepId, identity.organizationId);
+    await this.agents.assertAgentOwnsStep(identity, body.stepId);
     const opEnv = await this.ops.pollNextOp(
       identity.organizationId,
       body.stepId,
@@ -110,7 +111,7 @@ export class SandboxOpsController {
     @Body() body: PostResultDto,
   ) {
     const identity = await this.resolveAgentBearer(authHeader);
-    await this.ops.assertStepBelongsToOrg(stepId, identity.organizationId);
+    await this.agents.assertAgentOwnsStep(identity, stepId);
     await this.ops.postResult(stepId, opId, {
       ok: body.ok,
       result: body.result,

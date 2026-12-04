@@ -4,6 +4,8 @@ import pino from 'pino';
 
 const logger = pino({ level: 'silent' });
 
+const revoked = vi.hoisted(() => [] as unknown[]);
+
 vi.mock('@mergecrew/db', () => ({
   withSystem: (fn: any) =>
     fn({
@@ -12,6 +14,10 @@ vi.mock('@mergecrew/db', () => ({
           id: 'agent-row-id',
           ...data,
         }),
+        updateMany: async (args: any) => {
+          revoked.push(args);
+          return { count: 1 };
+        },
       },
     }),
 }));
@@ -47,7 +53,7 @@ function makeCiphertext(plain: string, masterKey: Buffer): Uint8Array {
 }
 
 describe('launchGithubActionsWorkflow', () => {
-  it('mints a per-step agent token, resolves default branch, posts workflow_dispatch', async () => {
+  it('mints a per-step one-time code, resolves default branch, posts workflow_dispatch', async () => {
     const masterKey = crypto.randomBytes(32);
     process.env.KMS_MASTER_KEY = `base64:${masterKey.toString('base64')}`;
     const cipher = makeCiphertext('ghp_fake_pat', masterKey);
@@ -95,7 +101,8 @@ describe('launchGithubActionsWorkflow', () => {
     expect(body.ref).toBe('develop');
     expect(body.inputs.mergecrewStepId).toBe('step-xyz');
     expect(body.inputs.mergecrewApiUrl).toBe('https://mergecrew.dev');
-    expect(body.inputs.mergecrewAgentToken).toMatch(/^mca_acme_[A-Z2-7]{26}$/);
+    // A one-time exchange code, never a bearer token.
+    expect(body.inputs.mergecrewAgentToken).toMatch(/^mcx_acme_[A-Z2-7]{32}$/);
   });
 
   it('falls back to "main" when GET /repos doesn\'t expose default_branch', async () => {
@@ -158,6 +165,10 @@ describe('launchGithubActionsWorkflow', () => {
         logger,
       }),
     ).rejects.toThrow(/422.*workflow file not found/);
+    // The minted agent is revoked: nothing will ever redeem its code.
+    expect(revoked).toContainEqual(
+      expect.objectContaining({ where: { id: 'agent-row-id', revokedAt: null } }),
+    );
   });
 
   it('throws when GET /repos rejects (PAT lacks access)', async () => {

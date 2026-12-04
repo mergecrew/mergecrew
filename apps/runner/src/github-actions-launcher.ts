@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Logger } from 'pino';
-import { mintEphemeralAgent } from './agent-tokens.js';
+import { mintEphemeralAgent, revokeStepAgent } from './agent-tokens.js';
 
 /**
  * Triggers a GitHub Actions `workflow_dispatch` in the user's repo
@@ -14,19 +14,18 @@ import { mintEphemeralAgent } from './agent-tokens.js';
  *     uses it for exactly one POST to /repos/{owner}/{repo}/actions/
  *     workflows/{file}/dispatches, and lets it fall out of scope.
  *     Never persisted in plaintext beyond the request lifetime.
- *   - The agent inside the workflow run receives the
- *     per-step bearer token via `workflow_dispatch` inputs. The
- *     token is single-use ephemeral; if leaked from a workflow
- *     log it's only usable for the few seconds–minutes until the
- *     step completes (after which the agent process exits and
- *     the token is effectively spent against an absent peer).
+ *   - The workflow receives a one-time exchange code (`mcx_…`) as the
+ *     `mergecrewAgentToken` input, not a bearer token. The agent
+ *     redeems it once at startup for a token that only works for this
+ *     step, expires with the step budget, and is revoked when the step
+ *     ends (see `agent-tokens.ts`).
  *
  * Token-leak surface: GitHub renders `workflow_dispatch` inputs in
- * the Actions UI for users with read access to the repo's runs.
- * The agent token leaks if those users are not trusted. v1.1 can
- * move the token into a repo Secret rotated per-dispatch via the
- * REST API; for v1 this trade is documented and bounded by the
- * ephemerality of the token.
+ * the Actions UI and workflow logs for anyone who can read the repo's
+ * runs. A code seen there has normally been redeemed already and can't
+ * be used again. Until it is redeemed (the window between dispatch and
+ * agent start) it is sensitive, so keep the runner workflow in a repo
+ * whose Actions runs only trusted people can read.
  */
 
 export interface GithubActionsProfile {
@@ -53,9 +52,10 @@ export interface GithubActionsLaunchResult {
 
 /**
  * Dispatches the user-configured workflow. The user's workflow file
- * is expected to accept two `workflow_dispatch` inputs:
+ * is expected to accept these `workflow_dispatch` inputs:
  *   - `mergecrewStepId`  (string, required)
- *   - `mergecrewAgentToken` (string, required, secret-shaped)
+ *   - `mergecrewAgentToken` (string, required): a one-time exchange code
+ *   - `mergecrewApiUrl` (string, required)
  *
  * The body it runs should be `docker run mergecrew/runner-agent
  * --token "${{ inputs.mergecrewAgentToken }}" --api-url <DEPLOYMENT>
@@ -67,71 +67,78 @@ export async function launchGithubActionsWorkflow(
 ): Promise<GithubActionsLaunchResult> {
   const { organizationId, organizationSlug, stepId, profile, apiBaseUrl, logger } = args;
 
-  const { token, agentId } = await mintEphemeralAgent({
+  const { code, agentId } = await mintEphemeralAgent({
     organizationId,
     organizationSlug,
     stepId,
     source: 'github-actions',
   });
 
-  const pat = decryptToken(profile.githubTokenCiphertext);
-  // GitHub's `workflow_dispatch` API needs a ref. Default branch is
-  // the safest choice for a one-shot — the user's workflow file is
-  // pinned to whatever's on that branch. Resolved via the repo's
-  // metadata so we don't hardcode 'main'.
-  const ref = await resolveDefaultBranch(profile.githubRepoFullName, pat);
+  try {
+    const pat = decryptToken(profile.githubTokenCiphertext);
+    // GitHub's `workflow_dispatch` API needs a ref. Default branch is
+    // the safest choice for a one-shot — the user's workflow file is
+    // pinned to whatever's on that branch. Resolved via the repo's
+    // metadata so we don't hardcode 'main'.
+    const ref = await resolveDefaultBranch(profile.githubRepoFullName, pat);
 
-  const url =
-    `https://api.github.com/repos/${profile.githubRepoFullName}` +
-    `/actions/workflows/${encodeURIComponent(profile.githubWorkflowFileName)}/dispatches`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'authorization': `Bearer ${pat}`,
-      'accept': 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28',
-      'content-type': 'application/json',
-      'user-agent': 'mergecrew-runner',
-    },
-    body: JSON.stringify({
-      ref,
-      inputs: {
-        mergecrewStepId: stepId,
-        mergecrewAgentToken: token,
-        mergecrewApiUrl: apiBaseUrl,
+    const url =
+      `https://api.github.com/repos/${profile.githubRepoFullName}` +
+      `/actions/workflows/${encodeURIComponent(profile.githubWorkflowFileName)}/dispatches`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${pat}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'content-type': 'application/json',
+        'user-agent': 'mergecrew-runner',
       },
-    }),
-  });
+      body: JSON.stringify({
+        ref,
+        inputs: {
+          mergecrewStepId: stepId,
+          // One-time exchange code; the agent trades it for its token.
+          mergecrewAgentToken: code,
+          mergecrewApiUrl: apiBaseUrl,
+        },
+      }),
+    });
 
-  if (res.status !== 204) {
-    // GitHub returns 204 on success. Anything else is a failure —
-    // surface the body for diagnostics. Token scrubbing isn't
-    // needed here because we send the token in the body but the
-    // ERROR response doesn't echo it back; the PAT is sent in the
-    // Authorization header which the server doesn't reflect either.
-    const body = await res.text().catch(() => '');
-    throw new Error(
-      `github-actions: workflow_dispatch returned ${res.status} ${res.statusText} (${body.slice(0, 300)})`,
+    if (res.status !== 204) {
+      // GitHub returns 204 on success. Anything else is a failure —
+      // surface the body for diagnostics. Token scrubbing isn't
+      // needed here because we send the token in the body but the
+      // ERROR response doesn't echo it back; the PAT is sent in the
+      // Authorization header which the server doesn't reflect either.
+      const body = await res.text().catch(() => '');
+      throw new Error(
+        `github-actions: workflow_dispatch returned ${res.status} ${res.statusText} (${body.slice(0, 300)})`,
+      );
+    }
+
+    logger.info(
+      {
+        stepId,
+        agentId,
+        repo: profile.githubRepoFullName,
+        workflow: profile.githubWorkflowFileName,
+        ref,
+      },
+      'github-actions: workflow_dispatch sent; awaiting agent /hello',
     );
+
+    // Best-effort scrub: overwrite the PAT in-process so a heap dump
+    // of the runner doesn't trivially leak it. Node strings are
+    // immutable so this is largely cosmetic, but the closure-local
+    // pat reference now falls out of scope.
+    void pat;
+
+  } catch (err) {
+    // Nothing will redeem the code; don't leave a live credential behind.
+    await revokeStepAgent(agentId).catch(() => {});
+    throw err;
   }
-
-  logger.info(
-    {
-      stepId,
-      agentId,
-      repo: profile.githubRepoFullName,
-      workflow: profile.githubWorkflowFileName,
-      ref,
-    },
-    'github-actions: workflow_dispatch sent; awaiting agent /hello',
-  );
-
-  // Best-effort scrub: overwrite the PAT in-process so a heap dump
-  // of the runner doesn't trivially leak it. Node strings are
-  // immutable so this is largely cosmetic, but the closure-local
-  // pat reference now falls out of scope.
-  void pat;
-
   return { repoFullName: profile.githubRepoFullName, agentId };
 }
 

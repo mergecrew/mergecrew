@@ -2551,6 +2551,20 @@
         ]
       }
     },
+    "/v1/runner-agent/exchange": {
+      "post": {
+        "operationId": "RunnerAgentPublicController_exchange",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "RunnerAgentPublic"
+        ]
+      }
+    },
     "/v1/runner-agent/hello": {
       "post": {
         "operationId": "RunnerAgentPublicController_hello",
@@ -2568,48 +2582,6 @@
     "/v1/runner-agent/poll": {
       "post": {
         "operationId": "RunnerAgentPublicController_poll",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": ""
-          }
-        },
-        "tags": [
-          "RunnerAgentPublic"
-        ]
-      }
-    },
-    "/v1/runner-agent/heartbeat": {
-      "post": {
-        "operationId": "RunnerAgentPublicController_heartbeat",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": ""
-          }
-        },
-        "tags": [
-          "RunnerAgentPublic"
-        ]
-      }
-    },
-    "/v1/runner-agent/steps/{stepId}/events": {
-      "post": {
-        "operationId": "RunnerAgentPublicController_events",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": ""
-          }
-        },
-        "tags": [
-          "RunnerAgentPublic"
-        ]
-      }
-    },
-    "/v1/runner-agent/steps/{stepId}/outcome": {
-      "post": {
-        "operationId": "RunnerAgentPublicController_outcome",
         "parameters": [],
         "responses": {
           "200": {

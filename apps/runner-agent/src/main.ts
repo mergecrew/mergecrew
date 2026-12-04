@@ -154,10 +154,24 @@ interface PolledJob {
  */
 async function runPollerForToken(
   cfg: AgentConfig,
-  token: string,
+  tokenOrCode: string,
   isStopped: () => boolean,
 ): Promise<void> {
-  const log = rootLogger.child({ token: tokenPrefix(token) });
+  const log = rootLogger.child({ token: tokenPrefix(tokenOrCode) });
+
+  let token = tokenOrCode;
+  if (tokenOrCode.startsWith(EXCHANGE_CODE_PREFIX)) {
+    try {
+      token = await exchangeCodeForToken(cfg, tokenOrCode);
+      log.info('exchanged one-time code for a step token');
+    } catch (err) {
+      log.error(
+        { err: err instanceof Error ? err.message : err },
+        'exchange: could not redeem the one-time code (used, expired or unknown); this poller will exit',
+      );
+      return;
+    }
+  }
 
   try {
     const helloRes = await callApi(cfg, token, '/v1/runner-agent/hello', {
@@ -211,6 +225,24 @@ async function runPollerForToken(
   }
 }
 
+/**
+ * Per-step agents are launched with a one-time code rather than a
+ * token. Redeem it once for the step token; a second redeem fails, so a
+ * code that leaked into a log after this point is useless.
+ */
+async function exchangeCodeForToken(cfg: AgentConfig, code: string): Promise<string> {
+  const url = new URL('/v1/runner-agent/exchange', cfg.apiUrl).toString();
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  if (!res.ok) throw new Error(`exchange: ${res.status}`);
+  const body = (await res.json()) as { token?: string };
+  if (!body.token) throw new Error('exchange: response had no token');
+  return body.token;
+}
+
 async function callApi(
   cfg: AgentConfig,
   token: string,
@@ -255,6 +287,7 @@ async function pollNext(
 }
 
 const AGENT_VERSION = '0.1.0';
+const EXCHANGE_CODE_PREFIX = 'mcx_';
 const POLL_TIMEOUT_SEC = 30;
 const POLL_BACKOFF_MS = 5_000;
 

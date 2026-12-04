@@ -11,13 +11,13 @@ Working end-to-end as of V2.ag (#786). Configuration UI lives at **Settings → 
 **What happens on dispatch:**
 
 1. The orchestrator routes the step to the supervisor's queue with a `fargate-byo` executor marker (+ LPUSHes a claim onto the org's agent queue).
-2. The supervisor mints a fresh per-step runner-agent token, does `sts:AssumeRole` into your role using the external ID, and calls `ecs:RunTask` to launch a Fargate task running `mergecrew/runner-agent` with the token in env.
-3. The agent inside the task `/poll`s the claim, switches to sandbox-ops mode, and serves shell ops back to the supervisor.
-4. When `runStep` finishes, the supervisor pushes a `step-done` sentinel and the ECS task exits cleanly.
+2. The supervisor creates a per-step agent with a one-time exchange code, does `sts:AssumeRole` into your role using the external ID, and calls `ecs:RunTask` to launch a Fargate task running `mergecrew/runner-agent` with the code in env.
+3. The agent inside the task redeems the code once for a token bound to this step, `/poll`s the step's claim, switches to sandbox-ops mode, and serves shell ops back to the supervisor.
+4. When `runStep` finishes, the supervisor pushes a `step-done` sentinel and revokes the token; the ECS task exits cleanly.
 
-The token is **per-step ephemeral** — the deployment writes only its sha256 hash to `runner_agents`. No long-lived AWS keys are stored on the deployment either: every dispatch gets fresh 1-hour creds via STS.
+The token acts only on its step, expires with the remote step budget, and stops working when the step ends. The deployment writes only sha256 hashes of the code and the token to `runner_agents`. No long-lived AWS keys are stored on the deployment either: every dispatch gets fresh 1-hour creds via STS.
 
-> **Trust note.** The agent token transits via ECS task env vars, visible to anyone in your AWS account with `ecs:DescribeTasks` on the cluster. For tighter posture, route the token through AWS Secrets Manager — tracked as a follow-up.
+> **Trust note.** The one-time code is visible in the ECS task env to anyone in your AWS account with `ecs:DescribeTasks` on the cluster. Once the agent has redeemed it at startup it can't be used again.
 
 ## Provisioning your AWS account
 

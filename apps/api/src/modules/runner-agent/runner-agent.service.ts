@@ -36,6 +36,8 @@ export function agentQueueKey(organizationId: string): string {
 export const RUNNER_AGENT_TOKEN_PREFIX = 'mca_';
 export const RUNNER_AGENT_TOKEN_SECRET_LENGTH = 26;
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+/** How often a per-step agent's poll re-checks for its step's claim. */
+const BOUND_CLAIM_POLL_MS = 1_000;
 
 export interface IssuedRunnerAgent {
   id: string;
@@ -61,6 +63,33 @@ export interface AgentIdentity {
   organizationId: string;
   organizationSlug: string;
   agentName: string;
+  /**
+   * Set for per-step agents (GitHub Actions, Fargate BYO): the one step
+   * this token may act on. Null for admin-enrolled agents, which act on
+   * the steps they claim through `/poll`.
+   */
+  boundStepId: string | null;
+}
+
+/** Prefix of the one-time code a per-step agent exchanges for its token. */
+export const RUNNER_AGENT_EXCHANGE_CODE_PREFIX = 'mcx_';
+
+/** Step statuses after which a per-step token stops working. */
+const TERMINAL_STEP_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
+/**
+ * Which agent claimed a step through `/poll`. Only that agent may then
+ * poll or answer the step's sandbox ops. Kept for the longest a remote
+ * step may run (`RUNNER_REMOTE_STEP_MAX_MS`) plus a margin.
+ */
+export function stepClaimKey(stepId: string): string {
+  return `runner-agent:claim:${stepId}`;
+}
+
+export function stepClaimTtlSec(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.RUNNER_REMOTE_STEP_MAX_MS);
+  const stepMs = Number.isFinite(n) && n > 0 ? n : 60 * 60_000;
+  return Math.ceil(stepMs / 1000) + 5 * 60;
 }
 
 function hashToken(token: string): string {
@@ -95,12 +124,6 @@ export interface AgentJobPayload {
   stepId: string;
   agentRef: string;
 }
-
-/** Outcome shapes the agent posts back. Mirrors `onStepReply` in orchestrator. */
-export type AgentStepOutcome =
-  | { kind: 'completed'; output?: unknown; toolCallsMade?: number; totalTokens?: number }
-  | { kind: 'failed'; reason: string }
-  | { kind: 'cancelled' };
 
 /** Pool scope shared by every runner-agent long-poll for one org. */
 export function longPollScope(organizationId: string): string {
@@ -252,6 +275,26 @@ export class RunnerAgentService {
     if (!row || row.revokedAt) {
       throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
     }
+    if (row.expiresAt && row.expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+    }
+    if (row.boundStepId) {
+      // A per-step token dies with its step, even if the supervisor
+      // never got to revoke it (crash, redeploy).
+      const step = await this.prisma.withSystem((tx) =>
+        tx.agentStep.findUnique({
+          where: { id: row.boundStepId! },
+          select: { organizationId: true, status: true },
+        }),
+      );
+      if (
+        !step ||
+        step.organizationId !== row.organizationId ||
+        TERMINAL_STEP_STATUSES.has(step.status)
+      ) {
+        throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+      }
+    }
 
     // Fire-and-forget `lastSeenAt` (and optional version) bump. Failure
     // must not block the request — a transient write error would
@@ -273,7 +316,55 @@ export class RunnerAgentService {
       organizationId: row.organizationId,
       organizationSlug: row.organization.slug,
       agentName: row.name,
+      boundStepId: row.boundStepId,
     };
+  }
+
+  /**
+   * Trade a per-step agent's one-time code for its bearer token. The
+   * code works once and only until `exchangeCodeExpiresAt`; the token
+   * keeps the row's step binding and expiry. Answers 401 on any miss so
+   * a caller can't tell an unknown code from a used one.
+   */
+  async exchangeCode(code: string): Promise<{ token: string; expiresAt: Date | null }> {
+    if (!code.startsWith(RUNNER_AGENT_EXCHANGE_CODE_PREFIX)) {
+      throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+    }
+    const codeHash = hashToken(code);
+    const row = await this.prisma.withSystem((tx) =>
+      tx.runnerAgent.findUnique({
+        where: { exchangeCodeHash: codeHash },
+        include: { organization: { select: { slug: true } } },
+      }),
+    );
+    const now = new Date();
+    if (
+      !row ||
+      row.revokedAt ||
+      !row.exchangeCodeExpiresAt ||
+      row.exchangeCodeExpiresAt.getTime() <= now.getTime() ||
+      (row.expiresAt && row.expiresAt.getTime() <= now.getTime())
+    ) {
+      throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+    }
+    const token = `${RUNNER_AGENT_TOKEN_PREFIX}${row.organization.slug}_${generateSecret()}`;
+    const prefixLen = `${RUNNER_AGENT_TOKEN_PREFIX}${row.organization.slug}_`.length + 6;
+    // Single use: only the request that clears the code gets a token.
+    const claimed = await this.prisma.withSystem((tx) =>
+      tx.runnerAgent.updateMany({
+        where: { id: row.id, exchangeCodeHash: codeHash, revokedAt: null },
+        data: {
+          tokenHash: hashToken(token),
+          prefix: token.slice(0, prefixLen),
+          exchangeCodeHash: null,
+          exchangeCodeExpiresAt: null,
+        },
+      }),
+    );
+    if (claimed.count !== 1) {
+      throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+    }
+    return { token, expiresAt: row.expiresAt };
   }
 
   /**
@@ -294,9 +385,10 @@ export class RunnerAgentService {
    * capped; over the cap the call answers 429 so the agent backs off.
    */
   async pollNextJob(
-    organizationId: string,
+    agent: Pick<AgentIdentity, 'agentId' | 'organizationId' | 'boundStepId'>,
     timeoutSec: number,
   ): Promise<AgentJobPayload | null> {
+    const { organizationId } = agent;
     const orgPause = await this.prisma.withSystem((tx) =>
       tx.organization.findUnique({
         where: { id: organizationId },
@@ -311,6 +403,9 @@ export class RunnerAgentService {
       return null;
     }
     const key = agentQueueKey(organizationId);
+    if (agent.boundStepId) {
+      return this.claimBoundStep(agent as AgentIdentity, key, timeoutSec);
+    }
     const result = await blockingOrTooMany(() =>
       this.queues.withBlockingConnection(longPollScope(organizationId), (redis) =>
         redis.brpop(key, timeoutSec),
@@ -321,138 +416,91 @@ export class RunnerAgentService {
     // malformed payload (e.g. an orchestrator writing the wrong shape)
     // by surfacing as null rather than a 500 from JSON.parse.
     const [, raw] = result;
+    let parsed: AgentJobPayload;
     try {
-      const parsed = JSON.parse(raw) as AgentJobPayload;
-      return parsed;
+      parsed = JSON.parse(raw) as AgentJobPayload;
     } catch {
       return null;
     }
+    if (!(await this.stepIsLiveInOrg(organizationId, parsed?.stepId))) return null;
+    await this.recordClaim(parsed.stepId, agent.agentId);
+    return parsed;
   }
 
   /**
-   * Heartbeat an in-flight step the agent is processing (#766). Mirrors
-   * the supervisor's heartbeat write at `apps/runner/src/step.ts`. The
-   * orchestrator's heartbeat sweeper considers a step live so long as
-   * `heartbeatAt` advances within its staleness threshold.
-   *
-   * Authorization: the agent's resolved identity must own the step's
-   * org. Caller (controller) is expected to have already called
-   * `resolveAgent` on the bearer.
+   * Per-step agents take only their own step's claim off the org queue,
+   * never another step's. Waits (up to `timeoutSec`) for the claim to
+   * appear, since the agent can start before the orchestrator pushes it.
    */
-  async heartbeatStep(organizationId: string, stepId: string): Promise<void> {
-    await this.prisma.withTenant(organizationId, async (tx) => {
-      const found = await tx.agentStep.findUnique({
-        where: { id: stepId },
-        select: { organizationId: true },
-      });
-      if (!found || found.organizationId !== organizationId) {
-        throw new NotFoundException();
+  private async claimBoundStep(
+    agent: AgentIdentity,
+    key: string,
+    timeoutSec: number,
+  ): Promise<AgentJobPayload | null> {
+    const stepId = agent.boundStepId!;
+    const redis = this.queues.connectionHandle();
+    const deadline = Date.now() + timeoutSec * 1000;
+    for (;;) {
+      const entries = await redis.lrange(key, 0, -1);
+      for (const raw of entries) {
+        let parsed: AgentJobPayload;
+        try {
+          parsed = JSON.parse(raw) as AgentJobPayload;
+        } catch {
+          continue;
+        }
+        if (parsed?.stepId !== stepId) continue;
+        // LREM tells us whether we, not a concurrent poll, removed it.
+        if ((await redis.lrem(key, 1, raw)) !== 1) continue;
+        if (!(await this.stepIsLiveInOrg(agent.organizationId, stepId))) return null;
+        await this.recordClaim(stepId, agent.agentId);
+        return parsed;
       }
-      await tx.agentStep.update({
-        where: { id: stepId },
-        data: { heartbeatAt: new Date() },
-      });
-    });
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, BOUND_CLAIM_POLL_MS));
+    }
   }
 
-  /**
-   * Forward an event the agent observed during step execution into the
-   * deployment's eventlog. v1 ships the protocol; events flow into the
-   * timeline via the existing `agentStep`-scoped event types (e.g.
-   * `AGENT_STEP_LOG`, `AGENT_STEP_STARTED`). v1.1 expands the schema
-   * + adds richer agent-side telemetry.
-   */
-  async recordStepEvent(
-    organizationId: string,
-    stepId: string,
-    event: { type: string; payload?: Record<string, unknown> },
-  ): Promise<void> {
-    // For v1 we don't yet wire a separate eventlog forwarder — the
-    // outcome reply on `orchestrator.step-reply` carries the terminal
-    // state. Intermediate events are stored as audit-log entries so an
-    // operator can still see what the agent reported. v1.1 will route
-    // them through the proper Eventlog with workflow_run + daily_run
-    // context (which the agent doesn't currently send back).
-    await this.prisma.withTenant(organizationId, async (tx) => {
-      const found = await tx.agentStep.findUnique({
-        where: { id: stepId },
-        select: { organizationId: true },
-      });
-      if (!found || found.organizationId !== organizationId) {
-        throw new NotFoundException();
-      }
-      await tx.auditLogEntry.create({
-        data: {
-          organizationId,
-          action: `runnerAgent.event.${event.type}`,
-          target: { agentStepId: stepId },
-          metadata: (event.payload ?? {}) as any,
-        },
-      });
-    });
-  }
-
-  /**
-   * Record the terminal outcome and notify the orchestrator. The agent
-   * is responsible for calling this exactly once per job; the
-   * orchestrator advances the workflow off the resulting
-   * `orchestrator.step-reply` job.
-   */
-  async recordStepOutcome(args: {
-    organizationId: string;
-    stepId: string;
-    outcome: AgentStepOutcome;
-  }): Promise<void> {
-    const { organizationId, stepId, outcome } = args;
+  private async stepIsLiveInOrg(organizationId: string, stepId: unknown): Promise<boolean> {
+    if (typeof stepId !== 'string' || !stepId) return false;
     const step = await this.prisma.withTenant(organizationId, (tx) =>
       tx.agentStep.findUnique({
         where: { id: stepId },
-        select: { organizationId: true, workflowRunId: true },
+        select: { organizationId: true, status: true },
       }),
     );
-    if (!step || step.organizationId !== organizationId) {
+    return (
+      !!step && step.organizationId === organizationId && !TERMINAL_STEP_STATUSES.has(step.status)
+    );
+  }
+
+  private async recordClaim(stepId: string, agentId: string): Promise<void> {
+    await this.queues
+      .connectionHandle()
+      .set(stepClaimKey(stepId), agentId, 'EX', stepClaimTtlSec());
+  }
+
+  /**
+   * Whether `agent` may poll or answer `stepId`'s sandbox ops: the step
+   * must belong to the agent's org, and the agent must be the one bound
+   * to it (per-step agents) or the one that claimed it through `/poll`.
+   * 404 otherwise, so other steps' existence isn't revealed.
+   */
+  async assertAgentOwnsStep(agent: AgentIdentity, stepId: string): Promise<void> {
+    const step = await this.prisma.withTenant(agent.organizationId, (tx) =>
+      tx.agentStep.findUnique({
+        where: { id: stepId },
+        select: { organizationId: true },
+      }),
+    );
+    if (!step || step.organizationId !== agent.organizationId) {
       throw new NotFoundException();
     }
-    const wf = await this.prisma.withTenant(organizationId, (tx) =>
-      tx.workflowRun.findUnique({
-        where: { id: step.workflowRunId },
-        select: {
-          dailyRunId: true,
-          dailyRun: { select: { projectId: true } },
-        },
-      }),
-    );
-    if (!wf) throw new NotFoundException();
-
-    // Mirror the supervisor's terminal step update + step-reply enqueue
-    // shape so the orchestrator's onStepReply doesn't need a special
-    // case for agent-sourced replies.
-    const status =
-      outcome.kind === 'completed' ? 'completed'
-      : outcome.kind === 'cancelled' ? 'cancelled'
-      : 'failed';
-    await this.prisma.withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: {
-          status,
-          finishedAt: new Date(),
-          heartbeatAt: null,
-          ...(outcome.kind === 'failed' ? { failureReason: outcome.reason } : {}),
-        },
-      }),
-    );
-    await this.queues.get('orchestrator.step-reply').add(
-      'reply',
-      {
-        organizationId,
-        projectId: wf.dailyRun.projectId,
-        runId: wf.dailyRunId,
-        workflowRunId: step.workflowRunId,
-        stepId,
-        outcome,
-      },
-      { removeOnComplete: 1000, removeOnFail: 1000 },
-    );
+    if (agent.boundStepId) {
+      if (agent.boundStepId !== stepId) throw new NotFoundException();
+      return;
+    }
+    const claimedBy = await this.queues.connectionHandle().get(stepClaimKey(stepId));
+    if (claimedBy !== agent.agentId) throw new NotFoundException();
   }
 }

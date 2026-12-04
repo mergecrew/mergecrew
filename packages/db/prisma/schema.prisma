@@ -1631,6 +1631,15 @@ model RunnerAgent {
   lastSeenAt      DateTime? @map("last_seen_at") @db.Timestamptz(6)
   revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
   agentVersion    String?   @map("agent_version")
+  /// Per-step agents (GitHub Actions, Fargate BYO) only. The token stops
+  /// working after this time; null for agents enrolled by an admin.
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(6)
+  /// Per-step agents only: the one step this token may act on.
+  boundStepId     String?   @map("bound_step_id") @db.Uuid
+  /// Per-step agents only: sha256 of the one-time code the launched agent
+  /// exchanges for its token. Cleared on use.
+  exchangeCodeHash      String?   @unique @map("exchange_code_hash")
+  exchangeCodeExpiresAt DateTime? @map("exchange_code_expires_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 

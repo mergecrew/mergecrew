@@ -2,54 +2,115 @@ import { createHash, randomBytes } from 'node:crypto';
 import { withSystem } from '@mergecrew/db';
 
 /**
- * Shared helper for per-step ephemeral RunnerAgent token minting
- * (V2.ag / ADR-0004). Used by both the Fargate-BYO launcher (#786)
- * and the GitHub-Actions launcher (#772) — both dispatch a fresh,
- * single-use agent token into a transient compute environment
- * (ECS task or GHA runner). The deployment writes only the
- * sha256 hash to `runner_agents`; the plaintext is returned exactly
- * once to the caller.
+ * Per-step runner-agent credentials (V2.ag / ADR-0004). Used by both the
+ * Fargate-BYO launcher (#786) and the GitHub-Actions launcher (#772):
+ * each launches a transient agent (ECS task or GHA runner) for exactly
+ * one step.
  *
- * Token shape: `mca_<orgSlug>_<26 base32 chars>` — same as
- * user-enrolled agents per ADR-0004.
+ * What the launched agent receives is a one-time exchange code
+ * (`mcx_<orgSlug>_<32 base32 chars>`), not a token. The agent trades it
+ * once at `POST /v1/runner-agent/exchange` for its bearer token, so the
+ * code is worthless after the agent starts even if it shows up in a
+ * workflow log or task definition.
+ *
+ * The resulting token:
+ *   - acts only on `boundStepId` (job poll, sandbox ops);
+ *   - expires at `expiresAt` (step budget plus a small margin);
+ *   - stops working as soon as the step reaches a terminal state, and is
+ *     revoked by the supervisor when the step ends (`revokeStepAgent`).
+ *
+ * The deployment stores only sha256 hashes of the code and the token.
  */
 
-const TOKEN_PREFIX = 'mca_';
-const TOKEN_SECRET_LENGTH = 26;
+export const EXCHANGE_CODE_PREFIX = 'mcx_';
+const EXCHANGE_CODE_LENGTH = 32;
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+/**
+ * Longest a step on a bring-your-own runner may run (supervisor side).
+ * The per-step token lives this long plus `STEP_TOKEN_MARGIN_MS`.
+ */
+export function remoteStepMaxMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.RUNNER_REMOTE_STEP_MAX_MS);
+  return Number.isFinite(n) && n > 0 ? n : 60 * 60_000;
+}
+
+const STEP_TOKEN_MARGIN_MS = 5 * 60_000;
+
+/**
+ * How long the launched agent has to redeem its code. GitHub can queue a
+ * workflow run and ECS can take a while to pull and start a task.
+ */
+export function exchangeCodeTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.RUNNER_AGENT_EXCHANGE_CODE_TTL_MS);
+  return Number.isFinite(n) && n > 0 ? n : 15 * 60_000;
+}
 
 export interface MintArgs {
   organizationId: string;
   organizationSlug: string;
-  /** Used in the per-step name to make the agents settings list scannable. */
+  /** The only step the minted token may act on. */
   stepId: string;
   /** Display name prefix — e.g. 'fargate' or 'github-actions'. */
   source: string;
+  /** Override for tests. */
+  now?: Date;
 }
 
 export interface MintedAgent {
-  /** Plaintext bearer. Show once, never log. */
-  token: string;
-  /** RunnerAgent row id. Caller can revoke via the existing API. */
+  /**
+   * One-time exchange code to hand to the launched agent. Plaintext;
+   * show once, never log.
+   */
+  code: string;
+  /** RunnerAgent row id. Pass to `revokeStepAgent` when the step ends. */
   agentId: string;
+  expiresAt: Date;
+}
+
+function randomBase32(length: number): string {
+  const buf = randomBytes(length);
+  return Array.from(buf, (b) => BASE32[b & 0x1f]!).join('');
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 export async function mintEphemeralAgent(args: MintArgs): Promise<MintedAgent> {
-  const buf = randomBytes(TOKEN_SECRET_LENGTH);
-  const secret = Array.from(buf, (b) => BASE32[b & 0x1f]!).join('');
-  const token = `${TOKEN_PREFIX}${args.organizationSlug}_${secret}`;
-  const tokenHash = createHash('sha256').update(token).digest('hex');
-  const prefix = token.slice(0, `${TOKEN_PREFIX}${args.organizationSlug}_`.length + 6);
+  const now = args.now ?? new Date();
+  const code = `${EXCHANGE_CODE_PREFIX}${args.organizationSlug}_${randomBase32(EXCHANGE_CODE_LENGTH)}`;
+  const expiresAt = new Date(now.getTime() + remoteStepMaxMs() + STEP_TOKEN_MARGIN_MS);
+  // No usable token exists until the agent redeems the code: the row
+  // starts with the hash of a random value nobody holds.
+  const placeholderHash = sha256(randomBytes(32).toString('hex'));
 
   const row = await withSystem((tx) =>
     tx.runnerAgent.create({
       data: {
         organizationId: args.organizationId,
         name: `${args.source}-step-${args.stepId}`,
-        tokenHash,
-        prefix,
+        tokenHash: placeholderHash,
+        prefix: `${EXCHANGE_CODE_PREFIX}${args.organizationSlug}_`,
+        boundStepId: args.stepId,
+        expiresAt,
+        exchangeCodeHash: sha256(code),
+        exchangeCodeExpiresAt: new Date(now.getTime() + exchangeCodeTtlMs()),
       },
     }),
   );
-  return { token, agentId: row.id };
+  return { code, agentId: row.id, expiresAt };
+}
+
+/**
+ * Revoke a per-step agent once its step has ended. Idempotent; also
+ * clears an unredeemed exchange code.
+ */
+export async function revokeStepAgent(agentId: string, now: Date = new Date()): Promise<void> {
+  await withSystem((tx) =>
+    tx.runnerAgent.updateMany({
+      where: { id: agentId, revokedAt: null },
+      data: { revokedAt: now, exchangeCodeHash: null, exchangeCodeExpiresAt: null },
+    }),
+  );
 }

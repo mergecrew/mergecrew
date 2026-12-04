@@ -24,6 +24,12 @@ const prisma = {
     fn({ organization: { findUnique: async () => ({ runsPausedAt: null }) } }),
 } as unknown as PrismaService;
 
+const agent = (organizationId: string) => ({
+  agentId: randomUUID(),
+  organizationId,
+  boundStepId: null,
+});
+
 describeWithRedis('runner-agent long-polls use dedicated Redis connections', () => {
   const ENV = ['RUNNER_AGENT_MAX_LONG_POLLS_PER_ORG'] as const;
   let queues: QueueService;
@@ -44,7 +50,7 @@ describeWithRedis('runner-agent long-polls use dedicated Redis connections', () 
 
   it('idle agent polls do not delay commands on the shared connection', async () => {
     const orgs = [randomUUID(), randomUUID(), randomUUID()];
-    const polls = orgs.map((org) => agents.pollNextJob(org, 2));
+    const polls = orgs.map((org) => agents.pollNextJob(agent(org), 2));
     // Give the BRPOPs time to reach Redis.
     await new Promise((r) => setTimeout(r, 200));
 
@@ -77,21 +83,21 @@ describeWithRedis('runner-agent long-polls use dedicated Redis connections', () 
 
   it('caps concurrent long-polls per org and answers 429 over the cap', async () => {
     const org = randomUUID();
-    const polls = [1, 2, 3].map(() => agents.pollNextJob(org, 1));
+    const polls = [1, 2, 3].map(() => agents.pollNextJob(agent(org), 1));
     await new Promise((r) => setTimeout(r, 50));
 
     let status: number | undefined;
     try {
-      await agents.pollNextJob(org, 1);
+      await agents.pollNextJob(agent(org), 1);
     } catch (err) {
       status = err instanceof HttpException ? err.getStatus() : undefined;
     }
     expect(status).toBe(429);
 
     // Other orgs are unaffected by this org's polls.
-    await expect(agents.pollNextJob(randomUUID(), 1)).resolves.toBeNull();
+    await expect(agents.pollNextJob(agent(randomUUID()), 1)).resolves.toBeNull();
     await Promise.all(polls);
     // Slots are released once the polls finish.
-    await expect(agents.pollNextJob(org, 1)).resolves.toBeNull();
+    await expect(agents.pollNextJob(agent(org), 1)).resolves.toBeNull();
   });
 });

@@ -369,7 +369,7 @@ export function RunnerKindPicker({
             />
           </label>
           <p className="text-zinc-500">
-            Dispatch flow: supervisor mints a per-step agent token, calls{' '}
+            Dispatch flow: supervisor mints a one-time code for a per-step agent, calls{' '}
             <code>workflow_dispatch</code> on the repo with{' '}
             <code>mergecrewStepId</code>, <code>mergecrewAgentToken</code>, and{' '}
             <code>mergecrewApiUrl</code> as inputs. The workflow runs{' '}

@@ -18,11 +18,13 @@ import {
   buildSandboxDriverAsync,
   DockerDriver,
   HttpSandboxDriver,
+  type SandboxDriver,
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
+import { revokeStepAgent } from './agent-tokens.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
 
@@ -160,20 +162,23 @@ async function handleStepJob(data: RunnerStepJob) {
   const executor = data.executor ?? 'local';
   const isRemoteAgent =
     executor === 'agent' || executor === 'fargate-byo' || executor === 'github-actions';
-  let driver;
+  let driver: SandboxDriver | undefined;
   let fargateTaskArn: string | undefined;
+  // Per-step agent credential minted by the launchers; revoked below as
+  // soon as the step ends, whatever the outcome.
+  let stepAgentId: string | undefined;
   if (executor === 'fargate-byo') {
-    fargateTaskArn = await launchFargateForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
+    const launched = await launchFargateForStep(data);
+    fargateTaskArn = launched.taskArn;
+    stepAgentId = launched.agentId;
   } else if (executor === 'github-actions') {
-    await launchGithubActionsForStep(data);
-    driver = buildAgentDriverForStep(data.stepId);
-  } else if (executor === 'agent') {
-    driver = buildAgentDriverForStep(data.stepId);
-  } else {
+    stepAgentId = (await launchGithubActionsForStep(data)).agentId;
+  } else if (executor === 'local') {
     driver = await driverPromise;
   }
   try {
+    if (isRemoteAgent) driver = buildAgentDriverForStep(data.stepId);
+    if (!driver) throw new Error(`unknown executor: ${executor}`);
     const outcome = await runStep({
       ...data,
       // From runStep's perspective all three remote-agent paths are
@@ -202,6 +207,14 @@ async function handleStepJob(data: RunnerStepJob) {
           );
         });
     }
+    if (stepAgentId) {
+      await revokeStepAgent(stepAgentId).catch((err: unknown) => {
+        logger.warn(
+          { stepId: data.stepId, err: err instanceof Error ? err.message : err },
+          'per-step agent revoke failed; the token still expires with the step budget',
+        );
+      });
+    }
     if (fargateTaskArn) {
       // Best-effort task-arn log only. The Fargate task exits when
       // the agent process inside it exits (the runner-agent loop
@@ -215,7 +228,7 @@ async function handleStepJob(data: RunnerStepJob) {
   }
 }
 
-async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
+async function launchGithubActionsForStep(data: RunnerStepJob): Promise<{ agentId: string }> {
   const apiBaseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
   if (!apiBaseUrl) {
     throw new Error(
@@ -248,7 +261,7 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
       'github-actions: profile is missing required fields (githubRepoFullName / githubWorkflowFileName / githubTokenCiphertext)',
     );
   }
-  await launchGithubActionsWorkflow({
+  return launchGithubActionsWorkflow({
     organizationId: data.organizationId,
     organizationSlug: profile.organization.slug,
     stepId: data.stepId,
@@ -263,7 +276,9 @@ async function launchGithubActionsForStep(data: RunnerStepJob): Promise<void> {
   });
 }
 
-async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
+async function launchFargateForStep(
+  data: RunnerStepJob,
+): Promise<{ taskArn: string; agentId: string }> {
   // STS AssumeRole runs with the supervisor's own AWS credentials; only
   // trusted (operator) orgs may steer it at a role ARN.
   if (!isTrustedOrgId(data.organizationId)) {
@@ -311,7 +326,7 @@ async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
       'fargate-byo: profile is missing required AWS fields (awsRoleArn / awsExternalId / awsRegion / fargateCluster / fargateTaskDefinition)',
     );
   }
-  const { taskArn } = await launchFargateAgent({
+  return launchFargateAgent({
     organizationId: data.organizationId,
     organizationSlug: profile.organization.slug,
     stepId: data.stepId,
@@ -328,7 +343,6 @@ async function launchFargateForStep(data: RunnerStepJob): Promise<string> {
     apiBaseUrl,
     logger,
   });
-  return taskArn;
 }
 
 function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
