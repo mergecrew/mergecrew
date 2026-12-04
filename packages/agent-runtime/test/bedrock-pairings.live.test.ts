@@ -27,7 +27,8 @@ vi.mock('@mergecrew/llm', async (importOriginal) => {
 });
 
 const { CapabilityRouter, CircuitBreaker, ProviderRegistry } = await import('@mergecrew/llm');
-const { runAgentStep, parseReviewerVerdict, CODER_AGENT_KIND, REVIEWER_AGENT_KIND } = await import('../src/loop.js');
+const { runAgentStep, parseReviewerVerdict, CODER_AGENT_KIND, REVIEWER_AGENT_KIND } =
+  await import('../src/loop.js');
 const { BudgetTracker } = await import('../src/budget.js');
 
 const LIVE = process.env.MERGECREW_LIVE_BEDROCK === '1' && !!process.env.AWS_BEARER_TOKEN_BEDROCK;
@@ -50,7 +51,12 @@ function makeRouter() {
   return { registry, router: new CapabilityRouter(registry, new CircuitBreaker()), token };
 }
 
-async function step(router: InstanceType<typeof CapabilityRouter>, kind: string, model: string, input: string) {
+async function step(
+  router: InstanceType<typeof CapabilityRouter>,
+  kind: string,
+  model: string,
+  input: string,
+) {
   const turns: Array<{ modelId: string; usage: unknown }> = [];
   const outcome = await runAgentStep({
     organizationId: 'org',
@@ -107,7 +113,9 @@ describe.skipIf(!LIVE)('live: coder and reviewer on different Bedrock models', (
       expect(reviewer.turns.map((t) => t.modelId)).toEqual([reviewerModel.split('/')[1]]);
       const verdict = parseReviewerVerdict((reviewer.outcome as { output: string }).output);
       expect(verdict?.verdict).toMatch(/^(approve|request_changes)$/);
-      console.log(`${_label}: coder ${JSON.stringify(coder.turns[0]!.usage)}; reviewer ${verdict?.verdict} ${JSON.stringify(reviewer.turns[0]!.usage)}`);
+      console.log(
+        `${_label}: coder ${JSON.stringify(coder.turns[0]!.usage)}; reviewer ${verdict?.verdict} ${JSON.stringify(reviewer.turns[0]!.usage)}`,
+      );
     },
     300_000,
   );
@@ -119,13 +127,20 @@ describe.skipIf(!LIVE)('live: coder and reviewer on different Bedrock models', (
       function: {
         name: 'repo_read_file',
         description: 'Read a file from the repository',
-        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string' } },
+          required: ['path'],
+        },
       },
     };
     const reply = await model.bindTools!([readFile]).invoke([
       new HumanMessage('Read src/index.ts using the tool before answering. What does it export?'),
     ]);
-    expect(reply.tool_calls?.[0]).toMatchObject({ name: 'repo_read_file', args: { path: 'src/index.ts' } });
+    expect(reply.tool_calls?.[0]).toMatchObject({
+      name: 'repo_read_file',
+      args: { path: 'src/index.ts' },
+    });
     expect(token).toBeTruthy();
   }, 120_000);
 });

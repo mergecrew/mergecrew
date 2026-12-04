@@ -359,7 +359,9 @@ function ProviderForm({
     : awsAccessKeyId.trim() !== '' || awsSecretAccessKey.trim() !== '';
   const awsComplete =
     awsRegion.trim() !== '' &&
-    (bedrockApiKey ? apiKey.trim() !== '' : awsAccessKeyId.trim() !== '' && awsSecretAccessKey.trim() !== '');
+    (bedrockApiKey
+      ? apiKey.trim() !== ''
+      : awsAccessKeyId.trim() !== '' && awsSecretAccessKey.trim() !== '');
   const awsOk = kind !== 'bedrock' || awsComplete || (mode === 'edit' && !awsPartial);
   const endpointOk = kind !== 'ollama' || endpoint.trim() !== '';
 

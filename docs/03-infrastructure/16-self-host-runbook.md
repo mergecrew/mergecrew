@@ -592,7 +592,7 @@ agents:
   coder:
     model: bedrock/global.amazon.ergo-1.0
   reviewer:
-    model: bedrock/global.anthropic.claude-sonnet-5-5   # or anthropic/claude-sonnet-5-5
+    model: bedrock/global.anthropic.claude-sonnet-5-5 # or anthropic/claude-sonnet-5-5
 ```
 
 The model must be in that provider's model list (Settings → LLM providers). An agent whose model no provider declares falls back to the profile's preference order. So does a step that needs a feature the model lacks, such as vision on Ergo.

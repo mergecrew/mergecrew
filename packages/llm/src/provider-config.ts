@@ -117,7 +117,12 @@ export function decodeBedrockCredential(
   }
   const k = parsed as Partial<BedrockApiKeyBlob> | null;
   if (k?.type === 'bedrock-api-key') {
-    if (typeof k.apiKey !== 'string' || !k.apiKey || typeof k.region !== 'string' || !isValidAwsRegion(k.region)) {
+    if (
+      typeof k.apiKey !== 'string' ||
+      !k.apiKey ||
+      typeof k.region !== 'string' ||
+      !isValidAwsRegion(k.region)
+    ) {
       return null;
     }
     return { region: k.region, apiKey: k.apiKey };

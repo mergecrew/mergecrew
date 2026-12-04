@@ -38,7 +38,12 @@ function makeService() {
 describe('Bedrock providers with a Bedrock API key', () => {
   it('stores the API key with its region and seeds Ergo among the models', async () => {
     const { svc, stored } = makeService();
-    const p = await svc.createProvider({ kind: 'bedrock', label: 'b', apiKey: API_KEY, awsRegion: 'us-west-2' });
+    const p = await svc.createProvider({
+      kind: 'bedrock',
+      label: 'b',
+      apiKey: API_KEY,
+      awsRegion: 'us-west-2',
+    });
     expect(stored(p.id)).toEqual({ region: 'us-west-2', apiKey: API_KEY });
     expect(p.hasCredential).toBe(true);
     expect((p.capabilityOverrides as any).models).toContain('global.amazon.ergo-1.0');
@@ -46,9 +51,9 @@ describe('Bedrock providers with a Bedrock API key', () => {
 
   it('requires a region with the API key', async () => {
     const { svc, providers } = makeService();
-    await expect(svc.createProvider({ kind: 'bedrock', label: 'b', apiKey: API_KEY })).rejects.toBeInstanceOf(
-      ValidationError,
-    );
+    await expect(
+      svc.createProvider({ kind: 'bedrock', label: 'b', apiKey: API_KEY }),
+    ).rejects.toBeInstanceOf(ValidationError);
     expect(providers.size).toBe(0);
   });
 

@@ -12,7 +12,12 @@ vi.mock('@mergecrew/llm', async (importOriginal) => {
   return {
     ...actual,
     priceFor: async () => ({
-      price: { inputPerMillionUsd: 1, outputPerMillionUsd: 3, cacheReadPerMillionUsd: null, cacheWritePerMillionUsd: null },
+      price: {
+        inputPerMillionUsd: 1,
+        outputPerMillionUsd: 3,
+        cacheReadPerMillionUsd: null,
+        cacheWritePerMillionUsd: null,
+      },
       source: 'catalog',
       matchedModelId: null,
     }),
@@ -76,7 +81,13 @@ async function runAgent(registry: RecordingRegistry, kind: string, model: string
 function registry() {
   return new RecordingRegistry([
     { id: 'anthropic-1', kind: 'anthropic', apiKey: 'sk-test', models: [SONNET] },
-    { id: 'bedrock-1', kind: 'bedrock', awsRegion: 'us-west-2', awsBearerToken: 'ABSK-test-key-0000000000', models: [ERGO] },
+    {
+      id: 'bedrock-1',
+      kind: 'bedrock',
+      awsRegion: 'us-west-2',
+      awsBearerToken: 'ABSK-test-key-0000000000',
+      models: [ERGO],
+    },
   ]);
 }
 

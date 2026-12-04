@@ -26,7 +26,10 @@ import {
 const ERGO = 'global.amazon.ergo-1.0';
 const SONNET = 'claude-sonnet-5-5';
 const API_KEY = 'ABSKQmVkcm9ja0FQSUtleS10ZXN0LWtleS1mb3ItdW5pdC10ZXN0cw==';
-const AWS_KEYS = { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' };
+const AWS_KEYS = {
+  accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+  secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+};
 
 const bedrockKey: ProviderConfig = {
   id: 'bedrock-1',
@@ -42,12 +45,21 @@ const bedrockAwsKeys: ProviderConfig = {
   awsCredentials: AWS_KEYS,
   models: [ERGO],
 };
-const anthropic: ProviderConfig = { id: 'anthropic-1', kind: 'anthropic', apiKey: 'sk-test', models: [SONNET] };
+const anthropic: ProviderConfig = {
+  id: 'anthropic-1',
+  kind: 'anthropic',
+  apiKey: 'sk-test',
+  models: [SONNET],
+};
 
 describe('Ergo in the model catalog', () => {
   it.each([ERGO, 'us.amazon.ergo-1.0', 'amazon.ergo-1.0'])('knows %s', (id) => {
     const spec = modelSpec('bedrock', id);
-    expect(spec).toMatchObject({ contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: false });
+    expect(spec).toMatchObject({
+      contextWindow: 1_048_576,
+      maxOutputTokens: 131_072,
+      vision: false,
+    });
   });
 
   it('routes Ergo as a tool-calling, 1M-context, text-only reasoning model', () => {
@@ -70,7 +82,10 @@ describe('Ergo in the model catalog', () => {
   });
 
   it('prices the us. profile off the global row with the regional premium', () => {
-    expect(priceCandidates('bedrock', 'us.amazon.ergo-1.0')).toContainEqual({ modelId: ERGO, multiplier: 1.1 });
+    expect(priceCandidates('bedrock', 'us.amazon.ergo-1.0')).toContainEqual({
+      modelId: ERGO,
+      multiplier: 1.1,
+    });
   });
 });
 
@@ -119,7 +134,12 @@ async function authorizationSent(cfg: ProviderConfig): Promise<string> {
     },
   };
   await expect(
-    client.send(new ConverseCommand({ modelId: ERGO, messages: [{ role: 'user', content: [{ text: 'hi' }] }] })),
+    client.send(
+      new ConverseCommand({
+        modelId: ERGO,
+        messages: [{ role: 'user', content: [{ text: 'hi' }] }],
+      }),
+    ),
   ).rejects.toThrow('captured');
   return auth;
 }
@@ -169,7 +189,8 @@ describe('per-agent model pinning by provider kind', () => {
     preferenceOrder: [`anthropic-1/${SONNET}`, `bedrock-1/${ERGO}`],
     capabilityRouting: {},
   };
-  const router = () => new CapabilityRouter(new ProviderRegistry([anthropic, bedrockKey]), new CircuitBreaker());
+  const router = () =>
+    new CapabilityRouter(new ProviderRegistry([anthropic, bedrockKey]), new CircuitBreaker());
   const resolveFor = (r: CapabilityRouter, model: string | undefined) =>
     r.resolve({ capability: { tools: true }, profile, override: agentModelOverride(model) });
 
@@ -186,16 +207,26 @@ describe('per-agent model pinning by provider kind', () => {
   });
 
   it('an agent without a model follows the profile', () => {
-    expect(resolveFor(router(), undefined)).toMatchObject({ providerId: 'anthropic-1', modelId: SONNET });
-    expect(resolveFor(router(), 'capability:reasoning')).toMatchObject({ providerId: 'anthropic-1' });
+    expect(resolveFor(router(), undefined)).toMatchObject({
+      providerId: 'anthropic-1',
+      modelId: SONNET,
+    });
+    expect(resolveFor(router(), 'capability:reasoning')).toMatchObject({
+      providerId: 'anthropic-1',
+    });
   });
 
   it('provider-id refs still resolve', () => {
-    expect(resolveFor(router(), `bedrock-1/${ERGO}`)).toMatchObject({ providerId: 'bedrock-1', modelId: ERGO });
+    expect(resolveFor(router(), `bedrock-1/${ERGO}`)).toMatchObject({
+      providerId: 'bedrock-1',
+      modelId: ERGO,
+    });
   });
 
   it('falls back to the profile when no provider of that kind declares the model', () => {
-    expect(resolveFor(router(), 'bedrock/us.amazon.ergo-1.0')).toMatchObject({ providerId: 'anthropic-1' });
+    expect(resolveFor(router(), 'bedrock/us.amazon.ergo-1.0')).toMatchObject({
+      providerId: 'anthropic-1',
+    });
     expect(resolveFor(router(), `openai/${ERGO}`)).toMatchObject({ providerId: 'anthropic-1' });
   });
 
@@ -205,7 +236,10 @@ describe('per-agent model pinning by provider kind', () => {
       new CircuitBreaker(),
     );
     for (let i = 0; i < 10; i++) r.recordOutcome('bedrock-1', ERGO, false);
-    expect(resolveFor(r, `bedrock/${ERGO}`)).toMatchObject({ providerId: 'bedrock-2', modelId: ERGO });
+    expect(resolveFor(r, `bedrock/${ERGO}`)).toMatchObject({
+      providerId: 'bedrock-2',
+      modelId: ERGO,
+    });
   });
 
   it('does not pick Ergo for a step that needs vision', () => {

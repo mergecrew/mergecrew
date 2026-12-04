@@ -130,7 +130,10 @@ export function requireBedrockAuth(cfg: ProviderConfig): BedrockAuth {
 export function buildBedrockClient(cfg: ProviderConfig): BedrockRuntimeClient {
   const auth = requireBedrockAuth(cfg);
   const refuse = (what: string) => async (): Promise<never> => {
-    throw new ProviderUnavailableError('bedrock', `this Bedrock provider does not authenticate with ${what}`);
+    throw new ProviderUnavailableError(
+      'bedrock',
+      `this Bedrock provider does not authenticate with ${what}`,
+    );
   };
   if (auth.bearerToken !== undefined) {
     const token = auth.bearerToken;
@@ -253,7 +256,8 @@ export function buildChatModel(
       // Converse sends no thinking config, which these models run as
       // adaptive (Claude) or at the model's default reasoning effort (Ergo).
       const adaptive =
-        isAdaptiveThinkingClaude(modelId) || modelSpec('bedrock', modelId)?.thinking === 'adaptive-only';
+        isAdaptiveThinkingClaude(modelId) ||
+        modelSpec('bedrock', modelId)?.thinking === 'adaptive-only';
       const maxTokens = opts.maxTokens ?? defaultMaxTokens('bedrock', modelId);
       return new ChatBedrockConverse({
         client: buildBedrockClient(cfg),
@@ -291,7 +295,11 @@ export function buildEmbeddingsModel(
         model: modelId,
       });
     case 'bedrock':
-      return new BedrockEmbeddings({ client: buildBedrockClient(cfg), region: cfg.awsRegion, model: modelId });
+      return new BedrockEmbeddings({
+        client: buildBedrockClient(cfg),
+        region: cfg.awsRegion,
+        model: modelId,
+      });
     case 'ollama':
       return new OllamaEmbeddings({
         baseUrl: requireOllamaEndpoint(cfg),
