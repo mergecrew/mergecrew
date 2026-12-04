@@ -8,12 +8,21 @@
  * The real-daemon check of the same rules is described in
  * docs/03-infrastructure/37-runner-docker-sock-security.md.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const COMPOSE = fileURLToPath(new URL('../../../docker-compose.prod.yml', import.meta.url));
+/** docker-compose.prod.yml at the repo root, found from the working directory. */
+function composeFile(): string {
+  for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'docker-compose.prod.yml');
+    if (existsSync(candidate)) return candidate;
+    if (path.dirname(dir) === dir) throw new Error('docker-compose.prod.yml not found');
+  }
+}
+
+const COMPOSE = composeFile();
 
 /** `-allow<METHOD>=<regex>` lines of the docker-proxy service's command. */
 function proxyRules(): Map<string, string[]> {
