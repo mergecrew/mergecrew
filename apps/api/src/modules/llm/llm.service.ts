@@ -30,8 +30,10 @@ export function defaultProbeModel(kind: string): string | undefined {
 
 // Initial model list seeded into `capabilityOverrides.models` when an
 // admin creates a hosted-API provider without declaring any models: the
-// provider's current flagship first (the default profile prefers it),
-// then its cheap tier. Both match the catalog prefixes in
+// provider's lowest-priced current flagship first (the default profile
+// prefers it), then its cheap tier. Pricier flagships (Claude Opus 5.5,
+// Fable, GPT-6.2 Astra) stay in the catalog and price list, so an admin
+// can still pick them. Both match the catalog prefixes in
 // `packages/llm/src/models.ts`, so `capabilitiesFor()` gives them the
 // tools + long-context profile the planner/coder/reviewer require.
 //
@@ -42,12 +44,12 @@ export function defaultProbeModel(kind: string): string | undefined {
 // Ollama is excluded because `createProvider` already auto-probes the
 // endpoint and discovers the real list of pulled models.
 export function defaultModelsForKind(kind: string): string[] {
-  if (kind === 'anthropic') return ['claude-opus-5-5', 'claude-haiku-5-5'];
-  if (kind === 'openai') return ['gpt-6.2-astra', 'gpt-6-luna'];
+  if (kind === 'anthropic') return ['claude-sonnet-5-5', 'claude-haiku-5-5'];
+  if (kind === 'openai') return ['gpt-6.2-sol', 'gpt-6-luna'];
   if (kind === 'bedrock')
     // Bedrock serves these through inference profiles only (no bare
     // on-demand model ID); `global.` works from every region.
-    return ['global.anthropic.claude-opus-5-5', 'global.anthropic.claude-haiku-5-5'];
+    return ['global.anthropic.claude-sonnet-5-5', 'global.anthropic.claude-haiku-5-5'];
   return [];
 }
 

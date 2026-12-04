@@ -508,7 +508,7 @@ function AgentForm({
         <textarea
           className="mt-1 w-full rounded border px-2 py-1 font-mono text-xs dark:bg-zinc-900 dark:border-zinc-700"
           rows={3}
-          placeholder="anthropic/claude-opus-5-5&#10;openai/gpt-6-luna"
+          placeholder="anthropic/claude-sonnet-5-5&#10;openai/gpt-6-luna"
           value={fallback}
           onChange={(e) => setFallback(e.target.value)}
         />

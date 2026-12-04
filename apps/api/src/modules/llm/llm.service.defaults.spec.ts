@@ -20,18 +20,18 @@ describe('LLM provider defaults (#884)', () => {
     expect(ids.filter((id) => RETIRED.some((re) => re.test(id)))).toEqual([]);
   });
 
-  it('defaults Anthropic and Bedrock to Claude Opus 5.5, with Haiku 5.5 as the cheap tier', () => {
-    expect(defaultModelsForKind('anthropic')).toEqual(['claude-opus-5-5', 'claude-haiku-5-5']);
+  it('defaults Anthropic and Bedrock to Claude Sonnet 5.5, with Haiku 5.5 as the cheap tier', () => {
+    expect(defaultModelsForKind('anthropic')).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
     expect(defaultProbeModel('anthropic')).toBe('claude-haiku-5-5');
     expect(defaultModelsForKind('bedrock')).toEqual([
-      'global.anthropic.claude-opus-5-5',
+      'global.anthropic.claude-sonnet-5-5',
       'global.anthropic.claude-haiku-5-5',
     ]);
     expect(defaultProbeModel('bedrock')).toBe('global.anthropic.claude-haiku-5-5');
   });
 
-  it('defaults OpenAI to the current flagship and small model', () => {
-    expect(defaultModelsForKind('openai')).toEqual(['gpt-6.2-astra', 'gpt-6-luna']);
+  it('defaults OpenAI to GPT-6.2 Sol, with GPT-6 Luna as the small model', () => {
+    expect(defaultModelsForKind('openai')).toEqual(['gpt-6.2-sol', 'gpt-6-luna']);
     expect(defaultProbeModel('openai')).toBe('gpt-6-luna');
   });
 });

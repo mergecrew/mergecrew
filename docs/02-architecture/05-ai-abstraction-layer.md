@@ -48,6 +48,8 @@ interface ProviderConfig {
 | Bedrock | `ChatBedrockConverse` with the provider row's region and credentials | dropped for adaptive Claude, as on Anthropic | `maxTokens`, same floors | Converse sends no thinking config; adaptive Claude runs adaptive |
 | Ollama | `ChatOllama` via the safe fetch | `temperature` | `numPredict` | none |
 
+Every Responses API request sends `store: false`, so OpenAI keeps no copy of the response. Earlier turns are replayed statelessly, with `include: ["reasoning.encrypted_content"]` so a tool-calling turn keeps its reasoning without anything stored.
+
 `packages/llm/test/claude-models.test.ts` and `openai-models.test.ts` assert these request bodies.
 
 The runner constructs a `ProviderRegistry` per agent step, so BYOK API keys do not live in memory across requests (`packages/llm/src/registry.ts:9-13`).
@@ -100,7 +102,7 @@ satisfies(have: ModelCapability, need: ModelCapability): boolean {
 }
 ```
 
-`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-opus-5-5", "bedrock-1/global.anthropic.claude-opus-5-5", "openai-1/gpt-6.2-astra"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
+`profile.preferenceOrder` is what the org configured — e.g., `["anthro-1/claude-sonnet-5-5", "bedrock-1/global.anthropic.claude-sonnet-5-5", "openai-1/gpt-6.2-sol"]`. The format is `${providerId}/${modelId}`, not `${providerKind}/${modelId}`.
 
 ## Circuit breaker
 

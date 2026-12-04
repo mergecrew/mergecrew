@@ -481,7 +481,7 @@ function ProviderForm({
           className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
           value={modelsCsv}
           onChange={(e) => setModelsCsv(e.target.value)}
-          placeholder="claude-opus-5-5, claude-haiku-5-5"
+          placeholder="claude-sonnet-5-5, claude-haiku-5-5"
         />
       </label>
       <div className="flex justify-end gap-2">

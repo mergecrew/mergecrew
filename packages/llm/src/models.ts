@@ -188,11 +188,18 @@ export function buildChatModel(
         // function calling on these models; it takes `max_output_tokens`,
         // which also covers reasoning tokens, hence the same floor as
         // adaptive-thinking Claude.
+        //
+        // The Responses API stores responses by default. `zdrEnabled`
+        // sends `store: false` on every request and replays earlier turns
+        // statelessly; the encrypted reasoning content lets a tool-calling
+        // turn carry its reasoning forward without anything stored.
         return new ChatOpenAI({
           apiKey: cfg.apiKey,
           model: modelId,
           maxTokens: adaptiveMaxTokens(opts.maxTokens),
           useResponsesApi: true,
+          zdrEnabled: true,
+          modelKwargs: { include: ['reasoning.encrypted_content'] },
         });
       }
       return new ChatOpenAI({

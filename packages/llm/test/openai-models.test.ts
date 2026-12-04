@@ -108,6 +108,9 @@ describe('buildChatModel request shape for OpenAI', () => {
     expect(body).not.toHaveProperty('max_completion_tokens');
     // Reasoning tokens count toward this limit: never the caller's tiny value.
     expect(body.max_output_tokens).toBe(16_000);
+    // Responses are stored by default: never keep them on OpenAI's side.
+    expect(body.store).toBe(false);
+    expect(body.include).toEqual(['reasoning.encrypted_content']);
     expect(body.tools).toEqual([expect.objectContaining({ type: 'function', name: 'repo_read_file' })]);
   });
 
@@ -116,6 +119,7 @@ describe('buildChatModel request shape for OpenAI', () => {
       const p = (buildChatModel(openai, id, { temperature: 0.2, maxTokens: 64_000 }) as any).invocationParams({});
       expect(p.temperature).toBeUndefined();
       expect(p.max_output_tokens).toBe(64_000);
+      expect(p.store).toBe(false);
     }
   });
 
