@@ -24,7 +24,7 @@ import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
-import { revokeStepAgent } from './agent-tokens.js';
+import { clearDispatchToken, registerDispatchToken, revokeStepAgent } from './agent-tokens.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
 
@@ -177,7 +177,10 @@ async function handleStepJob(data: RunnerStepJob) {
     driver = await driverPromise;
   }
   try {
-    if (isRemoteAgent) driver = buildAgentDriverForStep(data.stepId);
+    if (isRemoteAgent) {
+      const dispatchToken = await registerDispatchToken(data.organizationId, data.stepId);
+      driver = buildAgentDriverForStep(data.stepId, dispatchToken);
+    }
     if (!driver) throw new Error(`unknown executor: ${executor}`);
     const outcome = await runStep({
       ...data,
@@ -206,6 +209,14 @@ async function handleStepJob(data: RunnerStepJob) {
             'step-done sentinel push failed — agent will exit on idle heuristic instead',
           );
         });
+    }
+    if (isRemoteAgent) {
+      await clearDispatchToken(data.organizationId, data.stepId).catch((err: unknown) => {
+        logger.warn(
+          { stepId: data.stepId, err: err instanceof Error ? err.message : err },
+          'dispatch token clear failed; it still expires with the step budget',
+        );
+      });
     }
     if (stepAgentId) {
       await revokeStepAgent(stepAgentId).catch((err: unknown) => {
@@ -345,7 +356,7 @@ async function launchFargateForStep(
   });
 }
 
-function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
+function buildAgentDriverForStep(stepId: string, dispatchToken: string): HttpSandboxDriver {
   const baseUrl = (process.env.MERGECREW_API_BASE_URL ?? process.env.API_BASE_URL ?? '').trim();
   const authToken = (process.env.MERGECREW_INTERNAL_TOKEN ?? '').trim();
   if (!baseUrl) {
@@ -358,7 +369,7 @@ function buildAgentDriverForStep(stepId: string): HttpSandboxDriver {
       'MERGECREW_INTERNAL_TOKEN is required on the supervisor to authenticate sandbox-op dispatch',
     );
   }
-  return new HttpSandboxDriver({ baseUrl, authToken, stepId });
+  return new HttpSandboxDriver({ baseUrl, authToken, dispatchToken, stepId });
 }
 
 // Consumes the V2.af `instance_builtin` profile queue (ADR-0005).

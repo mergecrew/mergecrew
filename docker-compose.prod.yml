@@ -102,6 +102,11 @@ services:
   # in the service logs (raise REDIS_MAXMEMORY when that happens).
   # The container limit sits above maxmemory to leave room for the RDB
   # snapshot fork, client buffers and allocator overhead.
+  #
+  # Redis also requires a password (REDIS_PASSWORD; services connect with
+  # REDIS_URL=redis://:<password>@redis:6379) and sits on its own
+  # internal-only network. Only the services that use queues join it;
+  # web does not.
   redis:
     image: redis:7-alpine
     container_name: mergecrew-redis
@@ -113,9 +118,13 @@ services:
       - ${REDIS_MAXMEMORY:-256mb}
       - --maxmemory-policy
       - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env (openssl rand -hex 32)}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
-    networks: [internal]
+    networks: [redis]
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
@@ -198,6 +207,9 @@ services:
       BFF_TRUST_TOKEN:
       METRICS_TOKEN:
       MERGECREW_INTERNAL_TOKEN:
+      # Optional root for runner-agent op signatures; derived from
+      # JWT_SECRET when unset.
+      RUNNER_AGENT_OPS_SIGNING_KEY:
       MERGECREW_ALLOW_INSECURE_DEFAULTS:
       MERGECREW_DEV_AUTO_LOGIN:
       MERGECREW_PUBLIC_API_BASE_URL:
@@ -211,7 +223,7 @@ services:
       BUILD_TIMESTAMP:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    networks: [internal]
+    networks: [internal, redis]
     ports:
       - '127.0.0.1:${API_HOST_PORT:-4000}:4000'
     volumes:
@@ -254,7 +266,7 @@ services:
       ORCHESTRATOR_HEARTBEAT_SWEEPER_INTERVAL_MS:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    networks: [internal]
+    networks: [internal, redis]
     volumes:
       - ./secrets:/app/secrets:ro
     healthcheck:
@@ -351,7 +363,7 @@ services:
       RUNNER_FARGATE_DEFAULT_IMAGE:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    networks: [internal]
+    networks: [internal, redis]
     volumes:
       - ./secrets:/app/secrets:ro
       # Persisted transcripts (TRANSCRIPT_LOCAL_DIR in .env). The image
@@ -408,7 +420,7 @@ services:
       MERGECREW_EVAL_TMP_BASE:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    networks: [internal]
+    networks: [internal, redis]
     healthcheck:
       <<: *healthcheck
       test:
@@ -508,6 +520,10 @@ services:
 
 networks:
   internal:
+  # Redis only. `internal: true` gives it no route off the host, and
+  # containers not attached to it (web, sandboxes) can't reach Redis.
+  redis:
+    internal: true
   # Optional per-project egress network (#834). External so the
   # operator provisions it via scripts/provision-egress-network.sh
   # which also installs the matching nftables ruleset. The

@@ -35,6 +35,12 @@ export interface HttpDriverDeps {
    */
   authToken: string;
   /**
+   * Per-step dispatch token. The supervisor registers its sha256 on the
+   * step row when the step starts; the mediator refuses ops for the
+   * step without it. Sent as `x-mergecrew-dispatch-token`.
+   */
+  dispatchToken?: string;
+  /**
    * The step this driver is bound to. Every op carries the stepId
    * implicitly via the URL so the mediator can route to the right
    * agent.
@@ -70,6 +76,7 @@ export class HttpSandboxDriver implements SandboxDriver {
   readonly name = 'http';
   private readonly baseUrl: string;
   private readonly authToken: string;
+  private readonly dispatchToken: string | undefined;
   private readonly stepId: string;
   private readonly fetcher: typeof fetch;
   private readonly opTimeoutMs: number;
@@ -80,6 +87,7 @@ export class HttpSandboxDriver implements SandboxDriver {
     if (!deps.stepId) throw new Error('HttpSandboxDriver: stepId required');
     this.baseUrl = deps.baseUrl.replace(/\/+$/, '');
     this.authToken = deps.authToken;
+    this.dispatchToken = deps.dispatchToken;
     this.stepId = deps.stepId;
     this.fetcher = deps.fetcher ?? fetch;
     this.opTimeoutMs = deps.opTimeoutMs ?? DEFAULT_OP_TIMEOUT_MS;
@@ -138,6 +146,7 @@ export class HttpSandboxDriver implements SandboxDriver {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${this.authToken}`,
+          ...(this.dispatchToken ? { 'x-mergecrew-dispatch-token': this.dispatchToken } : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,

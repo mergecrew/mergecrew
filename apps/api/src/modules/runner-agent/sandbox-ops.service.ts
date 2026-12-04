@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { Injectable, RequestTimeoutException } from '@nestjs/common';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { Injectable, Logger, RequestTimeoutException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
+import { isValidSignedOp, signOp, type SignedOpEnvelope } from './ops-signing.js';
 import { blockingOrTooMany, longPollScope } from './runner-agent.service.js';
 
 /**
@@ -41,7 +42,13 @@ export interface OpEnvelope {
   opId: string;
   op: string;
   args: unknown;
+  /** Signed payload + signature (see `ops-signing.ts`). */
+  signed?: string;
+  sig?: string;
 }
+
+/** Step statuses after which no more ops are dispatched. */
+const TERMINAL_STEP_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
 export interface ResultEnvelope {
   ok: boolean;
@@ -56,6 +63,31 @@ export class SandboxOpsService {
     private readonly prisma: PrismaService,
   ) {}
 
+  private readonly logger = new Logger(SandboxOpsService.name);
+
+  /**
+   * The supervisor proves, per step, that it is the one running the
+   * step: it stores the sha256 of a random dispatch token on the step
+   * row when the step starts and sends the token with every dispatch.
+   * The shared internal bearer alone is not enough to dispatch ops.
+   */
+  async assertDispatchToken(stepId: string, presented: string | undefined): Promise<void> {
+    if (!presented) throw new UnauthorizedException({ code: 'DISPATCH_TOKEN_REQUIRED' });
+    const step = await this.prisma.withSystem((tx) =>
+      tx.agentStep.findUnique({
+        where: { id: stepId },
+        select: { status: true, dispatchTokenHash: true, dispatchTokenExpiresAt: true },
+      }),
+    );
+    const ok =
+      !!step?.dispatchTokenHash &&
+      !!step.dispatchTokenExpiresAt &&
+      step.dispatchTokenExpiresAt.getTime() > Date.now() &&
+      !TERMINAL_STEP_STATUSES.has(step.status) &&
+      hashEquals(step.dispatchTokenHash, createHash('sha256').update(presented).digest('hex'));
+    if (!ok) throw new UnauthorizedException({ code: 'UNAUTHORIZED' });
+  }
+
   /**
    * Supervisor-initiated dispatch. Enqueues the op, blocks on its
    * result list, returns whatever the agent posted back.
@@ -66,7 +98,8 @@ export class SandboxOpsService {
    */
   async dispatch(stepId: string, op: string, args: unknown): Promise<ResultEnvelope> {
     const opId = randomUUID();
-    const envelope: OpEnvelope = { opId, op, args };
+    // Signed with the step's key; the agent refuses anything unsigned.
+    const envelope: SignedOpEnvelope = signOp({ stepId, opId, op, args });
 
     // LPUSH onto the ops queue (RPUSH would also work; LPUSH+BRPOP is
     // the conventional FIFO pairing for ioredis).
@@ -112,11 +145,18 @@ export class SandboxOpsService {
     );
     if (!popped) return null;
     const [, raw] = popped;
+    let parsed: OpEnvelope;
     try {
-      return JSON.parse(raw) as OpEnvelope;
+      parsed = JSON.parse(raw) as OpEnvelope;
     } catch {
       return null;
     }
+    // Only ops this API signed reach the agent (the agent checks too).
+    if (!isValidSignedOp(stepId, parsed)) {
+      this.logger.warn(`dropped an unsigned or mis-signed sandbox op for step ${stepId}`);
+      return null;
+    }
+    return parsed;
   }
 
   /**
@@ -136,4 +176,10 @@ export class SandboxOpsService {
     // doesn't naturally clean up.
     await redis.expire(key, 60 * 60);
   }
+}
+
+function hashEquals(a: string, b: string): boolean {
+  const x = Buffer.from(a, 'hex');
+  const y = Buffer.from(b, 'hex');
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }

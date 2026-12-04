@@ -141,6 +141,8 @@ interface PolledJob {
   workflowRunId: string;
   stepId: string;
   agentRef: string;
+  /** Verifies this step's sandbox-op signatures. Set by the API. */
+  opsKey?: string;
 }
 
 /**
@@ -219,6 +221,7 @@ async function runPollerForToken(
       cfg,
       token,
       stepId: job.stepId,
+      opsKey: job.opsKey ?? '',
       logger: log,
       isStopped,
     });

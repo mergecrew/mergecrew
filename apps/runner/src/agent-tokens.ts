@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { withSystem } from '@mergecrew/db';
+import { withSystem, withTenant } from '@mergecrew/db';
 
 /**
  * Per-step runner-agent credentials (V2.ag / ADR-0004). Used by both the
@@ -111,6 +111,40 @@ export async function revokeStepAgent(agentId: string, now: Date = new Date()): 
     tx.runnerAgent.updateMany({
       where: { id: agentId, revokedAt: null },
       data: { revokedAt: now, exchangeCodeHash: null, exchangeCodeExpiresAt: null },
+    }),
+  );
+}
+
+/**
+ * Per-step dispatch token for sandbox ops on a bring-your-own runner.
+ * The API dispatches an op for a step only when the caller presents the
+ * token whose sha256 is on the step row, besides the shared internal
+ * bearer. Lives as long as a per-step agent token; cleared when the step
+ * ends (`clearDispatchToken`).
+ */
+export async function registerDispatchToken(
+  organizationId: string,
+  stepId: string,
+  now: Date = new Date(),
+): Promise<string> {
+  const token = randomBytes(32).toString('base64url');
+  await withTenant(organizationId, (tx) =>
+    tx.agentStep.update({
+      where: { id: stepId },
+      data: {
+        dispatchTokenHash: sha256(token),
+        dispatchTokenExpiresAt: new Date(now.getTime() + remoteStepMaxMs() + STEP_TOKEN_MARGIN_MS),
+      },
+    }),
+  );
+  return token;
+}
+
+export async function clearDispatchToken(organizationId: string, stepId: string): Promise<void> {
+  await withTenant(organizationId, (tx) =>
+    tx.agentStep.updateMany({
+      where: { id: stepId },
+      data: { dispatchTokenHash: null, dispatchTokenExpiresAt: null },
     }),
   );
 }

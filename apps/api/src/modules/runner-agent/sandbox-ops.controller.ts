@@ -12,6 +12,9 @@ import { requireInternalBearer } from '../../common/internal-auth.js';
 import { RunnerAgentService } from './runner-agent.service.js';
 import { SandboxOpsService, type ResultEnvelope } from './sandbox-ops.service.js';
 
+/** Per-step dispatch token the supervisor sends with every op. */
+export const DISPATCH_TOKEN_HEADER = 'x-mergecrew-dispatch-token';
+
 class PollOpsDto {
   @IsString()
   @MaxLength(64)
@@ -41,9 +44,11 @@ class PostResultDto {
  * Three paths, two auth modes:
  *
  *   POST  /v1/runner-agent/sandbox-ops/:stepId/:op
- *      → supervisor-initiated dispatch. Authenticated by the
- *        deployment-internal shared secret (MERGECREW_INTERNAL_TOKEN).
- *        Enqueues the op + blocks on the result.
+ *      → supervisor-initiated dispatch. Needs both the deployment-
+ *        internal shared secret (MERGECREW_INTERNAL_TOKEN) and the
+ *        step's dispatch token (`x-mergecrew-dispatch-token`), which
+ *        the supervisor registers on the step row when it starts the
+ *        step. Signs the op, enqueues it, blocks on the result.
  *
  *   POST  /v1/runner-agent/sandbox-ops-poll
  *      → agent-initiated. Body { stepId, timeoutSec }. Bearer-token
@@ -77,11 +82,13 @@ export class SandboxOpsController {
   @HttpCode(200)
   async dispatch(
     @Headers('authorization') authHeader: string | undefined,
+    @Headers(DISPATCH_TOKEN_HEADER) dispatchToken: string | undefined,
     @Param('stepId') stepId: string,
     @Param('op') op: string,
     @Body() body: unknown,
   ): Promise<ResultEnvelope> {
     requireInternalBearer(authHeader);
+    await this.ops.assertDispatchToken(stepId, dispatchToken);
     return this.ops.dispatch(stepId, op, body);
   }
 

@@ -248,3 +248,38 @@ describe('HttpSandboxDriver — name', () => {
     expect(d.name).toBe('http');
   });
 });
+
+describe('HttpSandboxDriver — dispatch token', () => {
+  it('sends the per-step dispatch token on every op when set', async () => {
+    const { fetcher, calls } = makeFakeFetcher(() => ({
+      body: { ok: true, result: { ok: true } },
+    }));
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      dispatchToken: 'step-secret',
+      stepId: 'step-1',
+      fetcher,
+    });
+    await d.kill(FAKE_HANDLE);
+    await d.stop(FAKE_HANDLE);
+    expect(calls.map((c) => c.headers['x-mergecrew-dispatch-token'])).toEqual([
+      'step-secret',
+      'step-secret',
+    ]);
+  });
+
+  it('omits the header when no dispatch token is set', async () => {
+    const { fetcher, calls } = makeFakeFetcher(() => ({
+      body: { ok: true, result: { ok: true } },
+    }));
+    const d = new HttpSandboxDriver({
+      baseUrl: 'http://api',
+      authToken: 'tok',
+      stepId: 's',
+      fetcher,
+    });
+    await d.stop(FAKE_HANDLE);
+    expect(calls[0]!.headers['x-mergecrew-dispatch-token']).toBeUndefined();
+  });
+});
