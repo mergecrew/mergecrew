@@ -5,6 +5,7 @@ import { K8sDriver } from './k8s-driver.js';
 import { buildK8sApiClient } from './k8s-api-client.js';
 import { FargateDriver } from './fargate-driver.js';
 import { buildFargateApiClient } from './fargate-api-client.js';
+import type { SandboxLimits } from './sandbox-limits.js';
 
 export type SandboxMode = 'process' | 'docker' | 'kubernetes' | 'fargate';
 
@@ -25,6 +26,14 @@ export interface SandboxFactoryOpts {
   egressNetwork?: string;
   /** IPv4 of the runner-dns resolver. From RUNNER_DNS_RESOLVER. */
   dnsResolver?: string;
+  /** Docker driver: operator resource ceilings (RUNNER_SANDBOX_MAX_*). */
+  limits?: SandboxLimits;
+  /** Docker driver: allowed image registry prefixes (RUNNER_SANDBOX_IMAGE_REGISTRIES); null = any. */
+  allowedImagePrefixes?: string[] | null;
+  /** Docker driver: sandbox container lifetime (RUNNER_SANDBOX_MAX_LIFETIME). */
+  maxLifetimeMs?: number;
+  /** Docker driver: disk guards (RUNNER_SANDBOX_MAX_DISK, RUNNER_WORK_MIN_FREE_DISK). */
+  disk?: { minFreeBytes?: number; maxWorkspaceBytes?: number };
   /** Kubernetes namespace where the K8sDriver creates Jobs. From RUNNER_K8S_NAMESPACE. */
   k8sNamespace?: string;
   /** 'default' (kubeconfig) or 'in-cluster'. From RUNNER_K8S_AUTH. */
@@ -160,6 +169,10 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
         dockerBin: opts.dockerBin,
         egressNetwork: opts.egressNetwork,
         dnsResolver: opts.dnsResolver,
+        limits: opts.limits,
+        allowedImagePrefixes: opts.allowedImagePrefixes,
+        maxLifetimeMs: opts.maxLifetimeMs,
+        disk: opts.disk,
         logger: opts.logger,
       });
     default:

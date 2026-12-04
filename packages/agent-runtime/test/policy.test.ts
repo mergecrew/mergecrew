@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PolicyEngine, minimatch, touchesDeploySensitivePaths } from '../src/policy.js';
+import {
+  PolicyEngine,
+  minimatch,
+  normalizeRel,
+  touchesDeploySensitivePaths,
+} from '../src/policy.js';
 import { READ_ONLY_KIND_NETWORK_PROBES } from '../src/loop.js';
 
 const base = { agentDoNotTouch: [], projectSensitivePatterns: [], projectHardBlocked: ['**/.env*'] };
@@ -224,5 +229,68 @@ describe('built-in path rules at tool time (#887)', () => {
 
   it('auto-deploy check ignores migrations and source', () => {
     expect(touchesDeploySensitivePaths(['db/migrations/1.sql', 'src/a.ts', 'compose.yaml'])).toEqual(['compose.yaml']);
+  });
+});
+
+describe('paths are judged where the write lands (`..` resolved)', () => {
+  it('normalizeRel resolves `.` and `..` segments and keeps escapes visible', () => {
+    expect(normalizeRel('docs/../src/x.ts')).toBe('src/x.ts');
+    expect(normalizeRel('./a//b/./c')).toBe('a/b/c');
+    expect(normalizeRel('a\\b\\..\\c')).toBe('a/c');
+    expect(normalizeRel('src/../.github/workflows/x.yml')).toBe('.github/workflows/x.yml');
+    expect(normalizeRel('a/../../x')).toBe('../x');
+    expect(normalizeRel('../../etc/passwd')).toBe('../../etc/passwd');
+    expect(normalizeRel('a/..')).toBe('');
+  });
+
+  it('a docs-only agent cannot write src/ through docs/..', () => {
+    const policy = new PolicyEngine({ ...base, agentWritablePaths: ['docs/**'] });
+    expect(policy.check('repo.write_file', { path: 'docs/guide.md' })).toEqual({ ok: true });
+    const d = policy.check('repo.write_file', { path: 'docs/../src/x.ts' });
+    expect(d).toMatchObject({ ok: false, refuse: true });
+    expect(d.detail).toContain('src/x.ts');
+  });
+
+  it('hard blocks and review rules apply after resolving `..`', () => {
+    const policy = new PolicyEngine(base);
+    expect(policy.check('repo.write_file', { path: 'src/../.env' })).toMatchObject({
+      ok: false,
+      hard: true,
+    });
+    expect(
+      policy.check('repo.edit_file', { path: 'src/../.github/workflows/x.yml' }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'sensitive_path',
+    });
+    expect(policy.check('repo.write_file', { path: 'src/../.git/config' })).toMatchObject({
+      ok: false,
+      hard: true,
+    });
+  });
+
+  it('do-not-touch applies after resolving `..`', () => {
+    const policy = new PolicyEngine({ ...base, agentDoNotTouch: ['docs/BACKLOG.md'] });
+    expect(policy.check('repo.write_file', { path: 'src/../docs/BACKLOG.md' })).toMatchObject({
+      ok: false,
+      refuse: true,
+    });
+  });
+
+  it('refuses paths that resolve outside the workspace', () => {
+    const policy = new PolicyEngine(base);
+    for (const path of ['../x.ts', 'a/../../x.ts', '..', 'a/..']) {
+      expect(policy.check('repo.write_file', { path })).toMatchObject({ ok: false, hard: true });
+    }
+  });
+
+  it('the commit gate resolves staged and declared paths too', async () => {
+    const policy = new PolicyEngine({ ...base, agentWritablePaths: ['docs/**'] });
+    expect(
+      policy.check('repo.git.commit', { message: 'x', paths: ['docs/../src/a.ts'] }),
+    ).toMatchObject({
+      ok: false,
+      refuse: true,
+    });
   });
 });

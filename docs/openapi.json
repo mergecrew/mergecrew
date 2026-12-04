@@ -2635,6 +2635,34 @@
         ]
       }
     },
+    "/v1/runner/steps/{stepId}/credentials": {
+      "post": {
+        "operationId": "RunnerCredentialsController_credentials",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "RunnerCredentials"
+        ]
+      }
+    },
+    "/v1/runner/steps/{stepId}/installation-token": {
+      "post": {
+        "operationId": "RunnerCredentialsController_installationToken",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "RunnerCredentials"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/webhooks": {
       "post": {
         "operationId": "OutboundWebhookController_create",

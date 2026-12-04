@@ -64,9 +64,25 @@ export function createBoundGitHubProvider(
   return new GitHubProvider(cfg);
 }
 
+/** What a delegated token minter receives (see `GitHubProviderConfig.mintInstallationToken`). */
+export interface InstallationTokenRequest {
+  installationId: string;
+  repositoryIds?: number[];
+  repositoryNames?: string[];
+  permissions?: Record<string, 'read' | 'write'>;
+}
+
 export interface GitHubProviderConfig {
   appId: string;
+  /** App private key. Not needed (may be empty) when `mintInstallationToken` is set. */
   privateKey: string;
+  /**
+   * Delegate installation-token minting instead of signing App JWTs
+   * locally. The runner uses this so it never holds the App private key:
+   * the API mints a token scoped to the step's repository. The
+   * `authorizeInstallation` check still runs first.
+   */
+  mintInstallationToken?: (req: InstallationTokenRequest) => Promise<string>;
   clientId?: string;
   clientSecret?: string;
   /**
@@ -94,7 +110,8 @@ export interface GitHubProviderConfig {
 
 export class GitHubProvider implements VcsProvider {
   readonly id = 'github' as const;
-  private auth: ReturnType<typeof createAppAuth>;
+  private auth: ReturnType<typeof createAppAuth> | null;
+  private mintDelegated?: (req: InstallationTokenRequest) => Promise<string>;
   private appId: string;
   private privateKey: string;
   private apiUrl: string;
@@ -110,17 +127,21 @@ export class GitHubProvider implements VcsProvider {
     const { apiUrl, host } = resolveBaseUrls(cfg.baseUrl);
     this.apiUrl = apiUrl;
     this.host = host;
-    this.auth = createAppAuth({
-      appId: cfg.appId,
-      privateKey: cfg.privateKey,
-      clientId: cfg.clientId,
-      clientSecret: cfg.clientSecret,
-      // auth-app honors `request.baseUrl` for the token-fetch endpoint;
-      // setting it here keeps GHES auth flowing through the right host.
-      ...(cfg.baseUrl
-        ? { request: { baseUrl: apiUrl } as any }
-        : {}),
-    });
+    this.mintDelegated = cfg.mintInstallationToken;
+    if (!cfg.privateKey && !cfg.mintInstallationToken) {
+      throw new Error('GitHubProvider: a private key or mintInstallationToken is required');
+    }
+    this.auth = !cfg.privateKey
+      ? null
+      : createAppAuth({
+          appId: cfg.appId,
+          privateKey: cfg.privateKey,
+          clientId: cfg.clientId,
+          clientSecret: cfg.clientSecret,
+          // auth-app honors `request.baseUrl` for the token-fetch endpoint;
+          // setting it here keeps GHES auth flowing through the right host.
+          ...(cfg.baseUrl ? { request: { baseUrl: apiUrl } as any } : {}),
+        });
   }
 
   // ─── tokens ─────────────────────────────────────────────────────────────
@@ -143,7 +164,15 @@ export class GitHubProvider implements VcsProvider {
       req.repositoryNames = [parseRepo(scope.repoFullName).name];
     }
     if (scope?.permissions) req.permissions = scope.permissions;
-    const r: any = await this.auth(req as any);
+    if (this.mintDelegated) {
+      return this.mintDelegated({
+        installationId,
+        repositoryIds: req.repositoryIds as number[] | undefined,
+        repositoryNames: req.repositoryNames as string[] | undefined,
+        permissions: scope?.permissions,
+      });
+    }
+    const r: any = await this.auth!(req as any);
     return r.token;
   }
 

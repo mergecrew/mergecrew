@@ -42,7 +42,9 @@ cd /srv/mergecrew
 cp .env.example .env
 $EDITOR .env  # fill in the three DATABASE_* URLs, KMS_MASTER_KEY, GitHub App secrets, etc.
 chmod 600 .env
-./scripts/check-prod-env.sh   # validates the DB role split, SKILL_SIGNING_KEY and the compose config
+echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env   # docker-proxy, see step 5
+echo "MERGECREW_STEP_CREDENTIAL_KEY=$(openssl rand -hex 32)" >> .env   # step credentials, see step 6
+./scripts/check-prod-env.sh   # validates the DB role split, SKILL_SIGNING_KEY, the sandbox driver, DOCKER_GID and the compose config
 ```
 
 The first deploy runs prisma migrations. You don't need to run them by hand.
@@ -83,14 +85,14 @@ DATABASE_MIGRATE_URL=postgresql://mergecrew_migrator:<pw>@host.docker.internal:5
 
 Keep the single `.env` next to `docker-compose.prod.yml`. No service uses `env_file:` any more. Compose reads `.env` for interpolation, and each service declares an allowlist under `environment:`, so a container only receives the variables its code reads:
 
-| Service        | Gets                                                                                                                                                                                                                                                                                                                                                                                                                                             | Never gets                                                                                                                                                     |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `web`          | `NEXTAUTH_*`/`AUTH_*`, OAuth client id/secret (GitHub App client, Google), `BFF_TRUST_TOKEN`, `WEB_BASE_URL`, `MERGECREW_PUBLIC_API_BASE_URL`, `MERGECREW_ALLOW_INSECURE_DEFAULTS`, dev-login + demo flags                                                                                                                                                                                                                                       | any `DATABASE_*`, `KMS_MASTER_KEY`, `GITHUB_APP_PRIVATE_KEY*`, `AWS_*`, `VERCEL_TOKEN` and other deploy tokens, `JWT_SECRET`, webhook secrets, `METRICS_TOKEN` |
-| `api`          | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY`, GitHub App (incl. webhook secret, `GITHUB_APP_INSTALL_REDIRECT_URI`), email, `JWT_SECRET`, `BFF_TRUST_TOKEN`, `METRICS_TOKEN`, `MERGECREW_INTERNAL_TOKEN`, `RUNNER_AGENT_OPS_SIGNING_KEY` (optional), org trust (`MERGECREW_TRUSTED_ORG_IDS`, `MERGECREW_OWNER_ORG_ID`), Slack/Sentry/Linear webhook secrets, safe-fetch egress flags, `MERGECREW_ALLOW_INSECURE_DEFAULTS` | `DATABASE_MIGRATE_URL`, AWS, deploy tokens, `SKILL_SIGNING_KEY`                                                                                                |
-| `orchestrator` | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY`, GitHub App, email, `JWT_SECRET`, `SLACK_BOT_TOKEN`, org trust, safe-fetch egress flags, tuning knobs                                                                                                                                                                                                                                                                       | `DATABASE_MIGRATE_URL`, AWS, deploy tokens                                                                                                                     |
-| `runner`       | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY`, GitHub App, email, AWS, deploy tokens (`VERCEL_TOKEN`, ...), `MERGECREW_INTERNAL_TOKEN`, `SKILL_SIGNING_KEY` (required), `MERGECREW_ENABLE_DEVCONTAINER_BUILD`, `MERGECREW_ENV`, safe-fetch egress flags, transcripts, `RUNNER_*`                                                                                                                                          | `DATABASE_MIGRATE_URL`, `JWT_SECRET`, `BFF_TRUST_TOKEN`, `NEXTAUTH_*`, webhook secrets                                                                         |
-| `worker-cron`  | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY` (in-process evals), safe-fetch egress flags, cron knobs                                                                                                                                                                                                                                                                                                                     | `DATABASE_MIGRATE_URL`, GitHub App, AWS, deploy tokens                                                                                                         |
-| `migrate`      | `DATABASE_MIGRATE_URL` (also as `DATABASE_URL`), `NODE_ENV`                                                                                                                                                                                                                                                                                                                                                                                      | everything else                                                                                                                                                |
+| Service        | Gets                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Never gets                                                                                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `web`          | `NEXTAUTH_*`/`AUTH_*`, OAuth client id/secret (GitHub App client, Google), `BFF_TRUST_TOKEN`, `WEB_BASE_URL`, `MERGECREW_PUBLIC_API_BASE_URL`, `MERGECREW_ALLOW_INSECURE_DEFAULTS`, dev-login + demo flags                                                                                                                                                                                                                                              | any `DATABASE_*`, `KMS_MASTER_KEY`, `GITHUB_APP_PRIVATE_KEY*`, `AWS_*`, `VERCEL_TOKEN` and other deploy tokens, `JWT_SECRET`, webhook secrets, `METRICS_TOKEN`                                                      |
+| `api`          | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY`, GitHub App (incl. webhook secret, `GITHUB_APP_INSTALL_REDIRECT_URI`), email, `JWT_SECRET`, `BFF_TRUST_TOKEN`, `METRICS_TOKEN`, `MERGECREW_STEP_CREDENTIAL_KEY`, `MERGECREW_INTERNAL_TOKEN` (legacy runners), `RUNNER_AGENT_OPS_SIGNING_KEY` (optional), org trust (`MERGECREW_TRUSTED_ORG_IDS`, `MERGECREW_OWNER_ORG_ID`), Slack/Sentry/Linear webhook secrets, safe-fetch egress flags, `MERGECREW_ALLOW_INSECURE_DEFAULTS` | `DATABASE_MIGRATE_URL`, AWS, deploy tokens, `SKILL_SIGNING_KEY`                                                                                                                                                     |
+| `orchestrator` | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY`, GitHub App, email, `JWT_SECRET`, `SLACK_BOT_TOKEN`, `MERGECREW_STEP_CREDENTIAL_KEY`, org trust, safe-fetch egress flags, tuning knobs                                                                                                                                                                                                                                             | `DATABASE_MIGRATE_URL`, AWS, deploy tokens                                                                                                                                                                          |
+| `runner`       | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `GITHUB_APP_ID` / `GITHUB_APP_SLUG`, email, AWS, deploy tokens (`VERCEL_TOKEN`, ...), `SKILL_SIGNING_KEY` (required), `MERGECREW_ENABLE_DEVCONTAINER_BUILD`, `MERGECREW_ENV`, safe-fetch egress flags, transcripts, `RUNNER_*`. Tenant secrets and GitHub installation tokens come from the API per step (step credentials).                                                                        | `KMS_MASTER_KEY`, the GitHub App private key and client secret, `MERGECREW_INTERNAL_TOKEN`, `MERGECREW_STEP_CREDENTIAL_KEY`, `DATABASE_MIGRATE_URL`, `JWT_SECRET`, `BFF_TRUST_TOKEN`, `NEXTAUTH_*`, webhook secrets |
+| `worker-cron`  | `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `REDIS_URL`, `KMS_MASTER_KEY` (in-process evals), safe-fetch egress flags, cron knobs                                                                                                                                                                                                                                                                                                                            | `DATABASE_MIGRATE_URL`, GitHub App, AWS, deploy tokens                                                                                                                                                              |
+| `migrate`      | `DATABASE_MIGRATE_URL` (also as `DATABASE_URL`), `NODE_ENV`                                                                                                                                                                                                                                                                                                                                                                                             | everything else                                                                                                                                                                                                     |
 
 `NODE_ENV` defaults to `production` in this file. A variable that is not in a service's list does not reach that container, even if it is in `.env`. When the code starts reading a new variable, add it to the service's list in `docker-compose.prod.yml`. Inspect what each container will get with:
 
@@ -142,6 +144,75 @@ Deployments created before this layout ran system queries as the migrator, and e
    ```
 
 7. Optional: rotate the `mergecrew_migrator` password (`\password mergecrew_migrator`, then update `.env`). Until now it was visible to every container.
+
+### 5. Docker API proxy and service uids
+
+`docker-compose.prod.yml` hardens every container and keeps the Docker socket away from the runner:
+
+- **Docker API.** The runner reaches Docker only through the `docker-proxy` service (`wollomatic/socket-proxy`, pinned by digest), on an internal network that only the runner joins. See [Docker socket security](37-runner-docker-sock-security.md) for what the proxy allows. The proxy runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
+- **Container baseline.** Every service runs with:
+  - `cap_drop: [ALL]`;
+  - `no-new-privileges`;
+  - a read-only root filesystem. Writable paths are tmpfs or named volumes.
+- **Service uids.** Services run as dedicated uids that no host account should use:
+
+  | uid   | Services                                |
+  | ----- | --------------------------------------- |
+  | 10001 | api, orchestrator, worker-cron, migrate |
+  | 10002 | web                                     |
+  | 10003 | runner and its sandbox containers       |
+  | 10004 | redis                                   |
+
+- **`prepare-volumes`.** A one-shot service that runs before the others. It hands the data directories to these uids:
+  - `redis_data`;
+  - `transcripts`;
+  - `/var/mergecrew/work`;
+  - `/var/mergecrew/cache`.
+
+  It also sets `./secrets` to `root:10001`, `0750` for directories and `0440` for files. After that, reading the GitHub App key on the host needs `sudo`.
+
+Upgrading an existing VM:
+
+1. Make sure no host account uses uid or gid 10001–10004 (`getent passwd 10001 10002 10003 10004`, same with `getent group`).
+2. Add the Docker socket's group id to `.env`:
+
+   ```sh
+   echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
+   ```
+
+3. Remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` from `.env`. Compose now sets the sandbox uid to the runner's own uid (10003), and the runner no longer mounts the socket.
+4. Run `./scripts/check-prod-env.sh`, then deploy as usual. The first start of `prepare-volumes` re-owns the existing workspace tree and Redis data, which takes a few seconds on a large tree. `/var/mergecrew/cache` is created if it doesn't exist yet.
+5. Verify:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml ps                       # docker-proxy healthy, prepare-volumes exited 0
+   docker inspect mergecrew-runner --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}'
+   # 10003:10003 true [ALL]
+   docker inspect mergecrew-runner --format '{{range .Mounts}}{{println .Source}}{{end}}' | grep -c docker.sock   # 0
+   docker exec mergecrew-runner docker ps                              # works through the proxy
+   docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused by the proxy
+   ```
+
+### 6. Step credentials (runner without the KMS or GitHub App key)
+
+The runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or `MERGECREW_INTERNAL_TOKEN`, and it no longer mounts `./secrets`. For each step it dispatches, the orchestrator signs a short-lived credential into the runner's job, using `MERGECREW_STEP_CREDENTIAL_KEY`. The runner presents that credential to the API, and gets back:
+
+- that step's decrypted LLM provider keys, tracker / error-tracker tokens and GitHub Actions runner token;
+- GitHub installation tokens limited to the project's connected repository and an explicit permission set: contents, pull requests, issues, metadata, checks, statuses, actions; never `workflows`.
+
+A credential is valid only while its step is pending or running, for at most 24 hours. The API logs every issue (`runner.credentials_issued`, `runner.installation_token_issued`).
+
+Upgrading:
+
+1. Add `MERGECREW_STEP_CREDENTIAL_KEY=$(openssl rand -hex 32)` to `.env`. It must differ from `SKILL_SIGNING_KEY`. The preflight checks both.
+2. Deploy as usual. The api, orchestrator and runner from the same release work together.
+3. Steps already queued before the deploy carry no credential. They fail with a clear message, and the run can be retried.
+4. Verify:
+
+   ```sh
+   docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E 'KMS_MASTER_KEY|PRIVATE_KEY|INTERNAL_TOKEN|STEP_CREDENTIAL' || echo "runner: clean"
+   docker logs mergecrew-api 2>&1 | grep runner.credentials_issued | tail -1   # after the next run
+   ```
 
 ## Deploying
 

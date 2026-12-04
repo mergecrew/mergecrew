@@ -1,8 +1,6 @@
 # Docker socket security for the supervisor
 
-When `RUNNER_SANDBOX=docker`, the supervisor (`apps/runner`) needs to talk to a Docker daemon. The default wiring shipped in [`docker-compose.prod.yml`](../../docker-compose.prod.yml) bind-mounts the host's `/var/run/docker.sock` into the runner container (EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828)). This page is the threat model — and the opt-in mitigations available for operators who need to harden it.
-
-Read this **before** opening up signups on a deployment that holds anything you care about.
+The docker sandbox driver (the default) needs the Docker API: the supervisor (`apps/runner`) creates one container per step and runs build commands in it with `docker exec`. Raw access to that API is root on the host, so [`docker-compose.prod.yml`](../../docker-compose.prod.yml) never mounts `/var/run/docker.sock` into the runner. The runner talks to a restricted API proxy instead. This page describes what that proxy enforces, what the driver enforces on top, and further options.
 
 ## What mounting `/var/run/docker.sock` actually grants
 
@@ -23,69 +21,36 @@ docker -H unix:///var/run/docker.sock run -d --rm \
 
 **Mounting `/var/run/docker.sock` into a container is functionally equivalent to giving that container root access on the host.** No CVE required; the daemon works as designed.
 
-## Threat model — why we mount it anyway
+## What ships: a restricted Docker API proxy
 
-The supervisor is **first-party code**. No agent-generated commands, user-supplied workflows, or third-party plugins execute in-process — those all run inside per-step sandbox containers, which themselves drop all capabilities, run read-only, and `--network none` by default (see `packages/sandbox-driver/src/docker-driver.ts` `buildRunArgs`). The supervisor's job is to *spawn* those sandboxes, not to run untrusted code itself.
+The `docker-proxy` service runs [`wollomatic/socket-proxy`](https://github.com/wollomatic/socket-proxy), pinned by digest. It is the only container that mounts the socket. The runner sets `DOCKER_HOST=tcp://docker-proxy:2375` and reaches it over the `docker-api` network. That network is `internal: true`, and only the runner and the proxy join it. The proxy also accepts connections from the `runner` service only (`-allowfrom=runner`). It runs as `nobody` plus the socket's group (`DOCKER_GID`), with no capabilities and a read-only filesystem.
 
-So the attacker model is: "did we ship a remote-code-execution bug in the supervisor?" That's the same risk surface as any non-trivial backend service. We treat it accordingly — audit changes, keep dependencies up to date, run the supervisor process under the minimum capabilities it needs.
+The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, never by container id. That lets the proxy tell sandboxes apart from the stack's own containers.
 
-The alternative — **Docker-in-Docker (DinD)**, nested daemon inside the supervisor container — has both worse security properties (requires `--privileged`, kernel-escape paths are easier) and worse performance (one extra layer of storage drivers, no shared image cache). DooD against the host daemon is the well-trodden path.
+### Which layer enforces what
 
-That said — for multi-operator deployments, regulated environments, or anywhere "first-party code is trusted" doesn't match reality, the mitigations below are real and cheap to layer in.
+| Rule                                                                                                                       | Docker API proxy (server side)                                       | Sandbox driver (`run-args-policy.ts`, before any API call)            |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | **yes** (method + path allowlist; everything else returns 403 / 405) | n/a                                                                   |
+| Exec, inspect, kill and remove only on sandbox containers (by name), not on the api / runner / redis containers            | **yes**                                                              | yes (it only knows sandbox names)                                     |
+| No image builds, volumes, networks, swarm, plugins, system endpoints                                                       | **yes**                                                              | n/a                                                                   |
+| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                              | **yes** (`-allowbindmountfrom`; also refuses `VolumesFrom`)          | yes (step workspace, cache root, workspace root; normalised, no `..`) |
+| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`                       | no (the proxy doesn't read those fields)                             | **yes** (flag allowlist)                                              |
+| Network is `none` or the operator's egress network, never `host` / `container:`                                            | no                                                                   | **yes**                                                               |
+| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | no                                                                   | **yes**                                                               |
+| Image reference is a plain image reference (no leading `-`, no spaces)                                                     | no                                                                   | **yes**                                                               |
+| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`)                                                    | no                                                                   | **yes**                                                               |
+| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                               | no                                                                   | **yes** (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)         |
 
-## Mitigation 1 — docker-socket-proxy (cheap, recommended)
+The proxy does not read the privileged, capability, device or namespace fields of a container create; the driver checks those on every request it makes. For limits on those fields that the daemon itself enforces, regardless of the client, add one of:
 
-[`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) is a tiny HAProxy-based front-end that exposes a TCP endpoint and forwards a configurable subset of the Docker API to the underlying socket. Anything not in the allowlist returns 403.
+- a daemon-side authorization plugin, for example an OPA `authz` policy that rejects `Privileged`, `CapAdd`, `Devices`, host namespaces and other binds;
+- rootless Docker (Mitigation 2 below);
+- a separate sandbox host.
 
-The supervisor only needs a narrow slice: `containers.*`, `images.pull / inspect`, `networks.list`. Everything else (volumes, secrets, swarm, plugins, system.prune) can be denied.
+### Devcontainer builds
 
-**Compose snippet.** Add a sidecar service and point the runner at it.
-
-```yaml
-services:
-  docker-proxy:
-    image: tecnativa/docker-socket-proxy:latest
-    container_name: mergecrew-docker-proxy
-    restart: unless-stopped
-    environment:
-      # Enable only the endpoints the DockerDriver actually calls.
-      CONTAINERS: 1          # create / start / kill / rm / exec / wait / inspect
-      IMAGES: 1              # pull / inspect
-      NETWORKS: 1            # list (for --network resolution)
-      # Everything else stays default-deny.
-      POST: 1                # allow POST verbs (needed for container create)
-      INFO: 1                # `docker info` for startup probe
-      PING: 1
-      VERSION: 1
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro    # read-only socket
-    networks: [internal]
-    deploy:
-      resources:
-        limits:
-          cpus: '0.1'
-          memory: 64m
-
-  runner:
-    # ... existing service block ...
-    environment:
-      RUNNER_SANDBOX: docker
-      RUNNER_WORKSPACE_ROOT: /var/mergecrew/work
-      DOCKER_HOST: tcp://docker-proxy:2375    # talk to proxy, not the socket
-    volumes:
-      # Drop the direct socket mount once you're on the proxy.
-      # - /var/run/docker.sock:/var/run/docker.sock
-      - /var/mergecrew/work:/var/mergecrew/work
-      - ./secrets:/app/secrets:ro
-      - transcripts:/var/mergecrew/transcripts
-    depends_on:
-      docker-proxy: { condition: service_started }
-      redis: { condition: service_healthy }
-```
-
-The runner image's `docker` CLI honors `DOCKER_HOST`, so no driver changes are needed — `RUNNER_DOCKER_BIN=docker` (the default) Just Works.
-
-> **What this buys you.** A supervisor RCE no longer translates to host root in one line. The attacker can still create containers via the proxied API, so they can `docker run --privileged …` to escape — but only because we let `CONTAINERS=1`. For paranoid environments, replace this with a custom proxy that disallows `--privileged`, `--pid=host`, etc. on the container-create endpoint. The Tecnativa proxy doesn't filter request *bodies*, only request methods + paths.
+`MERGECREW_ENABLE_DEVCONTAINER_BUILD=1` needs `docker build`, which the proxy refuses. Leave it unset with this compose file, or add the build endpoints deliberately on a dedicated single-tenant host.
 
 ## Mitigation 2 — rootless docker (strongest)
 
@@ -106,7 +71,7 @@ dockerd-rootless-setuptool.sh install
 - Requires **cgroups v2**. Ubuntu 22.04 and later use cgroups v2 by default — verify with `stat -fc %T /sys/fs/cgroup` → `cgroup2fs`. Ubuntu 24.04 also restricts unprivileged user namespaces through AppArmor; `dockerd-rootless-setuptool.sh` prints the AppArmor profile to install if that blocks it.
 - Networking goes through **slirp4netns**, which has measurable throughput overhead (~10-20% on small packets). Usually irrelevant for build-step traffic; relevant if you're shipping large artifacts through skills.
 - Cannot use `--network=host` (no shared host netns); not relevant for mergecrew sandboxes since we use `--network none` by default and a project-specific egress network when allowlisted.
-- The runner container's bind mount in `docker-compose.prod.yml` needs to point at the per-user socket path: `${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock`.
+- The `docker-proxy` service's socket mount in `docker-compose.prod.yml` needs to point at the per-user socket path: `${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock`.
 
 ## Mitigation 3 — harden the sandbox runtime (layered defense)
 
@@ -124,28 +89,26 @@ The driver passes this through unchanged (`packages/sandbox-driver/src/docker-dr
 - **gVisor** (`runsc`): syscalls inside the sandbox are intercepted by a Go-implemented userspace kernel. A kernel exploit inside the sandbox sees gVisor's surface, not Linux's. Tradeoff: ~5-20% syscall overhead, some syscalls unsupported (rarely matters for build steps). [Install guide](https://gvisor.dev/docs/user_guide/install/) (apt repository for Ubuntu).
 - **sysbox-runc**: lets the sandbox itself spawn nested containers safely (useful if a build step needs `docker build` inside). Slightly heavier than `runc` but with proper uid namespacing.
 
-This doesn't address the supervisor compromise directly — it makes lateral movement from a *compromised sandbox* into host kernel space much harder. Combine with Mitigation 1 or 2 for defense in depth.
+This doesn't address the supervisor compromise directly — it makes lateral movement from a _compromised sandbox_ into host kernel space much harder. Combine it with the proxy and Mitigation 2 for defense in depth.
 
 ## Recommendations by deployment shape
 
-| Deployment | Recommended hardening |
-|---|---|
-| Personal / homelab, one operator, trusted code | Bare socket mount. The default shipped in `docker-compose.prod.yml` is fine. |
-| Small team, multi-tenant signups, trusted internally | + Mitigation 1 (docker-socket-proxy). Cheap insurance against a supervisor-RCE foot-shot. |
-| Multi-operator or external untrusted users beyond the org gate | + Mitigation 1 **and** Mitigation 3 (gVisor on sandboxes). |
-| Regulated (PCI / HIPAA / FedRAMP-adjacent) | Mitigation 2 (rootless docker) **as the default**, plus 1 and 3. Document in your compliance posture. |
+| Deployment                                                      | Recommended hardening                                                                                                      |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Any `docker-compose.prod.yml` deploy                            | The shipped Docker API proxy plus the driver checks (default).                                                             |
+| Multi-tenant signups, or code you don't fully trust             | + Mitigation 3 (gVisor on sandboxes), and keep the host kernel patched.                                                    |
+| Multi-operator, or external untrusted users beyond the org gate | + a daemon authorization plugin or Mitigation 2 (rootless docker), so privileged creates are refused by the daemon itself. |
+| Regulated (PCI / HIPAA / FedRAMP-adjacent)                      | Mitigation 2 (rootless docker) **as the default**, plus 3. Document in your compliance posture.                            |
 
 ## Verification
 
-After applying any mitigation:
-
 ```sh
-# Mitigation 1 — proxy in place
 docker exec mergecrew-runner sh -c 'echo $DOCKER_HOST'
 # → tcp://docker-proxy:2375
-docker exec mergecrew-runner docker ps    # works via proxy
-docker exec mergecrew-runner docker volume ls 2>&1
-# → "API access denied" if VOLUMES=0 (default) — proves the allowlist is enforced
+docker exec mergecrew-runner docker ps                 # works through the proxy
+docker exec mergecrew-runner docker volume ls 2>&1     # refused (403)
+docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused (403)
+docker exec mergecrew-runner docker run --rm -v /:/h alpine true 2>&1 | tail -1   # refused: bind mount restriction
 
 # Mitigation 2 — rootless
 ps -ef | grep dockerd | grep -v root      # daemon runs as the deploy user

@@ -31,7 +31,10 @@ import { mintEphemeralAgent, revokeStepAgent } from './agent-tokens.js';
 export interface GithubActionsProfile {
   githubRepoFullName: string; // "owner/repo"
   githubWorkflowFileName: string; // "mergecrew-runner.yml"
-  githubTokenCiphertext: Uint8Array;
+  /** Envelope-encrypted token, decrypted here with KMS_MASTER_KEY. */
+  githubTokenCiphertext?: Uint8Array;
+  /** The token already decrypted by the API (step credentials); wins over the ciphertext. */
+  githubToken?: string;
 }
 
 export interface GithubActionsLaunchArgs {
@@ -75,7 +78,13 @@ export async function launchGithubActionsWorkflow(
   });
 
   try {
-    const pat = decryptToken(profile.githubTokenCiphertext);
+    const pat =
+      profile.githubToken ??
+      (profile.githubTokenCiphertext
+        ? decryptToken(profile.githubTokenCiphertext)
+        : (() => {
+            throw new Error('github-actions: no runner token available for this profile');
+          })());
     // GitHub's `workflow_dispatch` API needs a ref. Default branch is
     // the safest choice for a one-shot — the user's workflow file is
     // pinned to whatever's on that branch. Resolved via the repo's
