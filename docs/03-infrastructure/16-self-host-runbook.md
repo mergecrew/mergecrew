@@ -111,8 +111,9 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 **Recovery.**
 1. Compose: bump `RUNNER_MEM_LIMIT` in `.env` (default 1g) or remove the limit entirely while diagnosing. Restart.
 2. Kubernetes: bump `resources.limits.memory` in `infra/helm/mergecrew/values.yaml` for the runner.
-3. Redis: `redis-cli info memory`. If `used_memory_peak` is near `maxmemory`, the eviction policy is probably wrong — set `maxmemory-policy` to `noeviction` (so BullMQ keys can't be evicted under load) OR increase the Redis memory budget.
-4. If you find stuck BullMQ keys, the safe move is to drain affected queues from the UI rather than `FLUSHALL` — see the [BullMQ cleanup recipe](#bullmq-cleanup).
+3. Redis: `redis-cli info memory`. If `used_memory_peak` is near `maxmemory`, raise `REDIS_MAXMEMORY` (default `256mb`) and `REDIS_MEM_LIMIT` (default `512m`, keep it above maxmemory) in `.env`. `docker-compose.prod.yml` runs Redis with `maxmemory-policy noeviction`, which BullMQ requires; don't switch to an evicting policy, it drops queued jobs.
+4. Sandboxes: with `RUNNER_SANDBOX=docker` each step's sandbox container runs outside the runner's cgroup, so `RUNNER_MEM_LIMIT` doesn't bound it. A project's `runner.resources` is clamped to `RUNNER_SANDBOX_MAX_CPU` (default `2`) and `RUNNER_SANDBOX_MAX_MEMORY` (default `2Gi`); worst case on the host is `RUNNER_CONCURRENCY` × those ceilings. Lower either the ceilings or the concurrency on a small host.
+5. If you find stuck BullMQ keys, the safe move is to drain affected queues from the UI rather than `FLUSHALL` — see the [BullMQ cleanup recipe](#bullmq-cleanup).
 
 **Source.** `infra/helm/mergecrew/values.yaml`, `docker-compose.prod.yml`.
 

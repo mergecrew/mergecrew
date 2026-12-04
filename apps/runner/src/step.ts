@@ -157,7 +157,7 @@ import {
   bootstrapWorkspace,
   bootstrapWorkspaceViaDriver,
 } from './workspace.js';
-import { resolveSandboxResources } from './runner-config.js';
+import { clampSandboxResources, resolveSandboxResources, sandboxLimitsFromEnv } from './runner-config.js';
 import { maybeRunMiseInstall } from './mise-install.js';
 import { maybeBuildDevcontainer } from './devcontainer-build.js';
 import { maybeRunSetup } from './setup-script.js';
@@ -352,7 +352,19 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     }),
   );
   const earlyCfg = (earlyLifecycle?.parsed ?? {}) as MergecrewConfig;
-  const sandboxResources = resolveSandboxResources(earlyCfg.runner);
+  // Operator ceilings (#899): a project can't ask for more CPU / memory
+  // than RUNNER_SANDBOX_MAX_CPU / RUNNER_SANDBOX_MAX_MEMORY allow. The env
+  // was validated at startup (main.ts).
+  const { resources: sandboxResources, clamped: clampedResources } = clampSandboxResources(
+    resolveSandboxResources(earlyCfg.runner),
+    sandboxLimitsFromEnv(process.env),
+  );
+  if (clampedResources.length > 0) {
+    logger.warn(
+      { event: 'runner.sandbox_resources_clamped', stepId, projectId, clamped: clampedResources },
+      `runner.resources in mergecrew.yaml exceeds the operator ceiling; clamped (${clampedResources.join(', ')})`,
+    );
+  }
 
   // Image resolution (#570 + #559): if the project ships
   // `.devcontainer/devcontainer.json` and the supervisor can build it,

@@ -94,11 +94,25 @@ x-healthcheck: &healthcheck
   start_period: 30s
 
 services:
+  # Redis holds the BullMQ queues and the run-event pub/sub (#899).
+  # BullMQ requires `maxmemory-policy noeviction`: under any evicting
+  # policy Redis silently drops job and lock keys when it fills up, and
+  # runs vanish mid-flight. With noeviction a full Redis rejects new
+  # writes with an OOM error instead, which surfaces as failed enqueues
+  # in the service logs (raise REDIS_MAXMEMORY when that happens).
+  # The container limit sits above maxmemory to leave room for the RDB
+  # snapshot fork, client buffers and allocator overhead.
   redis:
     image: redis:7-alpine
     container_name: mergecrew-redis
     restart: unless-stopped
     logging: *logging
+    command:
+      - redis-server
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - noeviction
     volumes:
       - redis_data:/data
     networks: [internal]
@@ -107,6 +121,11 @@ services:
       interval: 10s
       timeout: 3s
       retries: 6
+    deploy:
+      resources:
+        limits:
+          cpus: '${REDIS_CPU_LIMIT:-0.5}'
+          memory: ${REDIS_MEM_LIMIT:-512m}
 
   migrate:
     build:
@@ -308,6 +327,11 @@ services:
       S3_ENDPOINT_URL:
       RUNNER_SANDBOX:
       RUNNER_CONCURRENCY:
+      # Per-sandbox ceilings on runner.resources from mergecrew.yaml
+      # (#899); defaults 2 CPUs / 2Gi. Sandboxes run outside this
+      # container's cgroup, so these bound what one project can reserve.
+      RUNNER_SANDBOX_MAX_CPU:
+      RUNNER_SANDBOX_MAX_MEMORY:
       RUNNER_CACHE_ROOT:
       RUNNER_DEFAULT_IMAGE:
       RUNNER_OCI_RUNTIME:

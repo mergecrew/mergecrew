@@ -39,6 +39,10 @@ services:
   redis:
     image: redis:7-alpine
     container_name: mergecrew-redis
+    # BullMQ requires noeviction (an evicting policy drops job keys when
+    # Redis fills up). No maxmemory cap here; docker-compose.prod.yml
+    # sets one.
+    command: ['redis-server', '--maxmemory-policy', 'noeviction']
     volumes:
       - redis_data:/data
     networks: [internal]
