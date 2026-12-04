@@ -49,8 +49,14 @@ export function defaultModelsForKind(kind: string): string[] {
   if (kind === 'openai') return ['gpt-6.2-sol', 'gpt-6-luna'];
   if (kind === 'bedrock')
     // Bedrock serves these through inference profiles only (no bare
-    // on-demand model ID); `global.` works from every region.
-    return ['global.anthropic.claude-sonnet-5-5', 'global.anthropic.claude-haiku-5-5'];
+    // on-demand model ID); `global.` works from every region. Ergo comes
+    // last so the default profile keeps preferring Claude; an agent picks
+    // it with `model: bedrock/global.amazon.ergo-1.0`.
+    return [
+      'global.anthropic.claude-sonnet-5-5',
+      'global.anthropic.claude-haiku-5-5',
+      'global.amazon.ergo-1.0',
+    ];
   return [];
 }
 
@@ -84,12 +90,14 @@ async function vetEndpoint(endpoint: string): Promise<void> {
   }
 }
 
-function encodeBedrockOrThrow(input: AwsCredentialInput): string {
+/** `apiKey` on a Bedrock provider is a Bedrock API key (bearer token). */
+function encodeBedrockOrThrow(input: AwsCredentialInput & { apiKey?: string | null }): string {
   try {
     return encodeBedrockCredential({
       accessKeyId: input.awsAccessKeyId,
       secretAccessKey: input.awsSecretAccessKey,
       sessionToken: input.awsSessionToken,
+      apiKey: input.apiKey ?? undefined,
       region: input.awsRegion,
     });
   } catch (e) {
@@ -182,13 +190,9 @@ export class LlmService {
 
     let ciphertext: Uint8Array<ArrayBuffer> | null = null;
     if (input.kind === 'bedrock') {
-      // Bedrock is authorised with the tenant's own AWS credentials, never
-      // the deployment's. Require them up front.
-      if (input.apiKey) {
-        throw new ValidationError(
-          'Bedrock providers take an AWS access key ID, secret access key and region, not an API key.',
-        );
-      }
+      // Bedrock is authorised with the tenant's own credentials (a Bedrock
+      // API key, or AWS access keys), never the deployment's. Require
+      // them up front.
       ciphertext = this.crypto.encrypt(encodeBedrockOrThrow(input));
     } else {
       if (hasAwsInput(input)) throw new ValidationError('AWS credentials are only valid for Bedrock providers.');
@@ -318,14 +322,11 @@ export class LlmService {
       data.endpoint = input.endpoint;
     }
     if (row.kind === 'bedrock') {
-      if (input.apiKey) {
-        throw new ValidationError(
-          'Bedrock providers take an AWS access key ID, secret access key and region, not an API key.',
-        );
+      // Credentials are replaced as a set (API key or key id + secret,
+      // plus region); omitting them keeps the stored set.
+      if (input.apiKey || hasAwsInput(input)) {
+        data.credentialCiphertext = this.crypto.encrypt(encodeBedrockOrThrow(input));
       }
-      // Credentials are replaced as a set (key id + secret + region);
-      // omitting them keeps the stored set.
-      if (hasAwsInput(input)) data.credentialCiphertext = this.crypto.encrypt(encodeBedrockOrThrow(input));
     } else {
       if (hasAwsInput(input)) throw new ValidationError('AWS credentials are only valid for Bedrock providers.');
       if (input.apiKey !== undefined) {

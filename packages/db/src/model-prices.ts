@@ -16,6 +16,8 @@
  *   - Bedrock:   Claude rows use Anthropic's list price for global
  *     inference profiles; regional / geo profiles carry a 10% premium
  *     (see the "Cloud platform pricing" note on the Anthropic page).
+ *     Amazon Ergo: the Bedrock model card,
+ *     https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
  *
  * Changing a price: edit the row and set its `effectiveAt` to the day
  * the new price applies. Re-seeding inserts a new row with that date
@@ -24,7 +26,7 @@
  */
 
 /** Day the prices below were last checked against the sources above. */
-export const PRICES_LAST_VERIFIED = '2026-12-03';
+export const PRICES_LAST_VERIFIED = '2026-12-04';
 
 /**
  * Bedrock's regional and geo (`us.`, `eu.`, ...) inference profiles cost
@@ -55,6 +57,7 @@ export interface ModelPrice {
 
 const SEEDED = '2026-01-01';
 const REVISED = '2026-12-03';
+const ERGO_LAUNCH = '2026-12-01';
 
 /** Anthropic first-party rates, reused for Bedrock global profiles. */
 const CLAUDE: Record<string, Omit<ModelPrice, 'providerKind' | 'modelId' | 'effectiveAt'>> = {
@@ -245,6 +248,18 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
     effectiveAt: REVISED,
     ...CLAUDE[id]!,
   })),
+  // Amazon Ergo 1.0, global profile. The `us.` profile is 10% more,
+  // which the regional premium applied in pricing covers. Cache writes
+  // use Bedrock's 30-minute TTL rate, the only one it lists for Ergo.
+  {
+    providerKind: 'bedrock',
+    modelId: 'global.amazon.ergo-1.0',
+    effectiveAt: ERGO_LAUNCH,
+    input: 1,
+    output: 3,
+    cacheRead: 0.03,
+    cacheWrite: 1.25,
+  },
   // Bare in-Region IDs seeded before inference profiles were required;
   // corrected to the regional rate.
   {

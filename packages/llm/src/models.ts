@@ -4,6 +4,7 @@ import type { ModelCapability, ProviderKind } from '@mergecrew/domain';
 import { ChatAnthropic } from '@langchain/anthropic';
 import { ChatOpenAI, OpenAIEmbeddings } from '@langchain/openai';
 import { ChatBedrockConverse, BedrockEmbeddings } from '@langchain/aws';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import { ProviderUnavailableError } from '@mergecrew/domain';
 import { createSafeFetch } from '@mergecrew/net';
@@ -29,6 +30,8 @@ export interface ProviderConfig {
    */
   awsRegion?: string;
   awsCredentials?: AwsProviderCredentials;
+  /** Bedrock only: a Bedrock API key, used instead of `awsCredentials`. */
+  awsBearerToken?: string;
   models: string[];
   capabilityOverrides?: Record<string, ModelCapability>;
 }
@@ -85,20 +88,25 @@ function requireOllamaEndpoint(cfg: ProviderConfig): string {
   return cfg.endpoint;
 }
 
+export type BedrockAuth =
+  | { region: string; credentials: AwsProviderCredentials; bearerToken?: undefined }
+  | { region: string; bearerToken: string; credentials?: undefined };
+
 /**
- * Bedrock fails closed: without per-provider credentials *and* region we
- * refuse to build a client rather than let the AWS SDK fall back to the
- * host's default credential chain (which would bill the deployment).
+ * Bedrock fails closed: without per-provider credentials (AWS keys or a
+ * Bedrock API key) *and* region we refuse to build a client rather than
+ * let the AWS SDK fall back to the host's default credential chain
+ * (which would bill the deployment).
  */
-export function requireBedrockAuth(cfg: ProviderConfig): {
-  region: string;
-  credentials: AwsProviderCredentials;
-} {
+export function requireBedrockAuth(cfg: ProviderConfig): BedrockAuth {
+  if (cfg.awsRegion && cfg.awsBearerToken) {
+    return { region: cfg.awsRegion, bearerToken: cfg.awsBearerToken };
+  }
   const c = cfg.awsCredentials;
   if (!c?.accessKeyId || !c.secretAccessKey || !cfg.awsRegion) {
     throw new ProviderUnavailableError(
       'bedrock',
-      'Bedrock provider has no AWS credentials configured. Add an access key ID, secret access key and region to the provider.',
+      'Bedrock provider has no AWS credentials configured. Add a Bedrock API key, or an access key ID and secret access key, and a region to the provider.',
     );
   }
   return {
@@ -109,6 +117,41 @@ export function requireBedrockAuth(cfg: ProviderConfig): {
       ...(c.sessionToken ? { sessionToken: c.sessionToken } : {}),
     },
   };
+}
+
+/**
+ * The Bedrock runtime client for a provider, built here rather than by
+ * LangChain, and with both its auth scheme and both identities pinned:
+ * LangChain and the AWS SDK each pick up credentials and bearer tokens
+ * from the process environment on their own, and a tenant's provider
+ * must only ever use its own. The identity the provider doesn't use is
+ * a provider that refuses, so nothing falls back to the host.
+ */
+export function buildBedrockClient(cfg: ProviderConfig): BedrockRuntimeClient {
+  const auth = requireBedrockAuth(cfg);
+  const refuse = (what: string) => async (): Promise<never> => {
+    throw new ProviderUnavailableError(
+      'bedrock',
+      `this Bedrock provider does not authenticate with ${what}`,
+    );
+  };
+  if (auth.bearerToken !== undefined) {
+    const token = auth.bearerToken;
+    return new BedrockRuntimeClient({
+      region: auth.region,
+      maxAttempts: 1,
+      authSchemePreference: ['httpBearerAuth'],
+      token: async () => ({ token }),
+      credentials: refuse('AWS access keys'),
+    });
+  }
+  return new BedrockRuntimeClient({
+    region: auth.region,
+    maxAttempts: 1,
+    authSchemePreference: ['sigv4'],
+    credentials: auth.credentials,
+    token: refuse('a Bedrock API key'),
+  });
 }
 
 /**
@@ -210,13 +253,15 @@ export function buildChatModel(
         maxTokens: opts.maxTokens ?? defaultMaxTokens('openai', modelId),
       });
     case 'bedrock': {
-      const { region, credentials } = requireBedrockAuth(cfg);
-      // Converse sends no thinking config, which these models run as adaptive.
-      const adaptive = isAdaptiveThinkingClaude(modelId);
+      // Converse sends no thinking config, which these models run as
+      // adaptive (Claude) or at the model's default reasoning effort (Ergo).
+      const adaptive =
+        isAdaptiveThinkingClaude(modelId) ||
+        modelSpec('bedrock', modelId)?.thinking === 'adaptive-only';
       const maxTokens = opts.maxTokens ?? defaultMaxTokens('bedrock', modelId);
       return new ChatBedrockConverse({
-        region,
-        credentials,
+        client: buildBedrockClient(cfg),
+        region: cfg.awsRegion,
         model: modelId,
         ...(adaptive
           ? { maxTokens: adaptiveMaxTokens(maxTokens) }
@@ -249,10 +294,12 @@ export function buildEmbeddingsModel(
         apiKey: cfg.apiKey,
         model: modelId,
       });
-    case 'bedrock': {
-      const { region, credentials } = requireBedrockAuth(cfg);
-      return new BedrockEmbeddings({ region, credentials, model: modelId });
-    }
+    case 'bedrock':
+      return new BedrockEmbeddings({
+        client: buildBedrockClient(cfg),
+        region: cfg.awsRegion,
+        model: modelId,
+      });
     case 'ollama':
       return new OllamaEmbeddings({
         baseUrl: requireOllamaEndpoint(cfg),

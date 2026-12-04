@@ -9,7 +9,9 @@ import type { AwsProviderCredentials, ProviderConfig } from './models.js';
  *
  *  - anthropic / openai / ollama: the raw API key.
  *  - bedrock: a JSON document `{ v: 1, type: 'aws-static', accessKeyId,
- *    secretAccessKey, sessionToken?, region }`. Region lives inside the
+ *    secretAccessKey, sessionToken?, region }`, or `{ v: 1, type:
+ *    'bedrock-api-key', apiKey, region }` for a Bedrock API key (sent as
+ *    a bearer token instead of SigV4). Region lives inside the
  *    blob so there is a single source of truth per provider and no
  *    fallback to the deployment's `AWS_REGION`.
  *
@@ -22,19 +24,42 @@ export interface BedrockCredentialInput {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken?: string;
+  /** A Bedrock API key; replaces the access key pair when given. */
+  apiKey?: string;
   region: string;
 }
 
-interface BedrockCredentialBlob extends BedrockCredentialInput {
+interface BedrockCredentialBlob extends Omit<BedrockCredentialInput, 'apiKey'> {
   v: 1;
   type: 'aws-static';
 }
+
+interface BedrockApiKeyBlob {
+  v: 1;
+  type: 'bedrock-api-key';
+  apiKey: string;
+  region: string;
+}
+
+/** What a stored Bedrock credential decodes to: AWS keys or a Bedrock API key. */
+export type DecodedBedrockCredential =
+  | { region: string; credentials: AwsProviderCredentials; apiKey?: undefined }
+  | { region: string; apiKey: string; credentials?: undefined };
 
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/;
 const AWS_ACCESS_KEY_ID_RE = /^[A-Z0-9]{16,128}$/;
 
 export function isValidAwsRegion(region: string): boolean {
   return AWS_REGION_RE.test(region);
+}
+
+/**
+ * Bedrock API keys are opaque bearer tokens: long-term keys are base64
+ * (`ABSK…`), short-term ones a `bedrock-api-key-` prefixed presigned URL
+ * encoding, so only the shape is checked.
+ */
+function isValidBedrockApiKey(key: string): boolean {
+  return key.length >= 20 && key.length <= 8192 && /^[A-Za-z0-9+/=_.:%&?-]+$/.test(key);
 }
 
 /**
@@ -46,8 +71,21 @@ export function encodeBedrockCredential(input: Partial<BedrockCredentialInput>):
   const secretAccessKey = (input.secretAccessKey ?? '').trim();
   const region = (input.region ?? '').trim();
   const sessionToken = (input.sessionToken ?? '').trim();
+  const apiKey = (input.apiKey ?? '').trim();
+  if (apiKey) {
+    if (accessKeyId || secretAccessKey || sessionToken) {
+      throw new Error('Give either a Bedrock API key or AWS access keys, not both.');
+    }
+    if (!region) throw new Error('Bedrock providers require a region.');
+    if (!isValidAwsRegion(region)) throw new Error('AWS region is not valid (e.g. us-east-1).');
+    if (!isValidBedrockApiKey(apiKey)) throw new Error('Bedrock API key is not valid.');
+    const blob: BedrockApiKeyBlob = { v: 1, type: 'bedrock-api-key', apiKey, region };
+    return JSON.stringify(blob);
+  }
   if (!accessKeyId || !secretAccessKey || !region) {
-    throw new Error('Bedrock providers require an AWS access key ID, secret access key and region.');
+    throw new Error(
+      'Bedrock providers require a region and either a Bedrock API key or an AWS access key ID and secret access key.',
+    );
   }
   if (!AWS_ACCESS_KEY_ID_RE.test(accessKeyId)) throw new Error('AWS access key ID is not valid.');
   if (secretAccessKey.length < 16 || secretAccessKey.length > 256 || /\s/.test(secretAccessKey)) {
@@ -69,13 +107,25 @@ export function encodeBedrockCredential(input: Partial<BedrockCredentialInput>):
 /** Decode a decrypted Bedrock credential; returns null when absent or malformed. */
 export function decodeBedrockCredential(
   plaintext: string | null | undefined,
-): { region: string; credentials: AwsProviderCredentials } | null {
+): DecodedBedrockCredential | null {
   if (!plaintext) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(plaintext);
   } catch {
     return null;
+  }
+  const k = parsed as Partial<BedrockApiKeyBlob> | null;
+  if (k?.type === 'bedrock-api-key') {
+    if (
+      typeof k.apiKey !== 'string' ||
+      !k.apiKey ||
+      typeof k.region !== 'string' ||
+      !isValidAwsRegion(k.region)
+    ) {
+      return null;
+    }
+    return { region: k.region, apiKey: k.apiKey };
   }
   const b = parsed as Partial<BedrockCredentialBlob> | null;
   if (
@@ -133,7 +183,8 @@ export function providerConfigFromRow<B>(
     const aws = decodeBedrockCredential(plaintext);
     if (aws) {
       base.awsRegion = aws.region;
-      base.awsCredentials = aws.credentials;
+      if (aws.apiKey !== undefined) base.awsBearerToken = aws.apiKey;
+      else base.awsCredentials = aws.credentials;
     }
     return base;
   }
