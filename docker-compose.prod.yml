@@ -274,12 +274,17 @@ services:
           cpus: '${ORCHESTRATOR_CPU_LIMIT:-0.5}'
           memory: ${ORCHESTRATOR_MEM_LIMIT:-512m}
 
+  # RUNNER_SANDBOX selects the sandbox driver. Unset means docker
+  # (per-run containers). `process` runs build steps inside this
+  # container and is for local development: the runner and
+  # scripts/check-prod-env.sh refuse it in production unless
+  # MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
+  #
   # RUNNER_IMAGE_VARIANT (unset by default) selects the runner image:
-  #   unset  full image (target `runtime`, tag `<tag>`), works with every
-  #          RUNNER_SANDBOX mode, including the default `process`.
+  #   unset  full image (target `runtime`, tag `<tag>`).
   #   slim   target `runtime-slim`, tag `<tag>-slim`: no build toolchain,
-  #          about half the size. Requires RUNNER_SANDBOX=docker (or another
-  #          container driver); the runner refuses to start otherwise.
+  #          about half the size. Needs a container sandbox driver (the
+  #          default docker); the runner refuses process mode with it.
   #          See docs/03-infrastructure/22-runner-images.md.
   runner:
     build:
@@ -324,6 +329,7 @@ services:
       TRANSCRIPT_S3_BUCKET:
       S3_ENDPOINT_URL:
       RUNNER_SANDBOX:
+      MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER:
       RUNNER_CONCURRENCY:
       # Per-sandbox ceilings on runner.resources from mergecrew.yaml
       # (#899); defaults 2 CPUs / 2Gi. Sandboxes run outside this
@@ -358,11 +364,9 @@ services:
       # pre-creates this path chowned to the `node` user, so the volume
       # initializes with the right ownership on first mount.
       - transcripts:/var/mergecrew/transcripts
-      # Docker-out-of-docker wiring (EPIC #828). Required for
-      # RUNNER_SANDBOX=docker. The runner-entrypoint.sh resolves the
-      # host docker group's GID at boot. If you don't want DooD,
-      # comment these two out and set RUNNER_SANDBOX=process (or
-      # leave the runner as a host process).
+      # Docker-out-of-docker wiring (EPIC #828). Required for the
+      # docker sandbox driver (the default). The runner-entrypoint.sh
+      # resolves the host docker group's GID at boot.
       - /var/run/docker.sock:/var/run/docker.sock
       # Host workspace path. MUST exist with uid:gid 1000:1000 (the
       # `node` user) before `docker compose up` — see

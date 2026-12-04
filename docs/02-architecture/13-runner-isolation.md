@@ -291,7 +291,7 @@ Bias-to-shipping, each phase deliverable on its own:
 - Stock image: `mergecrew/runner-node:20`. Functional parity with today.
 - `runner.image` and `runner.resources` honored from `mergecrew.yaml`.
 - `build.*` skills exec inside the sandbox. Egress allowlist applies (#188 hard fix).
-- Operator opt-in via `RUNNER_SANDBOX=docker`; default stays at `process` for the first release.
+- `docker` is the default driver. `RUNNER_SANDBOX=process` is for local development and is refused with `NODE_ENV=production` unless `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1` is set.
 - Cost: medium. Risk: medium — agent loop unchanged; the surface is the supervisor and the driver.
 
 **Dogfood gate (#565).** Flipping the default from `process` to `docker` is gated on 14 unsupervised days of `mergecrew/mergecrew` itself running on the docker driver with no sandbox-attributable regressions. The metrics for that bake are emitted by the supervisor and the driver:

@@ -7,9 +7,11 @@
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
-# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key),
-# RUNNER_SANDBOX=docker (or another container driver) when
-# RUNNER_IMAGE_VARIANT=slim, and MERGECREW_DEV_AUTO_LOGIN off.
+# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key) and a
+# container sandbox driver: RUNNER_SANDBOX unset (docker), docker,
+# kubernetes or fargate. RUNNER_SANDBOX=process is for local development
+# and is refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
+# MERGECREW_DEV_AUTO_LOGIN must be off.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -62,18 +64,33 @@ elif [ "${#skill_key}" -lt 32 ]; then
   err "SKILL_SIGNING_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
 fi
 
+# Sandbox driver. Unset means docker. The process driver runs build
+# steps inside the runner container with no isolation; the runner itself
+# refuses it in production, and failing here keeps the running stack
+# untouched.
+sandbox_mode="$(env_value RUNNER_SANDBOX | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+unsandboxed_opt_in="$(env_value MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER)"
+case "${sandbox_mode:-docker}" in
+  docker | kubernetes | k8s | fargate) ;;
+  process)
+    if [ "$unsandboxed_opt_in" = "1" ]; then
+      echo "WARNING: RUNNER_SANDBOX=process with MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1: build steps run unsandboxed inside the runner container." >&2
+    else
+      err "RUNNER_SANDBOX=process is for local development only. Unset it (the default is docker) or use kubernetes / fargate. To run unsandboxed in production anyway, set MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1."
+    fi
+    ;;
+  *) err "RUNNER_SANDBOX must be unset, docker, kubernetes or fargate; got '$sandbox_mode'." ;;
+esac
+
 # Slim runner image (no build toolchain): only valid with a container
-# sandbox driver. The runner also refuses to start otherwise; failing
-# here keeps the running stack untouched.
+# sandbox driver (above).
 image_variant="$(env_value RUNNER_IMAGE_VARIANT)"
-sandbox_mode="$(env_value RUNNER_SANDBOX | tr '[:upper:]' '[:lower:]')"
 case "$image_variant" in
   '') ;;
   slim)
-    case "$sandbox_mode" in
-      docker | kubernetes | k8s | fargate) ;;
-      *) err "RUNNER_IMAGE_VARIANT=slim needs RUNNER_SANDBOX=docker (or kubernetes / fargate); got '${sandbox_mode:-process (default)}'. Unset RUNNER_IMAGE_VARIANT to use the full runner image." ;;
-    esac
+    if [ "${sandbox_mode:-docker}" = "process" ]; then
+      err "RUNNER_IMAGE_VARIANT=slim has no build toolchain and needs a container sandbox driver; unset RUNNER_SANDBOX (docker) or unset RUNNER_IMAGE_VARIANT."
+    fi
     ;;
   *) err "RUNNER_IMAGE_VARIANT must be empty or 'slim', got '$image_variant'." ;;
 esac
@@ -102,4 +119,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 
 docker compose -f docker-compose.prod.yml config --quiet
-echo "==> Preflight OK (app=$(url_user "$app_url"), system=$(url_user "$system_url"), migrate=$(url_user "$migrate_url"))"
+echo "==> Preflight OK (app=$(url_user "$app_url"), system=$(url_user "$system_url"), migrate=$(url_user "$migrate_url"), sandbox=${sandbox_mode:-docker})"

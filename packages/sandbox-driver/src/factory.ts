@@ -9,7 +9,11 @@ import { buildFargateApiClient } from './fargate-api-client.js';
 export type SandboxMode = 'process' | 'docker' | 'kubernetes' | 'fargate';
 
 export interface SandboxFactoryOpts {
-  /** Value of process.env.RUNNER_SANDBOX. Defaults to `process`. */
+  /**
+   * Value of process.env.RUNNER_SANDBOX. Defaults to `docker`. `process`
+   * must be asked for explicitly and is for local development only: it
+   * runs build steps inside the supervisor itself.
+   */
   mode?: string;
   /** Default image for the docker driver. From RUNNER_DEFAULT_IMAGE. */
   defaultImage?: string;
@@ -46,14 +50,28 @@ export interface SandboxFactoryOpts {
   };
 }
 
+/** The sandbox mode used when RUNNER_SANDBOX is unset or empty. */
+export const DEFAULT_SANDBOX_MODE: SandboxMode = 'docker';
+
 /**
- * Resolve the configured sandbox driver. Defaults to `process` (today's
- * behavior). Unknown modes throw so a typo doesn't silently fall back
- * to the unsandboxed default.
+ * Normalise a RUNNER_SANDBOX value: trimmed, lower-cased, `k8s` folded
+ * into `kubernetes`, and unset / empty mapped to the default (`docker`).
+ * Unknown values are returned as-is so the factory can reject them.
+ */
+export function resolveSandboxMode(mode: string | undefined): string {
+  const raw = (mode ?? '').trim().toLowerCase();
+  if (raw === '') return DEFAULT_SANDBOX_MODE;
+  if (raw === 'k8s') return 'kubernetes';
+  return raw;
+}
+
+/**
+ * Resolve the configured sandbox driver. Defaults to `docker`. Unknown
+ * modes throw so a typo doesn't silently fall back to another driver.
  */
 export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Promise<SandboxDriver> {
-  const raw = (opts.mode ?? 'process').trim().toLowerCase();
-  if (raw === 'kubernetes' || raw === 'k8s') {
+  const raw = resolveSandboxMode(opts.mode);
+  if (raw === 'kubernetes') {
     if (!opts.k8sNamespace) {
       throw new Error('RUNNER_K8S_NAMESPACE is required when RUNNER_SANDBOX=kubernetes');
     }
@@ -98,8 +116,8 @@ function splitCsv(v: string): string[] {
 }
 
 export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver {
-  const raw = (opts.mode ?? 'process').trim().toLowerCase();
-  if (raw === 'kubernetes' || raw === 'k8s') {
+  const raw = resolveSandboxMode(opts.mode);
+  if (raw === 'kubernetes') {
     throw new Error(
       'RUNNER_SANDBOX=kubernetes requires buildSandboxDriverAsync() (loads @kubernetes/client-node lazily).',
     );
@@ -110,7 +128,6 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
     );
   }
   switch (raw) {
-    case '':
     case 'process':
       if (opts.logger) {
         // Multi-line banner is intentional — this is a security-relevant
@@ -120,15 +137,15 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
           [
             '',
             '┌───────────────────────────────────────────────────────────────────┐',
-            '│  UNSANDBOXED RUNNER MODE (process driver)                         │',
+            '│  UNSANDBOXED RUNNER MODE (process driver): LOCAL DEVELOPMENT ONLY │',
             '│                                                                   │',
-            '│  Build steps run on the supervisor host. The env scrub (#561)     │',
-            '│  prevents supervisor secrets from leaking, but FS / network /     │',
-            '│  resource isolation are NOT enforced.                             │',
+            '│  Build steps run inside the supervisor itself: no filesystem,     │',
+            '│  network, process or resource isolation. Never use it for         │',
+            '│  repositories or tasks you do not fully trust.                    │',
             '│                                                                   │',
-            '│  Set RUNNER_SANDBOX=docker for per-run container isolation.       │',
-            '│  See docs/03-infrastructure/16-self-host-runbook.md               │',
-            '│    § Enable RUNNER_SANDBOX=docker                                 │',
+            '│  Unset RUNNER_SANDBOX (default: docker) for per-run containers.   │',
+            '│  Production refuses this mode; see                                │',
+            '│    docs/03-infrastructure/16-self-host-runbook.md                 │',
             '└───────────────────────────────────────────────────────────────────┘',
             '',
           ].join('\n'),

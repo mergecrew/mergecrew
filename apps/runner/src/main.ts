@@ -1,3 +1,6 @@
+// Must stay the first import: loads the entrypoint's environment
+// handoff file before any other module reads process.env.
+import './boot-env.js';
 import { Worker, Queue, type Job } from 'bullmq';
 import IORedis from 'ioredis';
 import pino from 'pino';
@@ -18,6 +21,7 @@ import {
   buildSandboxDriverAsync,
   DockerDriver,
   HttpSandboxDriver,
+  resolveSandboxMode,
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
@@ -25,6 +29,7 @@ import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
+import { sandboxModeError, unsandboxedProductionOptIn, UNSANDBOXED_OPT_IN_ENV } from './sandbox-mode.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -44,6 +49,20 @@ if (imageError) {
   // exit; production logging writes synchronously.
   if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${imageError}\n`);
   process.exit(1);
+}
+
+// Production requires a container sandbox: the process driver runs
+// build steps inside this process tree and is for local development.
+const sandboxError = sandboxModeError(process.env);
+if (sandboxError) {
+  logger.fatal({ event: 'runner.sandbox_mode_refused' }, sandboxError);
+  process.exit(1);
+}
+if (unsandboxedProductionOptIn(process.env)) {
+  logger.warn(
+    { event: 'runner.sandbox_mode_unsafe_opt_in', optIn: UNSANDBOXED_OPT_IN_ENV },
+    `running the process sandbox in production because ${UNSANDBOXED_OPT_IN_ENV}=1; build steps are not isolated`,
+  );
 }
 
 // Sandbox CPU / memory ceilings (#899). Validated here so a typo in
@@ -67,9 +86,9 @@ const replyQueue = new Queue('orchestrator.step-reply', { connection: conn });
 
 const concurrency = Number(process.env.RUNNER_CONCURRENCY ?? 4);
 
-// Build the sandbox driver once at supervisor startup. Today the default
-// (`process`) preserves the v0 execa-on-host behavior; once #557 lands an
-// operator flips to `docker` via the RUNNER_SANDBOX env. The driver is
+// Build the sandbox driver once at supervisor startup. RUNNER_SANDBOX
+// selects it; unset means `docker` (per-run containers). `process` is
+// for local development only (see sandbox-mode.ts). The driver is
 // threaded through every step's SkillExecutionContext.
 // Async path so the k8s driver can lazy-import `@kubernetes/client-node`
 // (#577) — process + docker modes return synchronously and bypass the
@@ -94,9 +113,7 @@ const driverFactoryOpts = {
   fargateDefaultImage: process.env.RUNNER_FARGATE_DEFAULT_IMAGE,
   logger,
 };
-const needsAsync = /^(kubernetes|k8s|fargate)$/.test(
-  (process.env.RUNNER_SANDBOX ?? '').toLowerCase(),
-);
+const needsAsync = /^(kubernetes|fargate)$/.test(resolveSandboxMode(process.env.RUNNER_SANDBOX));
 const driverPromise: Promise<ReturnType<typeof buildSandboxDriver>> = needsAsync
   ? buildSandboxDriverAsync(driverFactoryOpts)
   : Promise.resolve(buildSandboxDriver(driverFactoryOpts));

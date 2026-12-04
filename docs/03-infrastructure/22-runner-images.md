@@ -185,7 +185,7 @@ Custom images that don't ship `mise` are tolerated — the supervisor logs `mise
 
 | Target              | Base                                                                         | Use with                                                     | Image tag                             |
 | ------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------- |
-| `runtime` (default) | `node:26-bookworm` (full: python3, make, gcc/g++, curl, openssh-client, ...) | every `RUNNER_SANDBOX` mode, including the default `process` | `ghcr.io/mergecrew/runner:<tag>`      |
+| `runtime` (default) | `node:26-bookworm` (full: python3, make, gcc/g++, curl, openssh-client, ...) | every `RUNNER_SANDBOX` mode, including `process` (local development only) | `ghcr.io/mergecrew/runner:<tag>`      |
 | `runtime-slim`      | `node:26-bookworm-slim` + `git`, `ca-certificates`, `gosu`, `docker` CLI     | `RUNNER_SANDBOX=docker` (or `kubernetes` / `fargate`) only   | `ghcr.io/mergecrew/runner:<tag>-slim` |
 
 With `RUNNER_SANDBOX=process` build and test commands run inside the runner container, so they need the full image's toolchain. With a container sandbox driver they run in the workspace images above, and the supervisor process itself only executes:

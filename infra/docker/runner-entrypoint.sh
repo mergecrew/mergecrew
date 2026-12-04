@@ -1,29 +1,70 @@
 #!/bin/sh
 # Runner supervisor entrypoint (EPIC #828).
 #
-# When RUNNER_SANDBOX=docker the supervisor needs to talk to the host
-# Docker daemon via a bind-mounted /var/run/docker.sock. The socket
-# is owned root:docker (mode 0660), and the host's docker group GID
-# is non-deterministic — Amazon Linux 2023's `dnf install -y docker`
-# picks the next available system GID at install time. This script
-# stats the mounted socket at boot, ensures a group with that GID
-# exists inside the container, adds `node` to it, then drops privs.
+# 1. Docker socket group. With a directly bind-mounted
+#    /var/run/docker.sock (legacy wiring; docker-compose.prod.yml now
+#    talks to a restricted API proxy over DOCKER_HOST instead), the
+#    socket is owned root:docker and the host's docker group GID is not
+#    deterministic. When started as root, this script ensures a group
+#    with the socket's GID exists, adds `node` to it, and drops to
+#    `node` with gosu. Override the GID with RUNNER_DOCKER_GID.
 #
-# Skipped entirely if no socket is mounted (process / k8s / fargate
-# driver paths don't need it — the container can just run as `node`).
+#    Never in process mode: RUNNER_SANDBOX=process runs build steps in
+#    this container, and they must not reach the Docker daemon.
 #
-# Override: set RUNNER_DOCKER_GID to use a known GID without stat'ing
-# the socket. Useful for podman / rootless setups and for hosts that
-# pre-create the docker group with a known GID.
+# 2. Environment handoff. Any process running as the runner's uid can
+#    read the runner's initial environment from /proc/<pid>/environ, so
+#    the runner is started with only a few non-secret variables and
+#    receives the rest through a private file named by
+#    MERGECREW_ENV_FILE, which apps/runner/src/boot-env.ts loads and
+#    deletes before anything else runs. Set MERGECREW_ENV_HANDOFF=0 to
+#    skip it (debugging only).
 set -e
 
-if [ -S /var/run/docker.sock ]; then
-  SOCK_GID="${RUNNER_DOCKER_GID:-$(stat -c '%g' /var/run/docker.sock)}"
-  if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
-    addgroup --gid "$SOCK_GID" --system docker-host >/dev/null
+mode=$(printf '%s' "${RUNNER_SANDBOX:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+[ -n "$mode" ] || mode=docker
+
+run_as=""
+if [ "$(id -u)" = "0" ]; then
+  run_as=node
+  if [ -S /var/run/docker.sock ]; then
+    if [ "$mode" = "process" ]; then
+      echo "runner-entrypoint: RUNNER_SANDBOX=process; not giving the runner access to the mounted Docker socket" >&2
+    else
+      SOCK_GID="${RUNNER_DOCKER_GID:-$(stat -c '%g' /var/run/docker.sock)}"
+      if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
+        addgroup --gid "$SOCK_GID" --system docker-host >/dev/null
+      fi
+      GROUP_NAME=$(getent group "$SOCK_GID" | cut -d: -f1)
+      adduser node "$GROUP_NAME" >/dev/null 2>&1 || true
+    fi
   fi
-  GROUP_NAME=$(getent group "$SOCK_GID" | cut -d: -f1)
-  adduser node "$GROUP_NAME" >/dev/null 2>&1 || true
 fi
 
-exec gosu node "$@"
+if [ -n "$run_as" ]; then
+  set -- gosu "$run_as" "$@"
+fi
+
+if [ "${MERGECREW_ENV_HANDOFF:-1}" != "0" ]; then
+  umask 077
+  envdir=$(mktemp -d "${TMPDIR:-/tmp}/mergecrew-env.XXXXXX")
+  envfile="$envdir/env.json"
+  node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env), { mode: 0o600 })' "$envfile"
+  if [ -n "$run_as" ]; then
+    chown -R "$run_as" "$envdir"
+  fi
+  set -- "MERGECREW_ENV_FILE=$envfile" "$@"
+  # Non-secret variables the node binary or the runtime need before
+  # boot-env.ts runs. Everything else arrives through the file.
+  for key in PATH HOME HOSTNAME LANG LC_ALL TZ TMPDIR NODE_ENV NODE_OPTIONS \
+    NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR NODE_VERSION YARN_VERSION; do
+    eval "isset=\${$key+x}"
+    if [ -n "$isset" ]; then
+      eval "value=\$$key"
+      set -- "$key=$value" "$@"
+    fi
+  done
+  set -- env -i "$@"
+fi
+
+exec "$@"
