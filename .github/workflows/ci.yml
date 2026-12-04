@@ -82,6 +82,8 @@ jobs:
         run: pnpm --filter @mergecrew/skills lint:fs-gate
       - name: Raw SQL chokepoint (#582 / #554 T-9)
         run: pnpm lint:no-raw-sql
+      - name: Env example drift (#892)
+        run: pnpm lint:env-example
       - run: pnpm run --if-present test
       - name: OpenAPI spec is up to date
         run: |
