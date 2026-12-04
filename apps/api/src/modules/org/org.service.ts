@@ -6,7 +6,9 @@ import {
   NotFoundError,
   ValidationError,
   normalizeSlug,
+  onboardingStepLabel,
   slugProblem,
+  type OnboardingStepKey,
   type OrgRole,
 } from '@mergecrew/domain';
 import {
@@ -74,14 +76,6 @@ export interface LandingTarget {
   projectSlug: string | null;
   reason: 'last_visit' | 'recent_activity' | 'first_org' | 'no_orgs';
 }
-
-export type OnboardingStepKey =
-  | 'llm_provider'
-  | 'runner_profile'
-  | 'first_project'
-  | 'connected_repo'
-  | 'deploy_target'
-  | 'promotion_strategy';
 
 export interface OnboardingStep {
   key: OnboardingStepKey;
@@ -1014,7 +1008,7 @@ export class OrgService {
    *                         row (kind = deferred counts as complete)
    *
    * Note: the lifecycle template step was dropped — project creation
-   * auto-applies `generic-careful` (#480), so the step was just dead
+   * auto-applies the `roster` template (#480), so the step was just dead
    * checked chrome. Users who want to customize do so from Settings →
    * Lifecycle where the template switcher lives.
    */
@@ -1069,34 +1063,34 @@ export class OrgService {
     const steps = [
       {
         key: 'llm_provider' as const,
-        label: 'Add an LLM provider',
+        label: onboardingStepLabel('llm_provider'),
         status: hasProvider && !llmBlocker ? ('complete' as const) : ('pending' as const),
         blocker: hasProvider ? blockerOf(llmBlocker) : null,
         actionUrl: `/orgs/${orgSlug}/settings?${returnTo}#llm`,
       },
       {
         key: 'runner_profile' as const,
-        label: 'Connect a runner',
+        label: onboardingStepLabel('runner_profile'),
         status: readiness && !runnerBlocker ? ('complete' as const) : ('pending' as const),
         blocker: blockerOf(runnerBlocker),
         actionUrl: `/orgs/${orgSlug}/settings/runner?${returnTo}`,
       },
       {
         key: 'first_project' as const,
-        label: 'Create your first project',
+        label: onboardingStepLabel('first_project'),
         status: data.project ? ('complete' as const) : ('pending' as const),
         actionUrl: `/orgs/${orgSlug}/projects/new?${returnTo}`,
       },
       {
         key: 'connected_repo' as const,
-        label: 'Connect a repo',
+        label: onboardingStepLabel('connected_repo'),
         status:
           data.project && data.project.connectedRepo ? ('complete' as const) : ('pending' as const),
         actionUrl: projectSettingsUrl,
       },
       {
         key: 'deploy_target' as const,
-        label: 'Add a dev deploy target',
+        label: onboardingStepLabel('deploy_target'),
         status:
           data.project && data.project.deployTargets.length > 0
             ? ('complete' as const)
@@ -1105,7 +1099,7 @@ export class OrgService {
       },
       {
         key: 'promotion_strategy' as const,
-        label: 'Set the prod promotion strategy',
+        label: onboardingStepLabel('promotion_strategy'),
         // Row existence is enough — `deferred` counts as complete so the
         // wizard can advance (#470). The promote digest (#472) reads the
         // kind to decide whether to render the Promote button or a

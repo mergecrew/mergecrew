@@ -8,22 +8,26 @@ End-to-end flows for the personas. Each journey lists the actor, the steps, and 
 
 ## J1 — First-run onboarding (Theo, day zero)
 
-The first-run experience is **inverted**: instead of asking Theo to wire up an LLM, a repo, and a deploy target before seeing anything, the system drops him into a seeded `demo-saas` project that already has a completed run on the timeline. He sees the loop work first; setup comes after.
+Theo can see the loop work before he sets anything up: the new-org screen offers a read-only demo project with a completed run. Setup comes after, in a wizard that only marks a step done when it actually works.
 
-1. Theo signs up (GitHub OAuth or magic-link email). The first org create page is a single informative screen — name, slug, time zone.
-2. He lands directly on `/orgs/{slug}/projects/demo-saas/timeline`, a per-org seeded read-only demo project (`Project.demo = true`, mutations rejected 403). The completed sample run is already visible.
-3. A coachmark tour (`components/demo-project-tour.tsx`) walks the timeline → digest → changeset detail → reviewer verdict → human approval gate. Theo can dismiss it at any time; it's not blocking.
-4. When ready, Theo clicks **Set up your own project →** on the project overview's OrgSetupCard. He's routed to `/orgs/{slug}/onboarding`, a DB-derived checklist:
-   - Connect an LLM provider (or stay in `MERGECREW_DEMO_MODE=1` for deterministic stubs).
-   - Install the Mergecrew GitHub App and connect a repo.
-   - Pick a stock lifecycle template (`generic-careful`, `nextjs-vercel`, `python-render`, `go-fly`) or compose one.
-   - Configure a deploy target.
-   - Set up the schedule.
-5. Theo hits **Run now** on his new project — or waits for the cron tick at 08:00 local time.
+1. Theo signs up (GitHub OAuth or magic-link email). The first-org screen asks for a name and a URL slug (a reserved or taken slug is flagged inline), with an optional **Include a demo project to explore** box. It also says up front that runs need a runner, and that on a hosted Mergecrew he brings his own.
+2. With the demo ticked he lands on the demo project's overview, `/orgs/{slug}/projects/demo-saas` (`Project.demo = true`, read-only: mutations are rejected with 403). Without it he lands on the org dashboard, whose setup card lists the steps. The completed sample run is visible on the demo.
+3. A coachmark tour (`components/demo-project-tour.tsx`) walks the project header → latest run → changesets and the approval gate → the Lifecycle page → the **Set up your own project →** CTA. He can dismiss it at any time.
+4. **Set up your own project →** (or the setup card, or the sidebar's **Setup** entry) opens `/orgs/{slug}/onboarding`. The steps come from the API (`GET /v1/orgs/{slug}/onboarding`), in order:
+   - **Add an LLM provider**: saving makes a one-token test call; a rejected key isn't saved.
+   - **Connect a runner**: he connects his own runner (one `docker run` on any machine with Docker) unless his deployment offers the built-in one. The step completes once the runner has checked in.
+   - **Create your first project**.
+   - **Connect a repo**: install the Mergecrew GitHub App and pick the repo.
+   - **Add a dev deploy target**: by default, the URL his existing CI/CD deploys to.
+   - **Set the prod promotion strategy** ("decide later" counts).
+   Finished rows stay checked and can be reopened with **Change**. The project steps apply to his oldest non-demo project, which the wizard names.
+5. With every step done, the wizard asks **What should mergecrew work on first?** **Save and run** queues that task and starts the first run, and he watches its live timeline. Otherwise the schedule runs it on weekdays at 08:00, in the time zone set in the project's Schedule settings.
 
-**Time budget for J1:** under 5 minutes from `docker compose up` to seeing the demo loop; another 5–10 minutes to wire up a real repo.
+New projects start on the full-roster lifecycle (`roster`: Discovery → PM → engineers → QA → SRE → observation). The Lifecycle page switches to one of the other stock templates (`generic-careful`, `nextjs-vercel`, `python-render`, `go-fly`) or a hand-written one.
 
-> **Planned (not in J1 today):** automatic "Project Inception" pass that clones the user's repo, sniffs stack + CI, and generates a draft `mergecrew.yaml`. Today the user picks a stock template and edits it. Tracked in `05-features.md` under "Project Inception (auto-detect stack)."
+**Time budget for J1:** under 5 minutes from `docker compose up` to seeing the demo loop; another 10–15 minutes to connect a runner and a real repo.
+
+> **Project Inception** (Project settings → Project inception) clones the connected repo, detects its stack and CI, and drafts a `mergecrew.yaml`. It isn't part of the wizard yet.
 
 ## J2 — Daily run, hands-off (Theo, every weekday)
 

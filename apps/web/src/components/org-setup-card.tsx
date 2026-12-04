@@ -2,9 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { Card } from './ui';
-
-const STORAGE_KEY = 'mergecrew:org-setup-card-dismissed';
+import { Card, LinkButton } from './ui';
+import { setupCardDismissKey, wizardStepHref } from '@/lib/setup-nav';
 
 interface SetupStep {
   key: string;
@@ -19,16 +18,13 @@ interface SetupStep {
  * estate. Renders only while onboarding is incomplete; once every
  * step is checked off, the Today page becomes the Today page.
  *
- * Now renders the **per-step rows** inline (#847) instead of just a
- * counter, so operators can see *which* steps remain and jump
- * straight to the destination for each one. The wizard at
- * `/orgs/<slug>/onboarding` still hosts the inline forms for steps
- * that need them; the dashboard card is a triage + jump-off surface.
+ * Renders the per-step rows inline (#847) so operators can see which
+ * steps remain. Every link goes to the setup wizard, opened on that
+ * step (#879), rather than into the long settings pages.
  *
- * Dismiss is per-localStorage, gated on any remaining pending steps
- * — if the operator dismisses then makes more progress (or new
- * steps appear), the same key keeps it hidden. #444 notes
- * server-side persistence as a future polish.
+ * Dismissal is remembered per org in localStorage (#879): dismissing it
+ * in one org doesn't hide it in another. While setup is incomplete the
+ * sidebar keeps a "Setup" entry, so the wizard stays one click away.
  */
 export function OrgSetupCard({
   orgSlug,
@@ -45,16 +41,15 @@ export function OrgSetupCard({
   demoProjectSlug?: string | null;
 }) {
   const [state, setState] = useState<'visible' | 'dismissed'>('visible');
+  const key = setupCardDismissKey(orgSlug);
 
   useEffect(() => {
     try {
-      if (window.localStorage.getItem(STORAGE_KEY)) {
-        setState('dismissed');
-      }
+      if (window.localStorage.getItem(key)) setState('dismissed');
     } catch {
       // Restricted-context localStorage — leave visible.
     }
-  }, []);
+  }, [key]);
 
   const totalSteps = steps.length;
   const doneSteps = steps.filter((s) => s.status === 'complete').length;
@@ -65,7 +60,7 @@ export function OrgSetupCard({
 
   const dismiss = () => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, '1');
+      window.localStorage.setItem(key, '1');
     } catch {
       // ignore
     }
@@ -73,51 +68,40 @@ export function OrgSetupCard({
   };
 
   return (
-    <Card className="border-sky-200 bg-sky-50/50 dark:border-sky-700/40 dark:bg-sky-950/30">
+    <Card className="border-accent-soft bg-accent-tint">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex-1 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">Welcome to mergecrew</span>
-            <span className="rounded-full bg-sky-200/70 px-2 py-0.5 text-xs font-medium text-sky-900 dark:bg-sky-800/60 dark:text-sky-100">
+            <span className="font-medium text-ink">Welcome to mergecrew</span>
+            <span className="border border-accent-soft bg-paper px-2 py-0.5 font-mono text-xs text-accent-deep">
               {`${doneSteps} of ${totalSteps} done`}
             </span>
           </div>
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">
-            mergecrew runs a planner → coder → reviewer chain on your repo each day and proposes
-            changesets for approval. Each row below is a prerequisite — knock them off in order
-            to get your first run.
+          <p className="m-0 text-sm text-ink-2">
+            mergecrew&apos;s agents work on your repo on a schedule and open pull requests for your
+            review. Finish these steps to get your first run.
           </p>
-          <ol className="space-y-1.5 text-sm">
+          <ol className="m-0 list-none space-y-1.5 p-0 text-sm">
             {steps.map((step) => {
               const done = step.status === 'complete';
               return (
-                <li
-                  key={step.key}
-                  className="flex items-center gap-2"
-                >
+                <li key={step.key} className="flex items-center gap-2">
                   <span
                     aria-hidden
                     className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
-                      done
-                        ? 'bg-emerald-500 text-white'
-                        : 'border border-sky-400/60 text-transparent'
+                      done ? 'bg-positive text-paper' : 'border border-accent text-transparent'
                     }`}
                   >
                     {done ? '✓' : ''}
                   </span>
-                  <span
-                    className={
-                      done
-                        ? 'text-zinc-500 line-through dark:text-zinc-500'
-                        : 'text-zinc-800 dark:text-zinc-100'
-                    }
-                  >
+                  <span className={done ? 'text-ink-3 line-through' : 'text-ink'}>
+                    <span className="sr-only">{done ? 'Done: ' : 'To do: '}</span>
                     {step.label}
                   </span>
                   {!done && (
                     <Link
-                      href={step.actionUrl}
-                      className="ml-auto text-xs font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
+                      href={wizardStepHref(orgSlug, step.key)}
+                      className="ml-auto text-xs font-medium text-accent-deep underline-offset-2 hover:underline"
                     >
                       Set up →
                     </Link>
@@ -127,16 +111,13 @@ export function OrgSetupCard({
             })}
           </ol>
           <div className="flex flex-wrap items-center gap-3 pt-1">
-            <Link
-              href={nextPending?.actionUrl ?? `/orgs/${orgSlug}/onboarding`}
-              className="inline-flex items-center justify-center rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-sky-700"
-            >
+            <LinkButton href={`/orgs/${orgSlug}/onboarding`} variant="accent" size="sm">
               {nextPending ? `Continue setup → ${nextPending.label}` : 'Continue setup →'}
-            </Link>
+            </LinkButton>
             {demoProjectSlug && (
               <Link
                 href={`/orgs/${orgSlug}/projects/${demoProjectSlug}`}
-                className="text-sm font-medium text-sky-700 underline hover:text-sky-900 dark:text-sky-300 dark:hover:text-sky-100"
+                className="text-sm font-medium text-accent-deep underline-offset-2 hover:underline"
               >
                 Or revisit the demo project →
               </Link>
@@ -146,7 +127,7 @@ export function OrgSetupCard({
         <button
           type="button"
           onClick={dismiss}
-          className="self-start rounded-md border border-zinc-300 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="self-start border border-hair bg-paper px-2 py-1 text-xs text-ink-2 hover:bg-paper-2"
           aria-label="Dismiss setup card"
         >
           Dismiss

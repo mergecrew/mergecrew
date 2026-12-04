@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { FormError } from './form-error';
+import { Button } from './ui';
 import type { ActionResult } from '@/lib/action-result';
 
 type Kind = 'anthropic' | 'openai' | 'bedrock' | 'ollama';
@@ -50,8 +51,8 @@ export function InlineLlmStep({
           awsRegion.trim().length > 0
         : apiKey.trim().length > 0;
   const inputClass =
-    'flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-600 dark:bg-zinc-800';
-  const labelClass = 'w-20 shrink-0 text-zinc-600 dark:text-zinc-300';
+    'flex-1 border border-hair bg-paper-2 px-2 py-1 text-ink outline-none focus:border-accent';
+  const labelClass = 'w-20 shrink-0 text-ink-2';
 
   return (
     <form
@@ -63,10 +64,10 @@ export function InlineLlmStep({
           if (!r.ok) setError(r.error);
         });
       }}
-      className="space-y-3 rounded-md border border-zinc-200 bg-white/60 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/40"
+      className="space-y-3 border border-hair bg-paper p-3 text-sm"
     >
       <div className="flex items-center gap-2">
-        <label className="shrink-0 text-zinc-600 dark:text-zinc-300" htmlFor="kind">
+        <label className="shrink-0 text-ink-2" htmlFor="kind">
           Provider
         </label>
         <select
@@ -74,7 +75,7 @@ export function InlineLlmStep({
           name="kind"
           value={kind}
           onChange={(e) => setKind(e.target.value as Kind)}
-          className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-600 dark:bg-zinc-800"
+          className="border border-hair bg-paper-2 px-2 py-1 text-ink outline-none focus:border-accent"
         >
           <option value="anthropic">Anthropic</option>
           <option value="openai">OpenAI</option>
@@ -149,7 +150,7 @@ export function InlineLlmStep({
               spellCheck={false}
             />
           </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="text-xs text-muted">
             Use an IAM user scoped to <code>bedrock:InvokeModel*</code>. Model calls are billed to this
             AWS account.
           </p>
@@ -176,13 +177,9 @@ export function InlineLlmStep({
       <FormError message={error} />
 
       <div className="flex items-center justify-end gap-2">
-        <button
-          type="submit"
-          disabled={!canSubmit || pending}
-          className="rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:hover:bg-sky-600"
-        >
+        <Button type="submit" variant="accent" size="sm" disabled={!canSubmit || pending}>
           {pending ? 'Checking the key…' : 'Check and save'}
-        </button>
+        </Button>
       </div>
     </form>
   );

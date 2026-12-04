@@ -99,18 +99,24 @@ export function OrgSidebar({
   projectCount,
   mtdSpend,
   monthlyCap,
+  setup,
 }: {
   orgSlug: string;
   orgName?: string;
   projectCount?: number;
   mtdSpend?: string;
   monthlyCap?: string;
+  /** Setup wizard progress while it's unfinished (#879): keeps "Setup" in reach. */
+  setup?: { done: number; total: number } | null;
 }) {
   const base = `/orgs/${orgSlug}`;
   const groups: Group[] = [
     {
       label: 'Workspace',
       items: [
+        ...(setup && setup.done < setup.total
+          ? [{ label: 'Setup', href: `${base}/onboarding`, count: `${setup.done}/${setup.total}` }]
+          : []),
         { label: 'Overview', href: base },
         {
           label: 'Projects',

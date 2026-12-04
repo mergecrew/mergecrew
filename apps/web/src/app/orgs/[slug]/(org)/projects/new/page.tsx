@@ -57,22 +57,17 @@ export default async function NewProjectPage({
           returnTo={returnTo}
         />
       </Card>
-      <div className="space-y-2 text-sm text-zinc-500">
+      <div className="space-y-2 text-sm text-muted">
         <p>
-          New projects start <span className="font-medium text-amber-700 dark:text-amber-400">paused</span> —
-          no scheduled or on-demand runs fire until you finish setup. You can poke
-          around the dashboard, lifecycle, and agent roster right away.
+          A new project can&apos;t run yet: no scheduled run or Run now starts until it&apos;s set
+          up. You can look around its dashboard, lifecycle and agents right away.
         </p>
         <p>
-          To turn runs on, connect a GitHub repository and add a dev deploy target
-          from <span className="font-mono text-zinc-600 dark:text-zinc-300">Settings → Integrations</span>.
-          The project overview will walk you there.
-        </p>
-        <p>
-          Without a dev deploy target the agents can still write code and open PRs,
-          but they can't ship a preview URL — digests will say{' '}
-          <em>"ready for review"</em> instead of <em>"deployed to dev"</em>. You can
-          plug one in later from the same settings page.
+          To turn runs on, connect a GitHub repository and add a dev deploy target from the
+          project&apos;s settings (<span className="font-mono text-ink-2">Repository</span> and{' '}
+          <span className="font-mono text-ink-2">Deploy targets</span>). The organization also
+          needs a runner and an LLM provider. The project overview lists whatever is still
+          missing and links to each one.
         </p>
       </div>
     </main>

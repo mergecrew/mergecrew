@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { RunBlocker, RunReadiness } from '@mergecrew/domain';
+import { ONBOARDING_STEPS, type RunBlocker, type RunReadiness } from '@mergecrew/domain';
 import { OrgService } from './org.service';
 
 let readiness: RunReadiness | null = null;
@@ -152,5 +152,12 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
     readiness = readinessWith([]);
     expect((await makeService({ slug: 'shop' }).onboarding('acme')).project).toEqual({ slug: 'shop', name: 'Shop' });
     expect((await makeService(null).onboarding('acme')).project).toBeNull();
+  });
+});
+
+describe('OrgService.onboarding step list (#875)', () => {
+  it('returns the shared step list, in order, with its labels', async () => {
+    const { steps } = await makeService(null).onboarding('acme');
+    expect(steps.map((s) => [s.key, s.label])).toEqual(ONBOARDING_STEPS.map((s) => [s.key, s.label]));
   });
 });

@@ -119,23 +119,15 @@ export function DemoProjectTour({ orgSlug }: { orgSlug: string }) {
           popover: {
             title: 'Each day, agents run on a schedule',
             description:
-              'mergecrew dispatches a planner → coder → reviewer chain against your repo. The most recent run is summarized here — click in to see the full timeline.',
-          },
-        },
-        {
-          element: '[data-tour="approvals"]',
-          popover: {
-            title: 'You decide what gets promoted',
-            description:
-              'Production promotion always requires a human decision. Anything that needs your sign-off queues here.',
+              'A team of agents works on your repo: they pick what to work on, scope it, implement it, test it and deploy it to dev. The most recent run is summarized here — click in to see the full timeline.',
           },
         },
         {
           element: '[data-tour="changesets"]',
           popover: {
-            title: 'The output is a PR proposal',
+            title: 'The output is a PR, and you decide what ships',
             description:
-              'Each run produces a Changeset — real code, opened as a draft PR on your repo. Not just suggestions.',
+              'Each run produces a Changeset — real code, opened as a pull request on your repo. Nothing reaches production until you approve it, unless you set auto-promote rules for low-risk changes.',
           },
         },
         {
@@ -151,7 +143,7 @@ export function DemoProjectTour({ orgSlug }: { orgSlug: string }) {
           popover: {
             title: 'Ready to wire your own repo?',
             description:
-              'Set up your own project from the wizard — connect an LLM provider, a repo, and a dev deploy target. Five steps from here to your first real run.',
+              'Set up your own project from the wizard: connect an LLM provider and a runner, then your repo and a dev deploy target. It walks you through each step to your first real run.',
           },
           onHighlightStarted: () => {
             // Final step — scroll the CTA into view in case the user

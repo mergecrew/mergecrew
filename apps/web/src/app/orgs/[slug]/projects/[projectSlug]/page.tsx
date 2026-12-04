@@ -4,6 +4,7 @@ import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, LinkButton, StatusDot, Chip, PageHead, Tile } from '@/components/ui';
 import { OnboardingChecklist } from '@/components/onboarding-checklist';
+import { projectChecklist } from '@/lib/project-checklist';
 import { DemoProjectTour } from '@/components/demo-project-tour';
 import { PromoteDigest, type DigestChangeset } from '@/components/promote-digest';
 import type { PromoteRunSnapshot } from './settings/settings-actions';
@@ -17,10 +18,8 @@ import { ChangesetList, type ChangesetListItem } from '@/components/changeset-li
 import { statusView } from '@/lib/changeset-view';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 import {
-  blockerHref,
   projectStatusTile,
   runNowDisabledReason,
-  sentence,
   type RunReadiness,
 } from '@/lib/run-readiness';
 
@@ -103,12 +102,12 @@ export default async function ProjectOverview({
       safe(() =>
         api<Schedule>(`/v1/orgs/${slug}/projects/${projectSlug}/schedule`, { session }),
       ),
-      // Org-level wizard state (#455). The per-project OnboardingChecklist
-      // below only renders once the org wizard is complete — during FTE
-      // the wizard owns the experience and the per-project banner would
-      // just re-bait the redirect-to-settings path the wizard fixes.
+      // Org-level wizard state (#455): while it's unfinished and edits
+      // this project, the setup checklist links back to the wizard.
       safe(() =>
-        api<{ complete: boolean }>(`/v1/orgs/${slug}/onboarding`, { session }),
+        api<{ complete: boolean; project?: { slug: string } | null }>(`/v1/orgs/${slug}/onboarding`, {
+          session,
+        }),
       ),
       // Promote digest (#472). Bundles the ready-to-promote changesets,
       // latest PromoteRun (for conflict surface), and the strategy kind
@@ -140,9 +139,6 @@ export default async function ProjectOverview({
   const digest = digestRes;
   const promotionConfigured = (digest?.strategy?.kind ?? 'deferred') !== 'deferred';
 
-  const hasRepo = Boolean(project.connectedRepo);
-  const hasDevTarget = (project.deployTargets ?? []).some((d) => d.kind === 'dev');
-  const hasCompletedRun = runs.some((r) => r.status === 'done');
   const runsPaused = Boolean(project.runsPausedAt);
   const orgPaused = Boolean(orgRes?.runsPausedAt);
   const readiness = project.readiness ?? null;
@@ -152,14 +148,14 @@ export default async function ProjectOverview({
   const runBlockedReason = readiness ? runNowDisabledReason(readiness) : 'Run status is unavailable right now.';
   const statusTile = projectStatusTile(readiness, schedule);
   const isDemo = Boolean(project.demo);
-  const orgWizardComplete = orgOnboardingRes?.complete ?? false;
-  // What else stops runs (runner, LLM, ...). The onboarding checklist
-  // already lists repo, dev target and lifecycle when it's shown.
-  const checklistCodes = orgWizardComplete ? new Set(['repo_not_connected', 'dev_target_missing', 'lifecycle_missing']) : new Set<string>();
-  const setupBlockers =
-    readiness?.status === 'setup_incomplete'
-      ? readiness.blockers.filter((b) => b.area !== 'pause' && !checklistCodes.has(b.code))
-      : [];
+  // The setup checklist lists every readiness blocker (runner, LLM, repo,
+  // dev target, lifecycle), then offers the first run (#874). While the
+  // org wizard is unfinished and edits this project, it links back to it.
+  const checklist = projectChecklist(readiness, { orgSlug: slug, projectSlug, hasRun: runs.length > 0 });
+  const wizardHref =
+    orgOnboardingRes && !orgOnboardingRes.complete && orgOnboardingRes.project?.slug === projectSlug
+      ? `/orgs/${slug}/onboarding`
+      : null;
 
   // Bind the server actions to this project's slug pair so the client
   // component doesn't need to know either.
@@ -290,15 +286,12 @@ export default async function ProjectOverview({
           </Card>
         )}
 
-        {!isDemo && orgWizardComplete && (
+        {!isDemo && (
           <OnboardingChecklist
-            orgSlug={slug}
-            projectSlug={projectSlug}
-            hasRepo={hasRepo}
-            hasDevTarget={hasDevTarget}
-            hasLifecycle={!readiness?.blockers.some((b) => b.code === 'lifecycle_missing')}
-            hasCompletedRun={hasCompletedRun}
+            checklist={checklist}
             lastSkippedAt={schedule?.lastSkippedAt ?? null}
+            wizardHref={wizardHref}
+            runNow={<RunNowForm orgSlug={slug} projectSlug={projectSlug} />}
           />
         )}
 
@@ -327,31 +320,6 @@ export default async function ProjectOverview({
 
         <SpendLimitBanner slug={slug} spendLimit={spendLimitRes} />
 
-        {!isDemo && setupBlockers.length > 0 && (
-          <Card className="p-5" data-testid="setup-blockers">
-            <div className="text-[14px] font-medium">Runs can’t start yet</div>
-            <p className="mt-1 text-[12.5px] text-muted">
-              Finish setting up to enable scheduled runs and Run now.
-            </p>
-            <ul className="mt-3 list-none space-y-2 p-0">
-              {setupBlockers.map((b) => {
-                const href = blockerHref(b.code, slug, projectSlug);
-                return (
-                  <li key={b.code} className="flex items-start gap-2 text-[13px]">
-                    <span aria-hidden className="mt-[7px] h-[6px] w-[6px] shrink-0 rounded-full bg-energy" />
-                    {href ? (
-                      <Link href={href} className="text-ink underline-offset-[3px] hover:text-accent hover:underline">
-                        {sentence(b.message)}
-                      </Link>
-                    ) : (
-                      <span>{sentence(b.message)}</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </Card>
-        )}
 
         {runsPaused && !orgPaused && (
           <div className="border border-energy bg-energy-soft p-4" role="status">

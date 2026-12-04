@@ -8,16 +8,24 @@ import { InlineLlmStep } from '@/components/onboarding-inline-llm';
 import { CreateProjectForm } from '@/components/onboarding/create-project-form';
 import { SeedGoalCard } from '@/components/onboarding/seed-goal-card';
 import { WizardRow, type WizardRowStatus } from '@/components/onboarding/wizard-row';
+import { canReopenStep, wizardRowStates, wizardStepHref } from '@/lib/setup-nav';
 import { RunnerStep } from '@/components/onboarding/runner-step';
 import { publicBaseUrl } from '@/lib/public-url';
 import { sentence } from '@/lib/run-readiness';
 import { RepoForm } from '../projects/[projectSlug]/settings/repo-form';
-import { DeployTargetForm, type DeployTargetRow } from '../projects/[projectSlug]/settings/deploy-target-form';
+import {
+  DeployTargetForm,
+  type DeployTargetRow,
+} from '../projects/[projectSlug]/settings/deploy-target-form';
 import {
   PromotionStrategyForm,
   type PromotionStrategy,
 } from '../projects/[projectSlug]/settings/promotion-strategy-form';
-import { addLlmProviderAction, createFirstProjectAction, createSeedGoalAndRunAction } from './actions';
+import {
+  addLlmProviderAction,
+  createFirstProjectAction,
+  createSeedGoalAndRunAction,
+} from './actions';
 
 type StepKey =
   | 'llm_provider'
@@ -47,9 +55,8 @@ interface OnboardingState {
 // independently of the underlying state computation.
 const STEP_HELP: Record<StepKey, string> = {
   llm_provider:
-    'Pick a provider (Anthropic, OpenAI, AWS Bedrock, or Ollama) and paste an API key. Saving makes a one-token test call, so a key that doesn\'t work is caught here rather than in your first run.',
-  runner_profile:
-    'Agent steps run on a runner. Until one is connected, runs can\'t start.',
+    "Pick a provider (Anthropic, OpenAI, AWS Bedrock, or Ollama) and paste an API key. Saving makes a one-token test call, so a key that doesn't work is caught here rather than in your first run.",
+  runner_profile: "Agent steps run on a runner. Until one is connected, runs can't start.",
   first_project:
     'A project is the unit a daily run targets. Each project has its own repo, deploy target, lifecycle, and changeset list.',
   connected_repo:
@@ -57,7 +64,7 @@ const STEP_HELP: Record<StepKey, string> = {
   deploy_target:
     "Where merged PRs land. Most teams already have CI/CD wired up — paste the URL it deploys to and we're done. Need a different adapter (Vercel, Netlify, GitHub Actions dispatch, …)? Switch in project settings later.",
   promotion_strategy:
-    "How does dev graduate to prod? Pick the shape that matches your existing pipeline. The cookbook has a worked example for each — link beside every option.",
+    'How does dev graduate to prod? Pick the shape that matches your existing pipeline. The cookbook has a worked example for each — link beside every option.',
 };
 
 interface ProjectListItem {
@@ -108,9 +115,9 @@ export default async function OnboardingPage({
   const session = await requireSession();
   const [state, projects] = await Promise.all([
     api<OnboardingState>(`/v1/orgs/${slug}/onboarding`, { session }),
-    api<{ items: ProjectListItem[] }>(`/v1/orgs/${slug}/projects`, { session }).catch(
-      () => ({ items: [] as ProjectListItem[] }),
-    ),
+    api<{ items: ProjectListItem[] }>(`/v1/orgs/${slug}/projects`, { session }).catch(() => ({
+      items: [] as ProjectListItem[],
+    })),
   ]);
 
   const demoProject = projects.items.find((p) => p.demo) ?? null;
@@ -123,7 +130,9 @@ export default async function OnboardingPage({
     runnerStep?.status === 'pending'
       ? await Promise.all([
           safe(() =>
-            api<{ isTrustedForInstanceBuiltin: boolean }>(`/v1/orgs/${slug}/runner-profile`, { session }),
+            api<{ isTrustedForInstanceBuiltin: boolean }>(`/v1/orgs/${slug}/runner-profile`, {
+              session,
+            }),
           ),
           publicBaseUrl(),
         ])
@@ -137,9 +146,7 @@ export default async function OnboardingPage({
   // repo).
   const [projectDetail, deployTargetsRes, promotionStrategy] = projectSlug
     ? await Promise.all([
-        safe(() =>
-          api<ProjectDetail>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
-        ),
+        safe(() => api<ProjectDetail>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session })),
         safe(() =>
           api<{ items: DeployTargetRow[] }>(
             `/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets`,
@@ -158,8 +165,7 @@ export default async function OnboardingPage({
   const connectedRepo = projectDetail?.connectedRepo ?? null;
   const deployTargets = deployTargetsRes?.items ?? [];
 
-  const lookupInstallationId =
-    installedInstallationId ?? connectedRepo?.installationId ?? null;
+  const lookupInstallationId = installedInstallationId ?? connectedRepo?.installationId ?? null;
   let availableRepos: AvailableRepo[] = [];
   if (projectSlug && lookupInstallationId) {
     const r = await safe(() =>
@@ -171,13 +177,15 @@ export default async function OnboardingPage({
     availableRepos = r?.items ?? [];
   }
 
+  // Rows show their real state (#879): finished rows stay finished and
+  // can be reopened with `?step=<key>`; the next pending one is open.
+  const requestedStep = typeof sp.step === 'string' ? sp.step : null;
+  const rowStates = wizardRowStates(state.steps, {
+    requestedStep,
+    hasProject: Boolean(projectSlug),
+  });
+  const rowStatus = (i: number): WizardRowStatus => rowStates[i]!;
   const activeIndex = state.steps.findIndex((s) => s.status === 'pending');
-  const rowStatus = (i: number): WizardRowStatus =>
-    i < activeIndex || activeIndex === -1
-      ? 'complete'
-      : i === activeIndex
-        ? 'active'
-        : 'locked';
 
   const completedCount = state.steps.filter((s) => s.status === 'complete').length;
   const totalCount = state.steps.length;
@@ -191,16 +199,14 @@ export default async function OnboardingPage({
       <TopBar orgSlug={slug} userMenu={<UserMenu currentOrgSlug={slug} />} />
       <main className="mx-auto max-w-[860px] px-4 py-5 sm:px-9 sm:py-9">
         <PageHead
-          crumb={[
-            { label: slug, href: `/orgs/${slug}` },
-            { label: 'Onboarding' },
-          ]}
+          crumb={[{ label: slug, href: `/orgs/${slug}` }, { label: 'Onboarding' }]}
           title="Set up your project"
           meta={
             <span className="font-mono text-[12.5px] text-muted">
-              mergecrew runs a Planner → Coder → Reviewer chain on your repo each weekday and
-              proposes changesets for approval. Five steps connect an LLM, a repo, and a dev deploy
-              target so the agents have somewhere to run.
+              mergecrew&apos;s agents work on your repo on a schedule: they pick what to work on,
+              scope it, implement it, test it and deploy it to dev, and you approve what reaches
+              production. The {totalCount} steps below give them a model, a runner and a repo to
+              work in.
             </span>
           }
           actions={<Label accent>{activeLabel}</Label>}
@@ -219,7 +225,14 @@ export default async function OnboardingPage({
           <Card className="mb-6 border-positive bg-positive-soft p-5">
             <div className="font-medium text-positive-deep">You&apos;re all set</div>
             <p className="mt-1 text-[13.5px] text-ink-2">
-              Setup complete. Visit the project page to trigger a run.
+              Setup complete.{' '}
+              <Link
+                href={`/orgs/${slug}/projects`}
+                className="text-ink underline-offset-[3px] hover:text-accent hover:underline"
+              >
+                Open your projects
+              </Link>{' '}
+              to trigger a run.
             </p>
           </Card>
         )}
@@ -228,7 +241,9 @@ export default async function OnboardingPage({
           {state.steps.map((step, i) => {
             const status = rowStatus(i);
             const projectStep =
-              step.key === 'connected_repo' || step.key === 'deploy_target' || step.key === 'promotion_strategy';
+              step.key === 'connected_repo' ||
+              step.key === 'deploy_target' ||
+              step.key === 'promotion_strategy';
             const description =
               status !== 'active'
                 ? undefined
@@ -254,20 +269,29 @@ export default async function OnboardingPage({
                   // New orgs bring their own runner (#868). The picker
                   // itself has its own page; `actionUrl` carries
                   // `returnTo` back to this wizard.
-                  body = (
-                    <RunnerStep
-                      orgSlug={slug}
-                      actionUrl={step.actionUrl}
-                      blocker={step.blocker ?? null}
-                      builtinAvailable={runnerProfile?.isTrustedForInstanceBuiltin ?? false}
-                      apiUrl={apiUrl}
-                    />
-                  );
+                  body =
+                    step.status === 'complete' ? (
+                      <p className="m-0 text-[13.5px] text-ink-2">
+                        A runner is connected.{' '}
+                        <Link
+                          href={step.actionUrl}
+                          className="text-accent underline-offset-[3px] hover:underline"
+                        >
+                          Change it on the runner profile →
+                        </Link>
+                      </p>
+                    ) : (
+                      <RunnerStep
+                        orgSlug={slug}
+                        actionUrl={step.actionUrl}
+                        blocker={step.blocker ?? null}
+                        builtinAvailable={runnerProfile?.isTrustedForInstanceBuiltin ?? false}
+                        apiUrl={apiUrl}
+                      />
+                    );
                   break;
                 case 'first_project':
-                  body = (
-                    <CreateProjectForm orgSlug={slug} action={createFirstProjectAction} />
-                  );
+                  body = <CreateProjectForm orgSlug={slug} action={createFirstProjectAction} />;
                   break;
                 case 'connected_repo':
                   body = projectSlug ? (
@@ -292,8 +316,7 @@ export default async function OnboardingPage({
                       kinds={['dev']}
                       installFrom="wizard"
                       baseBranch={
-                        connectedRepo?.basePrBranch?.trim() ||
-                        connectedRepo?.defaultBranch
+                        connectedRepo?.basePrBranch?.trim() || connectedRepo?.defaultBranch
                       }
                     />
                   ) : (
@@ -308,8 +331,7 @@ export default async function OnboardingPage({
                       orgSlug={slug}
                       initial={promotionStrategy}
                       defaultReleaseBranch={
-                        connectedRepo?.basePrBranch?.trim() ||
-                        connectedRepo?.defaultBranch
+                        connectedRepo?.basePrBranch?.trim() || connectedRepo?.defaultBranch
                       }
                     />
                   ) : (
@@ -324,7 +346,10 @@ export default async function OnboardingPage({
                 index={i}
                 label={step.label}
                 status={status}
+                done={step.status === 'complete'}
                 description={description}
+                editHref={canReopenStep(step.key) ? wizardStepHref(slug, step.key) : undefined}
+                closeHref={`/orgs/${slug}/onboarding`}
               >
                 {body}
               </WizardRow>
