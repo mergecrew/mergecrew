@@ -1,6 +1,7 @@
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Chip, Button, PageHead } from '@/components/ui';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 export default async function DigestPage({
   params,
@@ -70,9 +71,9 @@ function ChangesetCard({
             <span>
               <b className="text-ink">${Number(cs.estimatedUsd ?? 0).toFixed(2)}</b>
             </span>
-            {cs.prUrl && (
+            {safeVcsUrl(cs.prUrl) && (
               <a
-                href={cs.prUrl}
+                href={safeVcsUrl(cs.prUrl)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-accent underline-offset-[3px] hover:underline"

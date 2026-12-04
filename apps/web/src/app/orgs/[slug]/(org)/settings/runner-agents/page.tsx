@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Card, Button } from '@/components/ui';
 import { RunnerAgentSetupCallout } from '@/components/runner-agent-setup-callout';
 import { publicBaseUrl } from '@/lib/public-url';
+import { oneTimeSecretCookieOpts } from '@/lib/one-time-cookie';
 
 interface RunnerAgentSummary {
   id: string;
@@ -39,11 +40,11 @@ async function issueAction(formData: FormData) {
   // One-time-display: stash the plaintext token in a short-lived cookie
   // scoped to this page so the next render shows it once and never again.
   const { cookies } = await import('next/headers');
-  (await cookies()).set(`mc-runner-agent-token-${issued.id}`, issued.token, {
-    maxAge: 60,
-    path: `/orgs/${slug}/settings/runner-agents`,
-    httpOnly: true,
-  });
+  (await cookies()).set(
+    `mc-runner-agent-token-${issued.id}`,
+    issued.token,
+    oneTimeSecretCookieOpts(`/orgs/${slug}/settings/runner-agents`),
+  );
   revalidatePath(`/orgs/${slug}/settings/runner-agents`);
 }
 

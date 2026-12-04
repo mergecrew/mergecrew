@@ -8,6 +8,7 @@ import {
   promoteAction,
   type PromoteRunSnapshot,
 } from '@/app/orgs/[slug]/projects/[projectSlug]/settings/settings-actions';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 export interface DigestChangeset {
   id: string;
@@ -289,9 +290,18 @@ function DigestRow({
     return (
       <li className="border border-hair bg-paper-2 p-3 text-sm text-ink-2">
         Dropped <span className="font-medium">{cs.title}</span> —{' '}
-        <a className="underline" href={dropResult.url} target="_blank" rel="noreferrer">
-          revert PR opened
-        </a>
+        {safeVcsUrl(dropResult.url) ? (
+          <a
+            className="underline"
+            href={safeVcsUrl(dropResult.url)!}
+            target="_blank"
+            rel="noreferrer"
+          >
+            revert PR opened
+          </a>
+        ) : (
+          'revert PR opened'
+        )}
         . The page will refresh on next load.
       </li>
     );
@@ -311,8 +321,13 @@ function DigestRow({
           </div>
           {cs.whyParagraph && <p className="text-sm text-ink-2">{cs.whyParagraph}</p>}
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-            {cs.prUrl && cs.prNumber != null && (
-              <a className="underline" href={cs.prUrl} target="_blank" rel="noreferrer">
+            {safeVcsUrl(cs.prUrl) && cs.prNumber != null && (
+              <a
+                className="underline"
+                href={safeVcsUrl(cs.prUrl)!}
+                target="_blank"
+                rel="noreferrer"
+              >
                 PR #{cs.prNumber}
               </a>
             )}

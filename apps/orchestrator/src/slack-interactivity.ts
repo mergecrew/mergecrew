@@ -3,6 +3,7 @@ import type { Queue } from 'bullmq';
 import { withSystem, withTenant } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { SlackClient } from '@mergecrew/adapters-comms';
+import { OrgRole, roleAtLeast } from '@mergecrew/domain';
 
 type DigestAction = 'promote' | 'rollback' | 'defer';
 
@@ -52,8 +53,8 @@ export async function handleSlackInteractivity(payload: unknown, deps: Interacti
   }
 
   const slackUserId = ev.user.id;
-  const userRecord = await resolveUserFromSlack(slackUserId, ev.user.email, logger);
-  if (!userRecord) {
+  const userId = await resolveUserFromSlack(slackUserId, ev.user.email, logger);
+  if (!userId) {
     logger.warn({ slackUserId }, 'slack interactivity: cannot resolve to mergecrew user');
     if (ev.response_url) await postEphemeral(ev.response_url, 'Could not match your Slack account to a Mergecrew user.');
     return;
@@ -68,9 +69,7 @@ export async function handleSlackInteractivity(payload: unknown, deps: Interacti
 
     try {
       await applyDigestDecision({
-        organizationId: userRecord.organizationId,
-        userId: userRecord.userId,
-        role: userRecord.role,
+        userId,
         changesetId: parsed.changesetId,
         action: parsed.action,
         deps,
@@ -86,17 +85,12 @@ export async function handleSlackInteractivity(payload: unknown, deps: Interacti
   }
 }
 
-interface ResolvedUser {
-  userId: string;
-  organizationId: string;
-  role: string;
-}
-
+/** Mergecrew user id for the Slack user, matched by email. */
 async function resolveUserFromSlack(
   slackUserId: string,
   payloadEmail: string | undefined,
   logger: Logger,
-): Promise<ResolvedUser | null> {
+): Promise<string | null> {
   let email = payloadEmail;
   if (!email && process.env.SLACK_BOT_TOKEN) {
     try {
@@ -112,27 +106,56 @@ async function resolveUserFromSlack(
   if (!email) return null;
 
   const user = await withSystem((tx) => tx.user.findFirst({ where: { email } }));
-  if (!user) return null;
-  const membership = await withSystem((tx) => tx.membership.findFirst({ where: { userId: user.id } }));
-  if (!membership) return null;
-  return { userId: user.id, organizationId: membership.organizationId, role: membership.role };
+  return user?.id ?? null;
 }
 
+/**
+ * The role each digest button needs: the same rules as the HTTP routes
+ * (POST .../decisions is operator, POST .../rollback is admin).
+ */
+export const DIGEST_ACTION_ROLE: Record<DigestAction, OrgRole> = {
+  promote: 'operator',
+  defer: 'operator',
+  rollback: 'admin',
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface ApplyArgs {
-  organizationId: string;
   userId: string;
-  role: string;
   changesetId: string;
   action: DigestAction;
   deps: InteractivityDeps;
 }
 
-async function applyDigestDecision(args: ApplyArgs): Promise<void> {
-  const { organizationId, userId, role, changesetId, action, deps } = args;
+export async function applyDigestDecision(args: ApplyArgs): Promise<void> {
+  const { userId, changesetId, action, deps } = args;
+  if (!UUID_RE.test(changesetId)) throw new Error('changeset not found');
 
-  // Production promote requires operator+ — same invariant as the HTTP route.
-  if (action === 'promote' && role !== 'owner' && role !== 'admin' && role !== 'operator') {
-    throw new Error('promote requires operator role');
+  // The changeset decides the org; the user's role is their membership in
+  // that org, never in some other org they also belong to.
+  const target = await withSystem((tx) =>
+    tx.changeset.findFirst({
+      where: { id: changesetId },
+      select: { organizationId: true, project: { select: { demo: true } } },
+    }),
+  );
+  if (!target) throw new Error('changeset not found');
+  const organizationId = target.organizationId;
+
+  const membership = await withSystem((tx) =>
+    tx.membership.findFirst({ where: { userId, organizationId }, select: { role: true } }),
+  );
+  // Not a member: same answer as a missing changeset.
+  if (!membership) throw new Error('changeset not found');
+  const role = OrgRole.safeParse(membership.role);
+  const need = DIGEST_ACTION_ROLE[action];
+  if (!role.success || !roleAtLeast(role.data, need)) {
+    throw new Error(`${action} requires the ${need} role`);
+  }
+  // Demo projects are read-only, as over HTTP (DemoProjectGuard).
+  if (target.project?.demo && process.env.MERGECREW_DEMO_MODE !== '1') {
+    throw new Error('This is a read-only demo project.');
   }
 
   const cs = await withTenant(organizationId, (tx) =>

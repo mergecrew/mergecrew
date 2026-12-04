@@ -3,6 +3,7 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Button, PageHead, Label } from '@/components/ui';
 import { relativeTime } from '@/lib/format';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 interface InboxItem {
   id: string;
@@ -188,9 +189,9 @@ function RiskScoreItem({ item, slug }: { item: InboxItem; slug: string }) {
             View changeset →
           </Link>
         )}
-        {prUrl && (
+        {safeVcsUrl(prUrl) && (
           <a
-            href={prUrl}
+            href={safeVcsUrl(prUrl)!}
             target="_blank"
             rel="noreferrer"
             className="text-accent underline-offset-[3px] hover:underline"

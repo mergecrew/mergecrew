@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { LocalTime } from '@/components/local-time';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 interface Rollback {
   id: string;
@@ -37,11 +38,11 @@ export function RecentRollbacks({
             <div className="truncate font-medium">{r.title}</div>
             <div className="text-xs text-muted">
               <LocalTime value={r.updatedAt} format="datetime" />
-              {r.revertPrUrl && r.revertPrNumber && (
+              {safeVcsUrl(r.revertPrUrl) && r.revertPrNumber && (
                 <>
                   {' · '}
                   <a
-                    href={r.revertPrUrl}
+                    href={safeVcsUrl(r.revertPrUrl)!}
                     target="_blank"
                     rel="noreferrer"
                     className="text-accent underline-offset-[3px] hover:underline hover:text-zinc-700 dark:hover:text-muted-2"

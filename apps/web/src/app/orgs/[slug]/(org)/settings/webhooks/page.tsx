@@ -7,6 +7,7 @@ import { TestWebhookButton } from '@/components/test-webhook-button';
 import { CreatedSecretCallout } from '@/components/created-secret-callout';
 import { WebhookDeliveriesLog, type DeliveryRow } from '@/components/webhook-deliveries-log';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
+import { oneTimeSecretCookieOpts } from '@/lib/one-time-cookie';
 
 interface WebhookSummary {
   id: string;
@@ -44,11 +45,11 @@ async function createWebhookAction(formData: FormData) {
   // Server actions can't return values to a redirect; cookie round-trip is the
   // simplest mechanism without inventing client state for one render.
   const { cookies } = await import('next/headers');
-  (await cookies()).set(`mc-webhook-secret-${created.id}`, created.secret, {
-    maxAge: 60,
-    path: `/orgs/${slug}/settings/webhooks`,
-    httpOnly: true,
-  });
+  (await cookies()).set(
+    `mc-webhook-secret-${created.id}`,
+    created.secret,
+    oneTimeSecretCookieOpts(`/orgs/${slug}/settings/webhooks`),
+  );
   revalidatePath(`/orgs/${slug}/settings/webhooks`);
 }
 

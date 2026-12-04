@@ -6,6 +6,7 @@ import { Card, Button } from '@/components/ui';
 import { CreatedSecretCallout } from '@/components/created-secret-callout';
 import { MfaRequiredCallout } from '@/components/mfa-required-callout';
 import { LocalTime } from '@/components/local-time';
+import { oneTimeSecretCookieOpts } from '@/lib/one-time-cookie';
 
 interface ApiKeySummary {
   id: string;
@@ -43,11 +44,11 @@ async function issueAction(formData: FormData) {
   // One-time-display: stash the plaintext token in a short-lived cookie
   // scoped to this page so the next render can show it once.
   const { cookies } = await import('next/headers');
-  (await cookies()).set(`mc-apikey-token-${issued.id}`, issued.token, {
-    maxAge: 60,
-    path: `/orgs/${slug}/settings/api-keys`,
-    httpOnly: true,
-  });
+  (await cookies()).set(
+    `mc-apikey-token-${issued.id}`,
+    issued.token,
+    oneTimeSecretCookieOpts(`/orgs/${slug}/settings/api-keys`),
+  );
   revalidatePath(`/orgs/${slug}/settings/api-keys`);
 }
 

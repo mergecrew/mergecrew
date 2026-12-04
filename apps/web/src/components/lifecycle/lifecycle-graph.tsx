@@ -26,6 +26,7 @@ import {
   openGraphEditPrAction,
   type GraphEdit,
 } from './lifecycle-actions';
+import { safeVcsUrl } from '@/lib/pr-links';
 
 interface TransitionDef {
   to: string;
@@ -404,7 +405,20 @@ export function LifecycleGraph({
       </div>
       {prResult && (
         <div className="rounded border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-900 dark:border-emerald-900/40 dark:bg-emerald-900/20 dark:text-emerald-200">
-          Opened <a className="underline" href={prResult.url} target="_blank" rel="noreferrer">PR #{prResult.number}</a> — {prResult.summary}.
+          Opened{' '}
+          {safeVcsUrl(prResult.url) ? (
+            <a
+              className="underline"
+              href={safeVcsUrl(prResult.url)!}
+              target="_blank"
+              rel="noreferrer"
+            >
+              PR #{prResult.number}
+            </a>
+          ) : (
+            <>PR #{prResult.number}</>
+          )}{' '}
+          — {prResult.summary}.
         </div>
       )}
       {prError && (
