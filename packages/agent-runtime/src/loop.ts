@@ -397,7 +397,9 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
         },
       };
     }
-    const toolCalls = aiMessage.tool_calls ?? [];
+    // Calls whose cut-off input didn't parse land in invalid_tool_calls;
+    // they need a result too.
+    const toolCalls = [...(aiMessage.tool_calls ?? []), ...(aiMessage.invalid_tool_calls ?? [])];
     if (toolCalls.length > 0) {
       truncatedText = [];
       return {
