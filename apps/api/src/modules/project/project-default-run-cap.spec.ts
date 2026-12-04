@@ -16,6 +16,7 @@ function makeService(orgTemplate: { parsed: unknown; sourceYaml: string } | null
   const lifecycles: Array<{ version: number; parsed: any; sourceYaml: string; name: string }> = [];
   const tx = {
     project: { create: async ({ data }: any) => ({ id: 'p1', ...data }) },
+    organization: { findUnique: async () => ({ timezone: 'UTC' }) },
     orgLifecycleTemplate: { findFirst: async () => orgTemplate },
     lifecycle: { create: async ({ data }: any) => (lifecycles.push(data), data) },
     schedule: { create: async ({ data }: any) => data },
