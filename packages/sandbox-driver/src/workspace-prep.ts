@@ -1,14 +1,16 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
+import { dockerSandboxIds } from './docker-driver-constants.js';
 import type { SandboxLogger } from './types.js';
 
 export type ChownLogger = Partial<Pick<SandboxLogger, 'info' | 'warn' | 'error'>>;
 
 /**
- * Recursively chown the workspace to the sandbox uid/gid (1001:1001).
- * Called by container drivers before `docker run` so the bind-mounted
- * workspace is owned by the same uid the sandbox process runs as.
+ * Recursively chown the workspace to the docker sandbox uid/gid
+ * (`dockerSandboxIds`: the supervisor's own ids, or 1001:1001 under a
+ * root supervisor). Called by the docker driver before it creates the
+ * container, so the bind-mounted workspace is owned by the uid the
+ * sandbox process runs as.
  *
  * Best-effort: if the supervisor lacks CAP_CHOWN (common when the
  * supervisor itself runs unprivileged), the chown fails with EPERM
@@ -16,18 +18,18 @@ export type ChownLogger = Partial<Pick<SandboxLogger, 'info' | 'warn' | 'error'>
  * warn here so operators can correlate the symptom with the host
  * setup rather than chase a build error.
  *
- * Production deployments solve this by either (a) running the
- * supervisor as root in its own namespace, (b) using rootless Docker
- * with user-namespace remapping, or (c) preparing the workspace
- * directory ownership outside Mergecrew. See
+ * A non-root supervisor (docker-compose.prod.yml) runs its sandboxes as
+ * its own uid, so the files it wrote already have the right owner and
+ * this only reports files some other uid left behind. See
  * docs/03-infrastructure/22-runner-images.md.
  */
 export async function chownWorkspaceForSandbox(
   workspacePath: string,
   logger?: ChownLogger,
 ): Promise<void> {
-  const uid = Number(SANDBOX_UID);
-  const gid = Number(SANDBOX_GID);
+  const ids = dockerSandboxIds();
+  const uid = Number(ids.uid);
+  const gid = Number(ids.gid);
   try {
     await chownTree(workspacePath, uid, gid);
     logger?.info?.({ workspacePath, uid, gid }, 'sandbox workspace ownership set');

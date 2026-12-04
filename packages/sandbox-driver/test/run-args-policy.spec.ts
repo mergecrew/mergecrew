@@ -13,7 +13,7 @@ const policy = {
 };
 
 function baseArgs(): string[] {
-  return new DockerDriver({ allowedMountRoots: [] }).buildRunArgs(
+  return new DockerDriver({ allowedMountRoots: [] }).buildCreateArgs(
     'mergecrew-run-1-abcd1234',
     'node:22',
     {
@@ -35,7 +35,7 @@ function withFlags(...flags: string[]): string[] {
 }
 
 describe('assertSafeRunArgs', () => {
-  it('accepts what DockerDriver.buildRunArgs produces', () => {
+  it('accepts what DockerDriver.buildCreateArgs produces', () => {
     expect(() => assertSafeRunArgs(baseArgs(), policy)).not.toThrow();
   });
 
@@ -107,6 +107,14 @@ describe('assertSafeRunArgs', () => {
         policy,
       ),
     ).toThrow(/read-only/);
+  });
+
+  it('only accepts a `docker create` argv', () => {
+    expect(() => assertSafeRunArgs(['run', ...baseArgs().slice(1)], policy)).toThrow(
+      /docker create/,
+    );
+    expect(() => assertSafeRunArgs(withFlags('-d'), policy)).toThrow(/flag not allowed/);
+    expect(() => assertSafeRunArgs(withFlags('--detach'), policy)).toThrow(/flag not allowed/);
   });
 
   it('refuses an image that is not a plain reference', () => {

@@ -56,16 +56,36 @@ export function clampResources(
 /**
  * Fully qualify an image reference the way Docker resolves it:
  * `node:22` → `docker.io/library/node:22`, `org/app` → `docker.io/org/app`,
- * `ghcr.io/x/y:1` unchanged. The first path component is a registry only
- * when it contains `.` or `:`, or is `localhost`.
+ * `docker.io/node` → `docker.io/library/node`, `index.docker.io/x/y` →
+ * `docker.io/x/y`, `ghcr.io/x/y:1` unchanged. The first path component
+ * is a registry only when it contains `.` or `:`, or is `localhost`.
+ * The registry host is lower-cased (host names are case-insensitive).
  */
 export function qualifyImageRef(ref: string): string {
   const slash = ref.indexOf('/');
   const first = slash === -1 ? '' : ref.slice(0, slash);
   const hasRegistry =
     slash !== -1 && (first.includes('.') || first.includes(':') || first === 'localhost');
-  if (hasRegistry) return first.toLowerCase() + ref.slice(slash);
-  return slash === -1 ? `docker.io/library/${ref}` : `docker.io/${ref}`;
+  if (!hasRegistry) return slash === -1 ? `docker.io/library/${ref}` : `docker.io/${ref}`;
+  let host = first.toLowerCase();
+  let rest = ref.slice(slash + 1);
+  if (host === 'index.docker.io') host = 'docker.io';
+  if (host === 'docker.io' && !rest.includes('/')) rest = `library/${rest}`;
+  return `${host}/${rest}`;
+}
+
+/**
+ * The repository part of a qualified reference, without its tag or
+ * digest: `docker.io/library/node:22@sha256:…` → `docker.io/library/node`.
+ * A tag can only follow the last path component, and a registry port
+ * only the first, so the tag starts at the first `:` after the last `/`.
+ */
+export function imageRepository(qualified: string): string {
+  const at = qualified.indexOf('@');
+  const name = at === -1 ? qualified : qualified.slice(0, at);
+  const lastSlash = name.lastIndexOf('/');
+  const colon = name.indexOf(':', lastSlash + 1);
+  return colon === -1 ? name : name.slice(0, colon);
 }
 
 /**
@@ -82,15 +102,22 @@ export function parseImagePrefixes(raw: string | undefined): string[] | null {
   if (items.includes('*')) return null;
   return items.map((p) => {
     const q = p.includes('/')
-      ? qualifyImageRef(p.replace(/\/+$/, '') + '/x').slice(0, -1)
+      ? // Two dummy components, so `docker.io/` isn't read as `docker.io/library/`.
+        qualifyImageRef(p.replace(/\/+$/, '') + '/x/y').slice(0, -3)
       : `${p.toLowerCase()}/`;
     return q;
   });
 }
 
-/** True when `ref` (any form) comes from one of the qualified `prefixes`; `null` prefixes allow everything. */
+/**
+ * True when `ref` (any form) comes from one of the qualified `prefixes`;
+ * `null` prefixes allow everything. Only the repository is compared,
+ * never the tag or digest, and a prefix matches whole path segments: the
+ * repository is the prefix itself (`ghcr.io/mergecrew/runner-node` for
+ * `ghcr.io/mergecrew/runner-node/`) or lies below it.
+ */
 export function imageAllowed(ref: string, prefixes: string[] | null): boolean {
   if (prefixes === null) return true;
-  const q = qualifyImageRef(ref);
-  return prefixes.some((p) => q.startsWith(p));
+  const repo = imageRepository(qualifyImageRef(ref));
+  return prefixes.some((p) => repo.startsWith(p) || `${repo}/` === p);
 }

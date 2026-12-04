@@ -51,7 +51,7 @@ Names only; `.env.example` describes each one. `scripts/check-prod-env.sh` check
 
 **No longer set in `.env`** with this compose file:
 
-- `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID`: compose pins the sandbox uid to the runner's own, 10003.
+- `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID`: no longer read. Sandboxes run as the runner's own uid and gid, 10003.
 - `RUNNER_DOCKER_GID`: the runner no longer mounts the Docker socket; `DOCKER_GID` goes to `docker-proxy` instead.
 - `MERGECREW_INTERNAL_TOKEN` is no longer given to the runner. The API still accepts it from older runners, so it can stay in `.env` during an upgrade.
 - `MERGECREW_TRUSTED_ORG_SLUGS`, `MERGECREW_OWNER_ORG_SLUG`: replaced by the `*_ID` variables.
@@ -219,7 +219,7 @@ Upgrading an existing VM:
    echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
    ```
 
-3. Remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` from `.env`. Compose now sets the sandbox uid to the runner's own uid (10003), and the runner no longer mounts the socket.
+3. Remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` from `.env`. Nothing reads them: sandboxes run as the runner's own uid (10003), and the runner no longer mounts the socket.
 4. Run `./scripts/check-prod-env.sh`, then deploy as usual. The first start of `prepare-volumes` re-owns the existing workspace tree and Redis data, which takes a few seconds on a large tree. `/var/mergecrew/cache` is created if it doesn't exist yet.
 5. Verify:
 
@@ -228,8 +228,10 @@ Upgrading an existing VM:
    docker inspect mergecrew-runner --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}'
    # 10003:10003 true [ALL]
    docker inspect mergecrew-runner --format '{{range .Mounts}}{{println .Source}}{{end}}' | grep -c docker.sock   # 0
-   docker exec mergecrew-runner docker ps                              # works through the proxy
+   docker exec mergecrew-runner docker version                         # works through the proxy
+   docker exec mergecrew-runner docker ps 2>&1 | tail -1               # refused: no container list
    docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused by the proxy
+   docker exec mergecrew-runner docker start mergecrew-api 2>&1 | tail -1     # refused by the proxy
    ```
 
 ### 6. Step credentials (runner without the KMS or GitHub App key)

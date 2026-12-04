@@ -27,7 +27,7 @@ With the docker driver (the default), every `runner.step.instance` job runs its 
 
 These are checked in CI; an image build that violates any of them fails to publish.
 
-- **Non-root user.** A user `mergecrew` with uid/gid `1001`. The driver always passes `--user` with the sandbox uid, so root inside the image is never used. That uid is `RUNNER_SANDBOX_UID` (default `1001`); `docker-compose.prod.yml` sets it to the runner's own uid, 10003, which owns the host workspace. Images must therefore work for a uid that may have no `/etc/passwd` entry; the writable places are `/workspace` (the bind-mounted workspace) and the tmpfs mounts at `/tmp` and `/home/mergecrew`.
+- **Non-root user.** A user `mergecrew` with uid/gid `1001`. The driver always passes `--user` with the sandbox uid, so root inside the image is never used. The docker driver uses the runner's own uid and gid (10003 in `docker-compose.prod.yml`, which owns the host workspace), or `1001:1001` when the runner runs as root; Kubernetes and Fargate sandboxes use `1001`. Images must therefore work for a uid that may have no `/etc/passwd` entry; the writable places are `/workspace` (the bind-mounted workspace) and the tmpfs mounts at `/tmp` and `/home/mergecrew`.
 - **`/workspace` exists.** Owned by `1001:1001`, mode `0775`. The driver bind-mounts the host workspace here.
 - **Required tools.** `bash`, `git`, `curl`, `ca-certificates`, `tini`, and `mise` are present on `$PATH`. Build skills assume `git`; `tini` reaps zombies under the driver's sleep-loop entrypoint; `mise` (#568) honors `.tool-versions`.
 - **No secrets.** The image cannot ship a `.npmrc` with a token, an SSH key, a service-account JSON, etc. The CI build runs in a clean env. A sandbox starts from an environment allowlist, and the supervisor's own secrets never reach it.
@@ -69,7 +69,7 @@ The driver bind-mounts the step's host workspace at `/workspace` and runs the co
 
 Outside that compose file, one of these must hold:
 
-1. **Same uid.** Run the supervisor as the sandbox uid (`RUNNER_SANDBOX_UID`), and own the workspace and cache roots with it.
+1. **Same uid.** Run the supervisor as a non-root uid that owns the workspace and cache roots. The docker driver runs sandboxes as that same uid and gid.
 2. **Rootless Docker with user-namespace remapping.** The sandbox uid maps to a host uid the supervisor already owns.
 3. **External preparation.** The operator owns the workspace dir at the sandbox uid from the start (e.g., a systemd `User=` or a provisioning step).
 

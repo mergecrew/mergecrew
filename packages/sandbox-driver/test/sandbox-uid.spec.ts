@@ -1,25 +1,31 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-async function load(env: Record<string, string | undefined>) {
-  vi.resetModules();
-  for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v as string);
-  return import('../src/docker-driver-constants.js');
-}
+import { describe, expect, it } from 'vitest';
+import { SANDBOX_GID, SANDBOX_UID, dockerSandboxIds } from '../src/docker-driver-constants.js';
 
 describe('sandbox uid/gid', () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it('defaults to 1001:1001', async () => {
-    const c = await load({ RUNNER_SANDBOX_UID: '', RUNNER_SANDBOX_GID: '' });
-    expect([c.SANDBOX_UID, c.SANDBOX_GID]).toEqual(['1001', '1001']);
+  it('kubernetes / fargate sandboxes use the stock images’ user, 1001:1001', () => {
+    expect([SANDBOX_UID, SANDBOX_GID]).toEqual(['1001', '1001']);
   });
 
-  it('follows RUNNER_SANDBOX_UID, with the gid defaulting to it', async () => {
-    const c = await load({ RUNNER_SANDBOX_UID: '1000', RUNNER_SANDBOX_GID: '' });
-    expect([c.SANDBOX_UID, c.SANDBOX_GID]).toEqual(['1000', '1000']);
+  it('a non-root supervisor runs docker sandboxes as its own uid:gid', () => {
+    expect(dockerSandboxIds({ uid: 10003, gid: 10003 })).toEqual({ uid: '10003', gid: '10003' });
+    expect(dockerSandboxIds({ uid: 501, gid: 20 })).toEqual({ uid: '501', gid: '20' });
   });
 
-  it.each(['0', 'root', '-1', '1000:1000'])('rejects %s', async (uid) => {
-    await expect(load({ RUNNER_SANDBOX_UID: uid })).rejects.toThrow(/non-root numeric id/);
+  it('a root supervisor (or a platform without uids) uses 1001:1001', () => {
+    expect(dockerSandboxIds({ uid: 0, gid: 0 })).toEqual({ uid: '1001', gid: '1001' });
+    expect(dockerSandboxIds({ uid: 1000, gid: 0 })).toEqual({ uid: '1001', gid: '1001' });
+    expect(dockerSandboxIds({})).toEqual({ uid: '1001', gid: '1001' });
+  });
+
+  it('never reads RUNNER_SANDBOX_UID / RUNNER_SANDBOX_GID', () => {
+    const before = dockerSandboxIds();
+    process.env.RUNNER_SANDBOX_UID = '4242';
+    process.env.RUNNER_SANDBOX_GID = '4242';
+    try {
+      expect(dockerSandboxIds()).toEqual(before);
+    } finally {
+      delete process.env.RUNNER_SANDBOX_UID;
+      delete process.env.RUNNER_SANDBOX_GID;
+    }
   });
 });

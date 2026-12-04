@@ -20,6 +20,7 @@ export {
   CONTAINER_WORKSPACE,
   SANDBOX_UID,
   SANDBOX_GID,
+  dockerSandboxIds,
   DEFAULT_SANDBOX_MAX_LIFETIME_MS,
   dockerCliEnv,
   effectiveTimeoutMs,
@@ -28,6 +29,7 @@ export {
 export {
   clampResources,
   imageAllowed,
+  imageRepository,
   parseImagePrefixes,
   qualifyImageRef,
   type ClampResult,

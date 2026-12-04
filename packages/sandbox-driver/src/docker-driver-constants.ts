@@ -7,18 +7,29 @@
 
 export const CONTAINER_WORKSPACE = '/workspace';
 /**
- * uid:gid the sandbox process runs as. Defaults to 1001. The bind-mounted
- * workspace must be owned by it, and an unprivileged supervisor cannot
- * chown to another uid, so a supervisor running as `node` (1000) sets
- * RUNNER_SANDBOX_UID / RUNNER_SANDBOX_GID to its own ids.
+ * uid:gid of the stock runner images' `mergecrew` user. Kubernetes and
+ * Fargate sandboxes run as it, and so does a docker sandbox started by a
+ * supervisor running as root (which chowns the workspace to it first).
  */
-export const SANDBOX_UID = numericId(process.env.RUNNER_SANDBOX_UID, '1001');
-export const SANDBOX_GID = numericId(process.env.RUNNER_SANDBOX_GID, SANDBOX_UID);
+export const SANDBOX_UID = '1001';
+export const SANDBOX_GID = '1001';
 
-function numericId(value: string | undefined, fallback: string): string {
-  if (value === undefined || value === '') return fallback;
-  if (!/^[1-9]\d{0,9}$/.test(value)) {
-    throw new Error(`RUNNER_SANDBOX_UID/GID must be a non-root numeric id, got ${JSON.stringify(value)}`);
+/**
+ * uid:gid a docker sandbox runs as. The bind-mounted workspace must be
+ * owned by it, and a supervisor that isn't root can't chown files to
+ * another uid, so a non-root supervisor runs its sandboxes as its own
+ * uid:gid (10003 in docker-compose.prod.yml). A root supervisor uses
+ * SANDBOX_UID:SANDBOX_GID.
+ */
+export function dockerSandboxIds(
+  ids: { uid?: number; gid?: number } = {
+    uid: process.getuid?.(),
+    gid: process.getgid?.(),
+  },
+): { uid: string; gid: string } {
+  const { uid, gid } = ids;
+  if (typeof uid === 'number' && uid > 0 && typeof gid === 'number' && gid > 0) {
+    return { uid: String(uid), gid: String(gid) };
   }
-  return value;
+  return { uid: SANDBOX_UID, gid: SANDBOX_GID };
 }

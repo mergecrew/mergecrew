@@ -10,22 +10,36 @@ The Docker Engine API has no fine-grained authorization: a client that can reach
 
 The `docker-proxy` service runs [`wollomatic/socket-proxy`](https://github.com/wollomatic/socket-proxy), pinned by digest. It is the only container that mounts the socket. The runner sets `DOCKER_HOST=tcp://docker-proxy:2375` and reaches it over the `docker-api` network. That network is `internal: true`, and only the runner and the proxy join it. The proxy also accepts connections from the `runner` service only (`-allowfrom=runner`). It runs as `nobody` plus the socket's group (`DOCKER_GID`), with no capabilities and a read-only filesystem.
 
-The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, never by container id. That lets the proxy tell sandboxes apart from the stack's own containers.
+The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, never by container id. It creates the container with `docker create --name` and then starts it with `docker start <name>` (rather than `docker run`, which starts it by id). That lets the proxy tell sandboxes apart from every other container on the host, on every per-container call.
+
+The runner never lists containers. The driver records each sandbox's name in `<RUNNER_WORKSPACE_ROOT>/.sandboxes/` when it creates it and deletes the record when the sandbox is removed; the orphan sweep inspects those names only. Sandboxes are created with `--rm`, so one whose keep-alive ran out removes itself even if no runner is left to do it.
 
 ### Which layer enforces what
 
-| Rule                                                                                                                       | Enforced by                                                                                |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | Proxy (method + path allowlist; everything else returns 403 / 405)                         |
-| Exec, inspect, kill and remove address sandbox containers by name, not the stack's own containers                          | Proxy and driver                                                                           |
-| No image builds, volumes, networks, swarm, plugins, system endpoints                                                       | Proxy                                                                                      |
-| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                              | Proxy (`-allowbindmountfrom`; also refuses `VolumesFrom`) and driver (normalised, no `..`) |
-| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`                       | Driver (flag allowlist in `run-args-policy.ts`, before any API call)                       |
-| Network is `none` or the operator's egress network, never `host` / `container:`                                            | Driver                                                                                     |
-| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | Driver                                                                                     |
-| Image reference is a plain image reference (no leading `-`, no spaces)                                                     | Driver                                                                                     |
-| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`)                                                    | Driver                                                                                     |
-| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                               | Driver (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)                               |
+| Rule                                                                                                             | Enforced by                                                                                |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Only the API calls the driver needs: ping/version, create, start, exec, inspect, kill, remove, image pull        | Proxy (method + path allowlist; everything else returns 403 / 405)                         |
+| No container list: the runner can't see which other containers run on the host                                   | Proxy (`GET /containers/json` is not allowed)                                              |
+| Start, exec, inspect, kill and remove name a sandbox container; a bare container id or any other name is refused | Proxy (name pattern in every per-container rule) and driver                                |
+| No image builds, volumes, networks, swarm, plugins, system endpoints                                             | Proxy                                                                                      |
+| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                    | Proxy (`-allowbindmountfrom`; also refuses `VolumesFrom`) and driver (normalised, no `..`) |
+| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`             | Driver (flag allowlist in `run-args-policy.ts`, before any API call)                       |
+| Network is `none` or the operator's egress network, never `host` / `container:`                                  | Driver                                                                                     |
+| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                          | Driver                                                                                     |
+| Image reference is a plain image reference (no leading `-`, no spaces)                                           | Driver                                                                                     |
+| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`), whatever the tag or digest              | Driver (before any API call, so before any pull); see below                                |
+| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                     | Driver (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)                               |
+
+### What the proxy can't check
+
+The proxy matches the method and the request **path** only, never the query string or (apart from bind mounts) the body. That decides two rules:
+
+- **Container list.** A label or name filter for `GET /containers/json` travels in the query string, so the proxy can't require one. The endpoint is not allowed at all instead, and the driver keeps its own record of the sandboxes it created (above). The cost: sandboxes created before that record existed, or whose record was deleted by hand, are not swept; they stop when their keep-alive runs out (`RUNNER_SANDBOX_MAX_LIFETIME`) and `--rm` removes them.
+- **Image pulls.** `POST /images/create` names the image in its query string (`fromImage`, `tag`), so the proxy can't restrict pulls to a registry. The driver checks the image against `RUNNER_SANDBOX_IMAGE_REGISTRIES` before it creates the container, and the `docker` CLI only pulls when a create finds the image missing. The check resolves the reference the way Docker does (`node` is `docker.io/library/node`, `index.docker.io` is `docker.io`, the registry host is case-insensitive) and compares the repository only, so no tag or digest changes the verdict. At the proxy, the registry rule is the driver's alone: the proxy allows pulls but no image build, push, load or tag.
+
+Per-container rules also allow `/exec/<64 hex>` for `docker exec`. An exec id is not a container id: the daemon generates it when `POST /containers/<sandbox name>/exec` creates the exec instance, so it only ever refers to a command in a sandbox.
+
+`packages/sandbox-driver/test/docker-proxy-policy.spec.ts` evaluates the allowlist in `docker-compose.prod.yml` the way the proxy does and checks that the driver's calls pass and the refused ones don't.
 
 Daemon-level enforcement of the container-create rules is planned. To add it today, use one of:
 
@@ -91,10 +105,12 @@ It adds a second boundary between a sandbox and the host kernel. Combine it with
 ```sh
 docker exec mergecrew-runner sh -c 'echo $DOCKER_HOST'
 # → tcp://docker-proxy:2375
-docker exec mergecrew-runner docker ps                 # works through the proxy
-docker exec mergecrew-runner docker volume ls 2>&1     # refused (403)
+docker exec mergecrew-runner docker version            # works through the proxy
+docker exec mergecrew-runner docker ps 2>&1 | tail -1   # refused (403): no container list
+docker exec mergecrew-runner docker volume ls 2>&1      # refused (403)
 docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused (403)
-docker exec mergecrew-runner docker run --rm -v /:/h alpine true 2>&1 | tail -1   # refused: bind mount restriction
+docker exec mergecrew-runner docker start mergecrew-api 2>&1 | tail -1     # refused (403)
+docker exec mergecrew-runner docker create -v /:/h alpine true 2>&1 | tail -1   # refused: bind mount restriction
 
 # Mitigation 2 — rootless
 ps -ef | grep dockerd | grep -v root      # daemon runs as the deploy user

@@ -76,9 +76,10 @@ sequenceDiagram
 
 ## The docker driver
 
-`DockerDriver` (`packages/sandbox-driver/src/docker-driver.ts`) starts one container per step, named `mergecrew-<run uuid>-<8 hex>` and labelled with the run, project and org ids. Every container gets:
+`DockerDriver` (`packages/sandbox-driver/src/docker-driver.ts`) starts one container per step, named `mergecrew-<run uuid>-<8 hex>` and labelled with the run, project and org ids. It creates the container (`docker create --name`) and then starts it by that name; every later call (exec, inspect, kill, remove) uses the name too, never a container id. Every container gets:
 
-- `--user` set to the sandbox uid. `docker-compose.prod.yml` uses the runner's own uid, 10003.
+- `--user` set to the runner's own uid and gid (10003 in `docker-compose.prod.yml`), which owns the workspace; a runner running as root uses 1001:1001 and chowns the workspace first. There is no setting for it.
+- `--rm`, so a container whose keep-alive ran out removes itself.
 - `--read-only`, with tmpfs at `/tmp` and `/home/mergecrew`.
 - the step's workspace mounted read-write at `/workspace`, its `.git` directory mounted read-only on top, and the project's cache directories ([cache paths](../03-infrastructure/22-runner-images.md#setup-script--cache-paths-572));
 - `--cap-drop ALL` and `--security-opt no-new-privileges`;
@@ -88,15 +89,15 @@ sequenceDiagram
 
 Before any Docker API call, `run-args-policy.ts` checks the full argument list against an allowlist of flags. It refuses privileged mode, added capabilities, devices, host namespaces, host or container networks and bind mounts outside the workspace and cache roots.
 
-**Docker API access.** In `docker-compose.prod.yml` the runner never mounts the Docker socket. It sets `DOCKER_HOST=tcp://docker-proxy:2375` and talks to a restricted API proxy on an internal network. The proxy allows only the calls the driver needs, on sandbox containers only. See [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) and [ADR-0011](../adrs/0011-docker-api-proxy.md).
+**Docker API access.** In `docker-compose.prod.yml` the runner never mounts the Docker socket. It sets `DOCKER_HOST=tcp://docker-proxy:2375` and talks to a restricted API proxy on an internal network. The proxy allows only the calls the driver needs. Every per-container call must name a sandbox container, and the runner can't list containers. See [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) and [ADR-0011](../adrs/0011-docker-api-proxy.md).
 
-**Images.** The image comes from the project's `runner.image`, else `RUNNER_DEFAULT_IMAGE`. Only images from `RUNNER_SANDBOX_IMAGE_REGISTRIES` start (default: official Docker Hub images and `ghcr.io/mergecrew/`). Stock images, the image contract and the allowlist are in [runner images](../03-infrastructure/22-runner-images.md).
+**Images.** The image comes from the project's `runner.image`, else `RUNNER_DEFAULT_IMAGE` (unset: `node:20-bookworm-slim`). Only images from `RUNNER_SANDBOX_IMAGE_REGISTRIES` start (default: official Docker Hub images and `ghcr.io/mergecrew/`). The driver checks the image's repository, whatever its tag or digest, before any Docker call, so a refused image is never pulled. Stock images, the image contract and the allowlist are in [runner images](../03-infrastructure/22-runner-images.md).
 
 ### Lifecycle and ceilings
 
 - A sandbox's keep-alive process exits after `RUNNER_SANDBOX_MAX_LIFETIME` (default 6 h).
 - The runner removes every sandbox it started when the step ends, whether the step succeeded, failed or was cancelled (`apps/runner/src/sandbox-guard.ts`).
-- An orphan sweep runs at startup and every 15 minutes. It removes stopped sandboxes older than an hour and sandboxes still running 15 minutes past their lifetime.
+- An orphan sweep runs at startup and every 15 minutes. It goes through the sandbox names the driver recorded when it created them (`<RUNNER_WORKSPACE_ROOT>/.sandboxes/`), and removes stopped sandboxes older than an hour and sandboxes still running 15 minutes past their lifetime.
 - A project's `runner.resources` can ask for less than the operator ceilings, never more: `RUNNER_SANDBOX_MAX_CPU`, `RUNNER_SANDBOX_MAX_MEMORY`, `RUNNER_SANDBOX_MAX_PIDS`, `RUNNER_SANDBOX_MAX_TIMEOUT` (per command), `RUNNER_SANDBOX_MAX_DISK` (workspace size) and `RUNNER_WORK_MIN_FREE_DISK` (free space on the host). Defaults are in [runner images § Sandbox ceilings](../03-infrastructure/22-runner-images.md#sandbox-ceilings).
 - The workspace itself lives for the whole run, so later steps see earlier steps' work. It is deleted when the run ends, through the `runner.workspace-cleanup` queue.
 
