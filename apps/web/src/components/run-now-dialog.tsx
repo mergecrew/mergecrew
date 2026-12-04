@@ -77,6 +77,8 @@ export function RunNowDialog({
 
   const formError = options ? runNowFormError(form, options) : null;
   const estimate = options ? runNowEstimate(form, options) : null;
+  // The lifecycle's `default` profile caps untagged tasks' runs.
+  const defaultRunUsd = options?.budgetProfiles.find((p) => p.name === 'default')?.runUsd ?? null;
   const queued = options?.queued ?? [];
   const maxRuns = options?.limits.maxRuns ?? 5;
 
@@ -231,7 +233,10 @@ export function RunNowDialog({
                       onChange={(e) => set({ budgetProfile: e.target.value })}
                       className="h-[32px] border border-hair bg-paper-2 px-2 text-[13px]"
                     >
-                      <option value="">Task’s own (its [tag], else default)</option>
+                      <option value="">
+                        Task’s own (its [tag], else default)
+                        {defaultRunUsd !== null ? ` · default run cap $${defaultRunUsd.toFixed(2)}` : ''}
+                      </option>
                       {options.budgetProfiles.map((p) => (
                         <option key={p.name} value={p.name}>
                           {p.name}
