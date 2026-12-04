@@ -21,6 +21,7 @@ import { GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
+import { isDevAutoLoginEnabled } from '../../common/secrets.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
@@ -67,11 +68,11 @@ const DEFAULT_STOCK_TEMPLATE_ID = 'roster';
  * convenience only. Outside dev mode every installation id must be bound
  * to the calling org via the install flow. Same resolution as the web
  * tier's `isDevAutoLogin()`: MERGECREW_DEV_AUTO_LOGIN wins when set,
- * otherwise dev mode means NODE_ENV !== 'production'.
+ * otherwise dev mode means NODE_ENV !== 'production'. In production dev
+ * mode also needs the explicit override (see common/secrets.ts).
  */
 export function isDevMode(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.MERGECREW_DEV_AUTO_LOGIN ?? (env.NODE_ENV === 'production' ? 'false' : 'true');
-  return raw === 'true';
+  return isDevAutoLoginEnabled(env);
 }
 
 @Injectable()

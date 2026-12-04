@@ -76,11 +76,62 @@ export function findSecretProblems(env: Env = process.env): string[] {
 }
 
 /**
- * Throws in production when any secret is missing or a known default.
- * No-op outside production. Call once, before the Nest app is created.
+ * The only way to keep dev auto-login on with NODE_ENV=production. Separate
+ * from MERGECREW_ALLOW_INSECURE_DEFAULTS on purpose: auto-login signs every
+ * web visitor in, so it needs its own, explicit opt-in. Only the localhost
+ * trial stack (docker-compose.full.yml) sets it.
+ */
+export const DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE = 'MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION';
+
+/** MERGECREW_DEV_AUTO_LOGIN as configured: on when `true`, default on outside production. */
+function devAutoLoginRequested(env: Env): boolean {
+  const raw = env.MERGECREW_DEV_AUTO_LOGIN ?? (isProduction(env) ? 'false' : 'true');
+  return raw === 'true';
+}
+
+function devAutoLoginOverridden(env: Env): boolean {
+  return env[DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE] === 'true';
+}
+
+/**
+ * Whether dev mode (dev auto-login and its local-only shortcuts) is in
+ * effect. Mirrors the web tier. In production it never is unless the
+ * explicit override is set, even if the boot check was skipped.
+ */
+export function isDevAutoLoginEnabled(env: Env = process.env): boolean {
+  if (!devAutoLoginRequested(env)) return false;
+  return !isProduction(env) || devAutoLoginOverridden(env);
+}
+
+/**
+ * Throws in production when dev auto-login is requested without the
+ * explicit override. MERGECREW_ALLOW_INSECURE_DEFAULTS does not cover it.
+ */
+export function assertNoDevAutoLoginInProduction(env: Env = process.env): void {
+  if (!isProduction(env) || !devAutoLoginRequested(env)) return;
+  if (devAutoLoginOverridden(env)) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[api] WARNING: MERGECREW_DEV_AUTO_LOGIN=true with NODE_ENV=production and ${DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE}=true. ` +
+        'Only for a localhost trial stack.',
+    );
+    return;
+  }
+  throw new Error(
+    '[api] refusing to start in production with MERGECREW_DEV_AUTO_LOGIN=true: the web app would sign every ' +
+      'visitor in as the dev user. Set MERGECREW_DEV_AUTO_LOGIN=false (or remove it). A localhost-only trial stack ' +
+      `can set ${DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE}=true instead.`,
+  );
+}
+
+/**
+ * Throws in production when dev auto-login is on without its override, or
+ * when any secret is missing or a known default. No-op outside production.
+ * Call once, before the Nest app is created.
  */
 export function assertProductionSecrets(env: Env = process.env): void {
   if (!isProduction(env)) return;
+  assertNoDevAutoLoginInProduction(env);
   const problems = findSecretProblems(env);
   if (problems.length === 0) return;
   const msg = `[api] refusing to start in production with insecure secrets:\n  - ${problems.join(

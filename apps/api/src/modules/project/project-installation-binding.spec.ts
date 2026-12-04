@@ -153,7 +153,14 @@ describe('installation binding checks in ProjectService', () => {
     await expect(prod.svc.connectRepo('p', repoInput('manual'))).rejects.toBeInstanceOf(ForbiddenError);
     expect(prod.writes).toEqual([]);
 
+    // Auto-login alone is not dev mode in production.
     process.env.MERGECREW_DEV_AUTO_LOGIN = 'true';
+    const prodAutoLogin = makeService(ORG_A, bindings);
+    await expect(prodAutoLogin.svc.connectRepo('p', repoInput('manual'))).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+
+    process.env.NODE_ENV = 'development';
     const dev = makeService(ORG_A, bindings);
     await dev.svc.connectRepo('p', repoInput('manual'));
     expect(dev.tables()).toContain('connectedRepo');
@@ -353,7 +360,25 @@ describe('isDevMode', () => {
     expect(isDevMode({ NODE_ENV: 'production' })).toBe(false);
     expect(isDevMode({ NODE_ENV: 'development' })).toBe(true);
     expect(isDevMode({})).toBe(true);
-    expect(isDevMode({ NODE_ENV: 'production', MERGECREW_DEV_AUTO_LOGIN: 'true' })).toBe(true);
     expect(isDevMode({ NODE_ENV: 'development', MERGECREW_DEV_AUTO_LOGIN: 'false' })).toBe(false);
+  });
+
+  it('stays off in production unless the explicit override is set', () => {
+    expect(isDevMode({ NODE_ENV: 'production', MERGECREW_DEV_AUTO_LOGIN: 'true' })).toBe(false);
+    expect(
+      isDevMode({
+        NODE_ENV: 'production',
+        MERGECREW_DEV_AUTO_LOGIN: 'true',
+        MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION: 'true',
+      }),
+    ).toBe(true);
+    // The secrets escape hatch does not cover dev auto-login.
+    expect(
+      isDevMode({
+        NODE_ENV: 'production',
+        MERGECREW_DEV_AUTO_LOGIN: 'true',
+        MERGECREW_ALLOW_INSECURE_DEFAULTS: 'true',
+      }),
+    ).toBe(false);
   });
 });

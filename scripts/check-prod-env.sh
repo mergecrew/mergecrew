@@ -7,9 +7,9 @@
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
-# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key), and
+# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key),
 # RUNNER_SANDBOX=docker (or another container driver) when
-# RUNNER_IMAGE_VARIANT=slim.
+# RUNNER_IMAGE_VARIANT=slim, and MERGECREW_DEV_AUTO_LOGIN off.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -77,6 +77,16 @@ case "$image_variant" in
     ;;
   *) err "RUNNER_IMAGE_VARIANT must be empty or 'slim', got '$image_variant'." ;;
 esac
+
+# Dev auto-login signs every web visitor in as the dev user. The API and
+# web refuse to boot with it in production; fail here first so the
+# running stack is left as is.
+if [ "$(env_value MERGECREW_DEV_AUTO_LOGIN)" = "true" ]; then
+  err "MERGECREW_DEV_AUTO_LOGIN=true signs every visitor in as the dev user. Set MERGECREW_DEV_AUTO_LOGIN=false (or remove it)."
+fi
+if [ "$(env_value MERGECREW_DEMO_MODE)" = "1" ]; then
+  echo "WARNING: MERGECREW_DEMO_MODE=1: runs return canned output and the demo project accepts writes. Set it to 0 unless this is a demo instance." >&2
+fi
 
 if [ -n "$system_url" ] && [ -n "$migrate_url" ]; then
   if [ "$system_url" = "$migrate_url" ] || [ "$(url_user "$system_url")" = "$(url_user "$migrate_url")" ]; then

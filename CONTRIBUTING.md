@@ -16,7 +16,7 @@ The full local-dev path is documented in the [README](README.md#quick-start). Sh
 ```bash
 git clone git@github.com:mergecrew/mergecrew.git
 cd mergecrew
-cp .env.example .env
+cp .env.example .env    # then set MERGECREW_DEV_AUTO_LOGIN=true for local dev
 pnpm install
 pnpm compose:up         # Postgres + Redis via Docker
 pnpm db:migrate
