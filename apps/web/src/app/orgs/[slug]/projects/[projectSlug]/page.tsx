@@ -11,6 +11,7 @@ import type { PromoteRunSnapshot } from './settings/settings-actions';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { revalidatePath } from 'next/cache';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { SpendLimitBanner, type SpendLimitState } from '@/components/spend-limit-banner';
 import { RunNowDialog } from '@/components/run-now-dialog';
 import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
 import { statusView } from '@/lib/changeset-view';
@@ -69,7 +70,7 @@ export default async function ProjectOverview({
   const { slug, projectSlug } = await params;
   const session = await requireSession();
 
-  const [project, runsRes, changesetsRes, approvalsRes, schedule, orgOnboardingRes, digestRes, orgRes] =
+  const [project, runsRes, changesetsRes, approvalsRes, schedule, orgOnboardingRes, digestRes, orgRes, spendLimitRes] =
     await Promise.all([
       apiOr404<Project>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session }),
       safe(() =>
@@ -118,6 +119,8 @@ export default async function ProjectOverview({
           { session },
         ),
       ),
+      // Org monthly spend limit (#888): banner when it's reached.
+      safe(() => api<SpendLimitState>(`/v1/orgs/${slug}/spend-cap`, { session })),
     ]);
 
   const runs = runsRes?.items ?? [];
@@ -308,6 +311,8 @@ export default async function ProjectOverview({
             </div>
           </div>
         )}
+
+        <SpendLimitBanner slug={slug} spendLimit={spendLimitRes} />
 
         {runsPaused && !orgPaused && (
           <div className="border border-energy bg-energy-soft p-4" role="status">

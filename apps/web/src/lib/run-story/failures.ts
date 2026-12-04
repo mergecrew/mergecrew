@@ -50,9 +50,9 @@ const RULES: Rule[] = [
     fix: 'Raise the daily cap in the organization settings, or wait until the budget resets tomorrow.',
   },
   {
-    test: /^(org monthly cap|org_monthly_cap_exceeded)/i,
-    title: 'The organization reached its monthly spending cap.',
-    fix: 'Raise the monthly cap in the organization settings.',
+    test: /^(org_spend_limit_reached|org monthly cap|org_monthly_cap_exceeded)/i,
+    title: 'The organization reached its monthly spend limit.',
+    fix: 'An admin can raise or turn off the monthly spend limit in the organization settings. Otherwise it resets on the 1st (UTC).',
   },
   {
     test: /^clone_failed/,

@@ -132,7 +132,12 @@ describe('runOutcome', () => {
 describe('describeFailure', () => {
   it.each([
     ['org daily budget exhausted: spent $10.00 of $5.00', 'Stopped: daily spend budget reached'],
-    ['org monthly spend cap exhausted: spent $1 of $1', 'Stopped: monthly spend cap reached'],
+    ['org monthly spend cap exhausted: spent $1 of $1', 'Stopped: monthly spend limit reached'],
+    [
+      'org_spend_limit_reached: monthly spend limit reached, org spent $100.00 of $100.00 this month',
+      'Stopped: monthly spend limit reached',
+    ],
+    ['org_spend_limit_reached', 'Stopped: monthly spend limit reached'],
     ['run_budget_exhausted', 'Stopped: run budget reached'],
     ['tokens', 'Stopped: token limit reached'],
     ['step_iteration_budget_exhausted', 'Stopped: step limit reached'],

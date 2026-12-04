@@ -81,6 +81,14 @@ export interface RunCtx {
     decision: PolicyDecision,
     args: { skillName: string; input: unknown },
   ) => Promise<'approved' | 'rejected' | { pending: true; approvalId: string }>;
+  /**
+   * Checked before every model call. Return a reason to stop the step
+   * (outcome `budget_exhausted` with that reason), or null to go on. The
+   * runner uses it for the org's monthly spend limit (#888): other runs
+   * spend against that limit at the same time, so it can't be a budget
+   * fixed when the step starts.
+   */
+  beforeModelCall?: () => Promise<string | null>;
   recordModelTurn: (turn: {
     providerId: string;
     modelId: string;
@@ -268,6 +276,10 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
     if (state.iteration >= maxIters) {
       return { outcome: { kind: 'failed', reason: 'step_iteration_budget_exhausted' } };
+    }
+    const stopReason = ctx.beforeModelCall ? await ctx.beforeModelCall() : null;
+    if (stopReason) {
+      return { outcome: { kind: 'budget_exhausted', reason: stopReason } };
     }
 
     const need = ctx.capabilityFromAgent();

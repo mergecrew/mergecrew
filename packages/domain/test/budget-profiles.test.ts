@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyBudgetProfile,
+  budgetTokens,
   parseIntentBudgetTag,
   runBudgetReached,
   selectBudgetProfile,
@@ -133,5 +134,15 @@ describe('whole-run cap', () => {
     expect(clampBudgetForRun({ perStep: { usd: 1 }, runBudget: { usd: 4 }, prior: { tokens: 0, usd: 0.5 } })).toEqual({
       usd: 1,
     });
+  });
+});
+
+describe('budgetTokens', () => {
+  it('counts uncached input, cache writes and output; not cache reads', () => {
+    expect(budgetTokens({ inputTokens: 100, outputTokens: 50, cacheWriteTokens: 1_000 })).toBe(1_150);
+    expect(
+      budgetTokens({ inputTokens: 100, outputTokens: 50, cacheWriteTokens: 0, cacheReadTokens: 90_000 } as never),
+    ).toBe(150);
+    expect(budgetTokens({ inputTokens: 7, outputTokens: 3 })).toBe(10);
   });
 });

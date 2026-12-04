@@ -4,6 +4,9 @@ jest.mock('@mergecrew/db', () => ({
   withSystem: jest.fn(),
   getPrisma: jest.fn(),
   effectiveBaseBranch: jest.fn(),
+  DEFAULT_MONTHLY_SPEND_LIMIT_USD: 100,
+  orgSpendLimitStatus: jest.fn(async () => ({ reached: false })),
+  spendLimitReachedMessage: jest.fn(),
 }));
 jest.mock('@mergecrew/adapters-vcs', () => ({ getGitHubAppCredentials: jest.fn(() => null) }));
 
