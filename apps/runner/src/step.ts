@@ -34,6 +34,8 @@ import {
   DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   DEFAULT_DENIED_PATHS,
   DEFAULT_RISK_SENSITIVE_PATHS,
+  NO_AUTO_PROMOTE_CATEGORIES,
+  matchPathRule,
   ValidationError,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -867,8 +869,12 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
 
   const skills = new SkillExecutor({ policy: skillPolicy ?? undefined });
   skills.registerAll(stockSkills);
+  // Custom skills never replace a built-in skill or take a reserved name;
+  // the lifecycle validation refuses those, and this covers lifecycles
+  // stored before it did.
   for (const [name, def] of Object.entries(cfg.skills ?? {})) {
-    skills.register(buildHttpSkill(name, def));
+    const refused = skills.registerCustom(buildHttpSkill(name, def));
+    if (refused) logger.warn({ event: 'runner.custom_skill_refused', skill: name }, refused);
   }
 
   // Read the project's egress allowlist (#10) and dry-run flag (#284).
@@ -2380,8 +2386,17 @@ async function openPendingChangesetPrs(opts: {
       // matches one, flip the changeset straight to 'promoted' without
       // sitting in the manual approval gate. Errors here are non-fatal —
       // a failure leaves the changeset as 'pr_open' for the human gate.
-      // Skipped when the risk-score gate has surfaced this changeset.
+      // Skipped when the risk-score gate has surfaced this changeset, and
+      // always when it changes Mergecrew's own repo config (mergecrew.yaml):
+      // that waits for a human whatever the score.
       if (needsApproval) continue;
+      if (stats.some((s) => matchPathRule(s.path, { categories: NO_AUTO_PROMOTE_CATEGORIES }))) {
+        logger.info(
+          { changesetId: cs.id },
+          'auto-promote: changeset changes mergecrew repo config; leaving it on the manual gate',
+        );
+        continue;
+      }
       try {
         await applyAutoPromoteIfMatches({
           organizationId,

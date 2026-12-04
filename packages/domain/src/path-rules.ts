@@ -11,8 +11,8 @@ import type { GateReason } from './gates.js';
  *     commit them (hard block in the policy engine), and they are in the
  *     default blast-radius deny list, so a changeset touching one is never
  *     pushed.
- *   - `review`: CI, containers, infrastructure, database migrations, auth
- *     and billing code. Normal work, but a human approves an agent's write
+ *   - `review`: CI, containers, infrastructure, Mergecrew's own repo config
+ *     (`mergecrew.yaml`), database migrations, auth and billing code. Normal work, but a human approves an agent's write
  *     or commit before it goes through, and each hit raises the risk score
  *     (default `sensitivePaths`).
  *   - `risk`: lockfiles, config and SQL. Only raises the risk score.
@@ -21,7 +21,8 @@ import type { GateReason } from './gates.js';
  *   - `DEFAULT_DENIED_PATHS` → `projects.denied_paths` default (blast radius)
  *   - `DEFAULT_RISK_SENSITIVE_PATHS` → `projects.sensitive_paths` default (risk score)
  *   - the policy engine's built-in hard blocks and approval gates
- *   - `DEPLOY_SENSITIVE_CATEGORIES` → no auto-deploy for CI / container / infra edits
+ *   - `DEPLOY_SENSITIVE_CATEGORIES` → no auto-deploy for CI / container / infra /
+ *     agent-config edits
  *
  * Globs use picomatch with `dot: true` (repo-relative, `/` separators).
  * Project settings can still add to or relax the two stored lists; the
@@ -38,6 +39,7 @@ export type PathRuleCategory =
   | 'ci'
   | 'container'
   | 'infra'
+  | 'agent_config'
   | 'migrations'
   | 'auth'
   | 'billing'
@@ -111,6 +113,13 @@ export const PATH_RULES: readonly PathRule[] = [
   ].map(rule('review', 'container', 'sensitive_path')),
   // Infrastructure as code.
   ...['**/*.{tf,tfvars,hcl}', '**/*.tf.json', '**/Pulumi*.{yml,yaml}'].map(rule('review', 'infra', 'sensitive_path')),
+  // Mergecrew's own repo config. `mergecrew.yaml` sets the agents' setup
+  // commands, sandbox image, egress, custom skills, do-not-touch lists and
+  // human gates for every later run, so an agent never changes it without
+  // a human.
+  ...['**/mergecrew.{yml,yaml}', '**/.mergecrew.{yml,yaml}', '**/.mergecrew/**'].map(
+    rule('review', 'agent_config', 'sensitive_path'),
+  ),
   // Database migrations: reviewed, not forbidden, so engineers can ship them.
   ...['**/migrations/**', '**/db/migrate/**', '**/db/migration/**', '**/alembic/**'].map(
     rule('review', 'migrations', 'migration'),
@@ -140,7 +149,15 @@ export const DEFAULT_DENIED_PATHS: readonly string[] = globsAt('secret');
 export const DEFAULT_RISK_SENSITIVE_PATHS: readonly string[] = globsAt('review', 'risk');
 
 /** A changeset touching these categories is never auto-deployed. */
-export const DEPLOY_SENSITIVE_CATEGORIES: readonly PathRuleCategory[] = ['ci', 'container', 'infra'];
+export const DEPLOY_SENSITIVE_CATEGORIES: readonly PathRuleCategory[] = [
+  'ci',
+  'container',
+  'infra',
+  'agent_config',
+];
+
+/** A changeset touching these categories is never auto-promoted, whatever its risk score. */
+export const NO_AUTO_PROMOTE_CATEGORIES: readonly PathRuleCategory[] = ['agent_config'];
 
 const compiled = PATH_RULES.map((r) => ({ rule: r, match: picomatch(r.glob, { dot: true }) }));
 

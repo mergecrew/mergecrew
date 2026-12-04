@@ -949,7 +949,7 @@ function SkillForm({
 
   const submit = () => {
     if (mode === 'create' && !/^[a-z0-9_]+(\.[a-z0-9_]+)+$/.test(name)) {
-      alert('Skill name must be dotted lowercase, e.g. "tracker.list_issues".');
+      alert('Skill name must be dotted lowercase, e.g. "acme.list_issues".');
       return;
     }
     if (!description.trim()) {
@@ -986,7 +986,7 @@ function SkillForm({
     <div className="space-y-3">
       <label className="block text-sm">
         <span className="block text-zinc-600 dark:text-zinc-400">
-          Name (dotted lowercase, e.g. "tracker.list_issues"){mode === 'edit' && ' — read-only'}
+          Name (dotted lowercase, e.g. "acme.list_issues"){mode === 'edit' && ' — read-only'}
         </span>
         <input
           className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"

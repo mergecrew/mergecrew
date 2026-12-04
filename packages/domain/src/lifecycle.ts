@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { ProviderRef } from './capability.js';
 import { validatePathGlob } from './path-glob.js';
-import { DEFAULT_MAX_STEPS_PER_RUN, DEFAULT_MAX_TOOL_CALLS_PER_STEP } from './agent-tool-policy.js';
+import {
+  DEFAULT_MAX_STEPS_PER_RUN,
+  DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+  customSkillNameProblem,
+} from './agent-tool-policy.js';
 
 export const GateKind = z.enum(['auto', 'notify', 'require-approval']);
 export type GateKind = z.infer<typeof GateKind>;
@@ -323,8 +327,9 @@ const MergecrewConfigShape = z.object({
 
 /**
  * Cross-field checks: every agent a workflow or budget profile names
- * must exist (defined under `agents:` or built in), and profile names
- * must be usable as intent tags.
+ * must exist (defined under `agents:` or built in), profile names must
+ * be usable as intent tags, and custom skills can't take a built-in
+ * skill's name or a reserved prefix.
  */
 export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
   const known = new Set<string>([...Object.keys(cfg.agents ?? {}), ...BUILTIN_AGENT_REFS]);
@@ -340,6 +345,12 @@ export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
       }
     });
   });
+  for (const name of Object.keys(cfg.skills ?? {})) {
+    const problem = customSkillNameProblem(name);
+    if (problem) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['skills', name], message: problem });
+    }
+  }
   for (const [name, profile] of Object.entries(cfg.budgetProfiles ?? {})) {
     if (!BUDGET_PROFILE_NAME_RE.test(name)) {
       ctx.addIssue({

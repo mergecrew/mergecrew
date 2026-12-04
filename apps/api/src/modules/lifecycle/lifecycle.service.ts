@@ -9,6 +9,7 @@ import {
   AgentDefinition,
   CustomSkillDef,
   MergecrewConfig,
+  customSkillNameProblem,
   HumanGatesDef,
   NotFoundError,
   ValidationError,
@@ -155,8 +156,10 @@ export class LifecycleService {
 
   async upsertCustomSkill(projectSlug: string, name: string, def: unknown) {
     if (!/^[a-z0-9_]+(\.[a-z0-9_]+)+$/.test(name)) {
-      throw new ValidationError('skill name must be dotted lowercase (e.g. "tracker.list_issues")');
+      throw new ValidationError('skill name must be dotted lowercase (e.g. "acme.list_issues")');
     }
+    const nameProblem = customSkillNameProblem(name);
+    if (nameProblem) throw new ValidationError(nameProblem);
     return this.mutate(projectSlug, (cfg) => {
       const parsed = CustomSkillDef.parse(def);
       cfg.skills = { ...(cfg.skills ?? {}), [name]: parsed };
