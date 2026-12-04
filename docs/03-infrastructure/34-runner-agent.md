@@ -156,26 +156,33 @@ The settings pages compute the badge from the runner's last check-in: **online**
 
 ## Protocol (for debugging)
 
-### Job-lifecycle endpoints (#766)
+### Job endpoints
 
-Authenticated with `Authorization: Bearer <agent-token>`.
+| Endpoint                         | Auth                   | Purpose                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/runner-agent/hello`    | `Bearer <agent-token>` | Checks the token; returns the agent and org names.                                                                                                                                                                                                                                                                                       |
+| `POST /v1/runner-agent/poll`     | `Bearer <agent-token>` | Long-poll the org's job queue (`runner-agent:queue:<orgId>`). Returns `{kind:'idle'}` after `timeout=<sec>` (max 30) or `{kind:'job', ...payload}` on hit. The agent that receives a job is recorded as the step's claimant; only it may then poll or answer that step's sandbox ops. Per-step agents receive only their own step's job. |
+| `POST /v1/runner-agent/exchange` | none (the code)        | Body `{code}`. Trades a per-step agent's one-time `mcx_…` code for its `mca_…` token. Works once, and only within 15 minutes of the launch.                                                                                                                                                                                              |
 
-| Endpoint                                       | Purpose                                                                                                                            |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/runner-agent/poll`                   | Long-poll the org's job queue (`runner-agent:queue:<orgId>`). Returns `{kind:'idle'}` after `timeout=<sec>` (max 30) or `{kind:'job', ...payload}` on hit. |
-| `POST /v1/runner-agent/heartbeat`              | `{stepId}` body. Bumps `agent_steps.heartbeat_at`. The orchestrator's heartbeat sweeper considers a step live so long as this advances within its staleness threshold. |
-| `POST /v1/runner-agent/steps/:stepId/events`   | `{type, payload}`. v1 stores into the audit log; v1.1 (#782) will route into the Eventlog with `dailyRunId`/`workflowRunId` scope so the timeline picks events up live. |
-| `POST /v1/runner-agent/steps/:stepId/outcome`  | `{kind: 'completed' | 'failed' | 'cancelled', reason?, output?}`. Closes the step and enqueues an `orchestrator.step-reply` job so the workflow advances. |
+The agent never reports step progress or outcomes: the supervisor runs the step and records its result. The agent only executes sandbox ops.
+
+### Per-step agents (GitHub Actions, Fargate BYO)
+
+For the `github_actions` and `fargate_byo` profiles the supervisor launches an agent for one step. That agent is given a one-time exchange code, not a token; it redeems the code at startup. The resulting token:
+
+- acts only on its step (job poll, sandbox ops);
+- expires after the remote step budget (`RUNNER_REMOTE_STEP_MAX_MS`, default 60 minutes) plus 5 minutes;
+- stops working as soon as the step ends, and is revoked by the supervisor when it does.
 
 ### Sandbox-op mediator (V2.ag / ADR-0009 step 2)
 
 Three endpoints, **two auth modes**: the supervisor uses the shared `MERGECREW_INTERNAL_TOKEN` for dispatch; the agent uses its bearer token for poll + result.
 
-| Endpoint                                                       | Auth                    | Purpose                                                                                                                                 |
-| -------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/runner-agent/sandbox-ops/:stepId/:op`                | `Bearer $INTERNAL_TOKEN`| Supervisor's `HttpSandboxDriver` calls this per op. Server generates `opId`, LPUSHes `{opId, op, args}` to `runner-agent:sandbox-ops:<stepId>`, BRPOPs `runner-agent:sandbox-results:<stepId>:<opId>` (max 15min), returns the agent's result envelope verbatim. |
-| `POST /v1/runner-agent/sandbox-ops-poll`                       | `Bearer <agent-token>`  | Body `{stepId, timeoutSec?}` (default 30s, capped at 30s). BRPOPs the per-step ops list. Returns `{kind:'idle'}` or `{kind:'op', opId, op, args}`. Validates the step belongs to the agent's org. |
-| `POST /v1/runner-agent/sandbox-ops/:stepId/:opId/result`       | `Bearer <agent-token>`  | Body `{ok: bool, result?, error?}`. LPUSHes the envelope onto the result list, unblocking the supervisor's BRPOP. Sets a 1h TTL on the key. |
+| Endpoint                                                 | Auth                     | Purpose                                                                                                                                                                                                                                                          |
+| -------------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/runner-agent/sandbox-ops/:stepId/:op`          | `Bearer $INTERNAL_TOKEN` | Supervisor's `HttpSandboxDriver` calls this per op. Server generates `opId`, LPUSHes `{opId, op, args}` to `runner-agent:sandbox-ops:<stepId>`, BRPOPs `runner-agent:sandbox-results:<stepId>:<opId>` (max 15min), returns the agent's result envelope verbatim. |
+| `POST /v1/runner-agent/sandbox-ops-poll`                 | `Bearer <agent-token>`   | Body `{stepId, timeoutSec?}` (default 30s, capped at 30s). BRPOPs the per-step ops list. Returns `{kind:'idle'}` or `{kind:'op', opId, op, args}`. Only the agent that claimed the step (or the per-step agent bound to it) may call it.                         |
+| `POST /v1/runner-agent/sandbox-ops/:stepId/:opId/result` | `Bearer <agent-token>`   | Body `{ok: bool, result?, error?}`. LPUSHes the envelope onto the result list, unblocking the supervisor's BRPOP. Sets a 1h TTL on the key. Same claimant rule as the poll.                                                                                      |
 
 Why two queues per step (ops + per-op result) instead of one shared channel: results are correlated by `opId`, and the supervisor needs to wait on **its specific** dispatch, not whichever ops finish first. A per-`opId` result list gives BRPOP exactly one thing to wake on.
 

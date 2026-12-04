@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, NotFoundException, RequestTimeoutException } from '@nestjs/common';
+import { Injectable, RequestTimeoutException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { blockingOrTooMany, longPollScope } from './runner-agent.service.js';
@@ -135,22 +135,5 @@ export class SandboxOpsService {
     // but defends against stranded keys in failure modes the BRPOP
     // doesn't naturally clean up.
     await redis.expire(key, 60 * 60);
-  }
-
-  /**
-   * Validate that a stepId belongs to the agent's org. Used by both
-   * agent-side endpoints (poll + postResult) so a compromised agent
-   * token can't snoop another org's sandbox ops.
-   */
-  async assertStepBelongsToOrg(stepId: string, organizationId: string): Promise<void> {
-    const step = await this.prisma.withTenant(organizationId, (tx) =>
-      tx.agentStep.findUnique({
-        where: { id: stepId },
-        select: { organizationId: true },
-      }),
-    );
-    if (!step || step.organizationId !== organizationId) {
-      throw new NotFoundException();
-    }
   }
 }

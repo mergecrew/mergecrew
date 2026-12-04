@@ -15,14 +15,14 @@ Working end-to-end as of V2.ag (#772). Same architecture as the `agent` and `far
 ## What happens on dispatch
 
 1. The orchestrator routes the step to the supervisor's queue with a `github-actions` executor marker, and LPUSHes a claim onto the org's agent queue.
-2. The supervisor mints a fresh per-step `mca_<orgSlug>_…` agent token (token is stored only as sha256 hash; see [ADR-0004](../adrs/0004-runner-agent-token-storage.md)).
+2. The supervisor creates a per-step agent and a one-time exchange code `mcx_<orgSlug>_…` for it (stored only as a sha256 hash; see [ADR-0004](../adrs/0004-runner-agent-token-storage.md)).
 3. The supervisor decrypts the user-supplied GitHub PAT and POSTs to `/repos/{owner}/{repo}/actions/workflows/{file}/dispatches` with three inputs:
    - `mergecrewStepId`
    - `mergecrewAgentToken`
    - `mergecrewApiUrl`
 4. The workflow runs `mergecrew/runner-agent --token "$INPUT_MERGECREW_AGENT_TOKEN" --api-url "$INPUT_MERGECREW_API_URL" ...`.
-5. The agent inside the GHA runner `/poll`s the claim, switches to sandbox-ops mode, and serves shell ops back to the supervisor.
-6. When `runStep` finishes, the supervisor pushes a `step-done` sentinel; the agent exits, the workflow run completes.
+5. The agent redeems the code once for a token bound to this step, `/poll`s the step's claim, switches to sandbox-ops mode, and serves shell ops back to the supervisor.
+6. When `runStep` finishes, the supervisor pushes a `step-done` sentinel and revokes the token; the agent exits, the workflow run completes.
 
 ## Configuration
 
@@ -51,7 +51,7 @@ on:
         required: true
         type: string
       mergecrewAgentToken:
-        description: One-shot agent bearer token.
+        description: One-time code the agent exchanges for its step token.
         required: true
         type: string
       mergecrewApiUrl:
@@ -65,12 +65,15 @@ jobs:
     timeout-minutes: 30   # tune for your step durations
     steps:
       - name: Run mergecrew/runner-agent
+        # Pass inputs through env, never inline in `run:`, so they don't
+        # appear in the rendered script.
         env:
           MERGECREW_AGENT_TOKEN: ${{ inputs.mergecrewAgentToken }}
           MERGECREW_API_URL: ${{ inputs.mergecrewApiUrl }}
           MERGECREW_AGENT_NAME: gha-${{ inputs.mergecrewStepId }}
           MERGECREW_AGENT_DRIVER: process
         run: |
+          echo "::add-mask::$MERGECREW_AGENT_TOKEN"
           docker run --rm \
             -e MERGECREW_AGENT_TOKEN \
             -e MERGECREW_API_URL \
@@ -86,11 +89,12 @@ Notes:
 
 ## Trust posture
 
-| Surface                                | Lifetime / blast radius                                          |
-| -------------------------------------- | ---------------------------------------------------------------- |
-| GitHub PAT (envelope-encrypted on the deployment) | Whatever scopes you granted, until you rotate. Stored only as `runner_profiles.github_token_ciphertext` — same chokepoint as project secrets, Slack webhooks, etc. |
-| Agent token (mca_<orgSlug>_…) in workflow inputs | Per-step ephemeral. The token is only usable while the agent is alive (seconds → minutes); after the step's outcome posts, the token is effectively spent against an absent peer. |
-| GitHub Actions run logs                | Inputs to `workflow_dispatch` ARE visible in the Actions UI to users with read access to the repo. The agent token leaks if the workflow logs are public. **Mitigation**: keep the repo private; rotate the PAT if compromised. A future PR can route the token through a repo Secret rotated per-dispatch via the Secrets API. |
+| Surface                                                   | Lifetime / blast radius                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub PAT (envelope-encrypted on the deployment)         | Whatever scopes you granted, until you rotate. Stored only as `runner_profiles.github_token_ciphertext` — same chokepoint as project secrets, Slack webhooks, etc.                                                                                                                                                |
+| One-time code (mcx*<orgSlug>*…) in workflow inputs        | Redeemed once by the agent at startup, and only within 15 minutes of dispatch. After that it can't be used.                                                                                                                                                                                                       |
+| Agent token (mca*<orgSlug>*…) the agent gets for the code | Never in workflow inputs or logs. Acts only on its step, expires with the step budget (`RUNNER_REMOTE_STEP_MAX_MS` + 5 min), stops working when the step ends, and is revoked by the supervisor.                                                                                                                  |
+| GitHub Actions run logs                                   | Inputs to `workflow_dispatch` are visible in the Actions UI to users with read access to the repo. Between dispatch and agent start the code is still unredeemed, so keep the runner workflow in a repo whose Actions runs only trusted people can read. The example workflow also masks the code in the job log. |
 
 ## Cost
 
