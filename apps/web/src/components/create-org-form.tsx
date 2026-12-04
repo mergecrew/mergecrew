@@ -2,7 +2,9 @@
 
 import { useState, useTransition } from 'react';
 import { Button } from './ui';
-import { slugify } from '@/lib/slugify';
+import { FormError } from './form-error';
+import { slugify, slugifyDraft, slugProblem } from '@/lib/slugify';
+import type { ActionResult } from '@/lib/action-result';
 
 /**
  * Shared create-org form (#412-style flow). Used on `/` (zero-orgs
@@ -11,22 +13,39 @@ import { slugify } from '@/lib/slugify';
  * user touches the slug input — matches GitHub/Vercel/Linear's "I
  * intended this slug" pattern so a typed slug can't get clobbered
  * by a later name edit.
+ *
+ * The slug field keeps a trailing dash while typing and is normalized
+ * on blur and submit. Reserved or malformed slugs are flagged before
+ * submit; a taken slug comes back from the action and shows inline.
  */
 export function CreateOrgForm({
   action,
   submitLabel = 'Create organization',
 }: {
-  action: (formData: FormData) => Promise<void>;
+  action: (formData: FormData) => Promise<ActionResult>;
   submitLabel?: string;
 }) {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  const finalSlug = slugify(slug);
+  const slugIssue = slug ? slugProblem('org', finalSlug) : null;
 
   return (
     <form
-      action={(fd) => startTransition(() => action(fd))}
+      action={(fd) => {
+        fd.set('slug', finalSlug);
+        setSlug(finalSlug);
+        setError(null);
+        startTransition(async () => {
+          // On success the action redirects; only failures come back.
+          const r = await action(fd);
+          if (r && !r.ok) setError(r.error);
+        });
+      }}
       className="space-y-4"
     >
       <label className="block text-sm">
@@ -39,6 +58,7 @@ export function CreateOrgForm({
           onChange={(e) => {
             const v = e.target.value;
             setName(v);
+            setError(null);
             if (!slugTouched) setSlug(slugify(v));
           }}
           placeholder="Acme Co."
@@ -52,13 +72,21 @@ export function CreateOrgForm({
           required
           value={slug}
           onChange={(e) => {
-            setSlug(slugify(e.target.value));
+            setSlug(slugifyDraft(e.target.value));
             setSlugTouched(true);
+            setError(null);
           }}
+          onBlur={() => setSlug(finalSlug)}
+          aria-invalid={slugIssue ? true : undefined}
+          aria-describedby="org-slug-hint"
           className="mt-1 block w-full rounded border px-3 py-2 bg-transparent font-mono"
         />
-        <p className="mt-1 text-xs text-muted">
-          Used in URLs: <code className="font-mono">/orgs/{slug || 'your-slug'}</code>. Edit to override.
+        <p id="org-slug-hint" className={slugIssue ? 'mt-1 text-xs text-energy-deep' : 'mt-1 text-xs text-muted'}>
+          {slugIssue ?? (
+            <>
+              Used in URLs: <code className="font-mono">/orgs/{finalSlug || 'your-slug'}</code>. Edit to override.
+            </>
+          )}
         </p>
       </label>
       <label className="flex items-start gap-3 text-sm">
@@ -78,11 +106,12 @@ export function CreateOrgForm({
           </span>
         </span>
       </label>
+      <FormError message={error} />
       <div className="flex justify-end">
         <Button
           variant="primary"
           type="submit"
-          disabled={pending || !name.trim() || !slug.trim()}
+          disabled={pending || !name.trim() || !finalSlug || Boolean(slugIssue)}
         >
           {pending ? 'Creating…' : submitLabel}
         </Button>

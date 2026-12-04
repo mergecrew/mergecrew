@@ -1,6 +1,4 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
-import { revalidatePath } from 'next/cache';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Label, PageHead } from '@/components/ui';
@@ -16,6 +14,8 @@ import {
   PromotionStrategyForm,
   type PromotionStrategy,
 } from '../projects/[projectSlug]/settings/promotion-strategy-form';
+import { addLlmProviderAction, createFirstProjectAction, createSeedGoalAndRunAction } from './actions';
+
 type StepKey =
   | 'llm_provider'
   | 'runner_profile'
@@ -83,93 +83,6 @@ async function safe<T>(fn: () => Promise<T>): Promise<T | null> {
   } catch {
     return null;
   }
-}
-
-async function addLlmProviderAction(formData: FormData) {
-  'use server';
-  const slug = String(formData.get('slug') ?? '');
-  const kind = String(formData.get('kind') ?? '') as
-    | 'anthropic'
-    | 'openai'
-    | 'bedrock'
-    | 'ollama';
-  const field = (k: string) => String(formData.get(k) ?? '').trim();
-  const apiKey = field('apiKey');
-  const endpoint = field('endpoint');
-  const awsAccessKeyId = field('awsAccessKeyId');
-  const awsSecretAccessKey = field('awsSecretAccessKey');
-  const awsRegion = field('awsRegion');
-  if (!slug || !kind) return;
-  // Ollama: the endpoint URL is the credential. Bedrock: the tenant's own
-  // AWS access key ID + secret + region. Others: an API key.
-  if (kind === 'ollama' && !endpoint) return;
-  if (kind === 'bedrock' && (!awsAccessKeyId || !awsSecretAccessKey || !awsRegion)) return;
-  if ((kind === 'anthropic' || kind === 'openai') && !apiKey) return;
-  const session = await requireSession();
-  await api(`/v1/orgs/${slug}/llm/providers`, {
-    method: 'POST',
-    body: JSON.stringify({
-      kind,
-      label: kind === 'ollama' ? 'Ollama' : `${kind} (added via wizard)`,
-      ...(kind === 'bedrock'
-        ? { awsAccessKeyId, awsSecretAccessKey, awsRegion }
-        : kind === 'ollama'
-          ? { endpoint }
-          : { apiKey }),
-    }),
-    session,
-  }).catch(() => undefined);
-  revalidatePath(`/orgs/${slug}/onboarding`);
-}
-
-async function createFirstProjectAction(formData: FormData) {
-  'use server';
-  const slug = String(formData.get('orgSlug') ?? '');
-  const name = String(formData.get('name') ?? '').trim();
-  const projectSlug = String(formData.get('slug') ?? '').trim();
-  if (!slug || !name || !projectSlug) return;
-  const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects`, {
-    method: 'POST',
-    body: JSON.stringify({ name, slug: projectSlug }),
-    session,
-  }).catch(() => undefined);
-  // Stay on the wizard — next step expands inline after revalidation.
-  revalidatePath(`/orgs/${slug}/onboarding`);
-}
-
-// Seed-goal capture (#493). Final wizard step: short free-form
-// description of what mergecrew should work on first. Persisted as a
-// queued IntentInboxItem so the planner picks it up on the next run
-// (see `synthesizeAgentInput` in apps/runner/src/step.ts) and produces
-// a real plan instead of asking the LLM "what would you like me to
-// do?". A "Save and run" click also fires the manual run so the
-// operator sees output immediately; we redirect to the run-detail
-// page so the timeline streams in front of them.
-async function createSeedGoalAndRunAction(formData: FormData) {
-  'use server';
-  const slug = String(formData.get('orgSlug') ?? '');
-  const projectSlug = String(formData.get('projectSlug') ?? '').trim();
-  const goal = String(formData.get('goal') ?? '').trim();
-  if (!slug || !projectSlug || !goal) return;
-  const session = await requireSession();
-  const created = await api<{ id?: string }>(`/v1/orgs/${slug}/projects/${projectSlug}/intent-inbox`, {
-    method: 'POST',
-    body: JSON.stringify({ body: goal }),
-    session,
-  }).catch(() => null);
-  const r = await api<{ runId: string }>(
-    `/v1/orgs/${slug}/projects/${projectSlug}/runs`,
-    {
-      method: 'POST',
-      body: JSON.stringify(created?.id ? { intentId: created.id } : {}),
-      session,
-    },
-  ).catch(() => null);
-  if (r?.runId) {
-    redirect(`/orgs/${slug}/projects/${projectSlug}/runs/${r.runId}`);
-  }
-  redirect(`/orgs/${slug}/projects/${projectSlug}`);
 }
 
 export default async function OnboardingPage({

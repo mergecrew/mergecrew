@@ -149,11 +149,8 @@ export function PromotionStrategyForm({
     }
     // single_env + deferred submit `{kind}` only — no fields to carry.
     startTransition(async () => {
-      try {
-        await upsertPromotionStrategyAction(slug, projectSlug, payload);
-      } catch (err: any) {
-        setError(String(err?.message ?? err));
-      }
+      const r = await upsertPromotionStrategyAction(slug, projectSlug, payload);
+      if (!r.ok) setError(r.error);
     });
   };
 
@@ -302,7 +299,7 @@ export function PromotionStrategyForm({
       </div>
 
       {error && (
-        <div className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
+        <div role="alert" className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
           {error}
         </div>
       )}

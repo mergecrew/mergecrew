@@ -5,19 +5,27 @@ import { Card } from '@/components/ui';
 import { CreateProjectForm } from '@/components/onboarding/create-project-form';
 import { ContinueSetupBanner } from '@/components/onboarding/continue-setup-banner';
 import { safeReturnTo } from '@/lib/return-to';
+import { slugify, slugProblem } from '@/lib/slugify';
+import { actionFailure, type ActionResult } from '@/lib/action-result';
 
-async function createAction(formData: FormData) {
+async function createAction(formData: FormData): Promise<ActionResult> {
   'use server';
   const slug = String(formData.get('orgSlug') ?? '');
   const name = String(formData.get('name') ?? '').trim();
-  const projectSlug = String(formData.get('slug') ?? '').trim();
-  if (!name || !projectSlug) return;
+  const projectSlug = slugify(String(formData.get('slug') ?? ''));
+  if (!name) return { ok: false, error: 'Enter a project name.' };
+  const problem = slugProblem('project', projectSlug);
+  if (problem) return { ok: false, error: problem };
   const session = await requireSession();
-  await api(`/v1/orgs/${slug}/projects`, {
-    method: 'POST',
-    body: JSON.stringify({ name, slug: projectSlug }),
-    session,
-  });
+  try {
+    await api(`/v1/orgs/${slug}/projects`, {
+      method: 'POST',
+      body: JSON.stringify({ name, slug: projectSlug }),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't create the project. Try again in a moment.");
+  }
   // Came from the setup wizard: go back so the next step (connect a
   // repo) opens inline instead of dropping the operator on the project page.
   const returnTo = safeReturnTo(formData.get('returnTo'), slug);

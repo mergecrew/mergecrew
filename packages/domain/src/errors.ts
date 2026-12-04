@@ -38,6 +38,14 @@ export class ValidationError extends MergecrewError {
   }
 }
 
+/** The request clashes with existing state, e.g. a slug that's already taken. */
+export class ConflictError extends MergecrewError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super('CONFLICT', message, details, 409);
+    this.name = 'ConflictError';
+  }
+}
+
 export class GateRequiredError extends MergecrewError {
   constructor(reason: string, requiredRole?: string) {
     super('GATE_REQUIRED', `gate required: ${reason}`, { reason, requiredRole }, 409);

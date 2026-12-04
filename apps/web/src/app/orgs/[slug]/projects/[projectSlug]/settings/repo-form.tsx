@@ -84,30 +84,24 @@ export function RepoForm({
       return;
     }
     startTransition(async () => {
-      try {
-        await connectRepoAction(slug, projectSlug, {
-          repoFullName: repoFullName.trim(),
-          defaultBranch: defaultBranch.trim() || 'main',
-          installationId: installationId.trim() || 'manual',
-          repoId: repoId.trim() || repoFullName.trim(),
-          // Empty string here collapses server-side to null and coalesces
-          // back to defaultBranch on read — trunk-based teams stay untouched.
-          basePrBranch: basePrBranch.trim() || null,
-        });
-      } catch (e: any) {
-        setError(String(e?.message ?? e));
-      }
+      const r = await connectRepoAction(slug, projectSlug, {
+        repoFullName: repoFullName.trim(),
+        defaultBranch: defaultBranch.trim() || 'main',
+        installationId: installationId.trim() || 'manual',
+        repoId: repoId.trim() || repoFullName.trim(),
+        // Empty string here collapses server-side to null and coalesces
+        // back to defaultBranch on read — trunk-based teams stay untouched.
+        basePrBranch: basePrBranch.trim() || null,
+      });
+      if (!r.ok) setError(r.error);
     });
   };
 
   const onDisconnect = () => {
     setError(null);
     startTransition(async () => {
-      try {
-        await disconnectRepoAction(slug, projectSlug);
-      } catch (e: any) {
-        setError(String(e?.message ?? e));
-      }
+      const r = await disconnectRepoAction(slug, projectSlug);
+      if (!r.ok) setError(r.error);
     });
   };
 
@@ -276,7 +270,7 @@ export function RepoForm({
       </div>
 
       {error && (
-        <div className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
+        <div role="alert" className="border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep">
           {error}
         </div>
       )}

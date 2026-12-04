@@ -3,6 +3,8 @@
 import { redirect } from 'next/navigation';
 import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
+import { slugify, slugProblem } from '@/lib/slugify';
+import { actionFailure, type ActionResult } from '@/lib/action-result';
 
 /**
  * Create-org server action shared by the first-time landing on `/`
@@ -16,27 +18,38 @@ import { requireSession } from '@/lib/session';
  * box sends `includeDemo`. When it was ticked and the API seeded one,
  * land in it; otherwise land on the org home, whose empty state walks
  * through setting up the first project (and can still add the demo).
+ *
+ * Failures (a taken or reserved slug, a missing name) come back as
+ * `{ ok: false, error }` so the form shows them inline.
  */
-export async function createOrgAction(formData: FormData): Promise<void> {
+export async function createOrgAction(formData: FormData): Promise<ActionResult> {
   const name = String(formData.get('name') ?? '').trim();
-  const slug = String(formData.get('slug') ?? '').trim();
+  const slug = slugify(String(formData.get('slug') ?? ''));
   const includeDemo = formData.get('includeDemo') === '1';
-  if (!name || !slug) return;
+  if (!name) return { ok: false, error: 'Enter an organization name.' };
+  const problem = slugProblem('org', slug);
+  if (problem) return { ok: false, error: problem };
   const session = await requireSession();
-  await api(`/v1/orgs`, {
-    method: 'POST',
-    body: JSON.stringify({ name, slug, includeDemo }),
-    session,
-  });
+  let created: { slug: string };
+  try {
+    created = await api<{ slug: string }>(`/v1/orgs`, {
+      method: 'POST',
+      body: JSON.stringify({ name, slug, includeDemo }),
+      session,
+    });
+  } catch (e) {
+    return actionFailure(e, "Couldn't create the organization. Try again in a moment.");
+  }
+  const orgSlug = created?.slug ?? slug;
   if (includeDemo) {
     const projects = await api<{ items: Array<{ slug: string; demo: boolean }> }>(
-      `/v1/orgs/${slug}/projects`,
+      `/v1/orgs/${orgSlug}/projects`,
       { session },
     ).catch(() => ({ items: [] as Array<{ slug: string; demo: boolean }> }));
     const demo = projects.items.find((p) => p.demo);
     if (demo) {
-      redirect(`/orgs/${slug}/projects/${demo.slug}`);
+      redirect(`/orgs/${orgSlug}/projects/${demo.slug}`);
     }
   }
-  redirect(`/orgs/${slug}`);
+  redirect(`/orgs/${orgSlug}`);
 }
