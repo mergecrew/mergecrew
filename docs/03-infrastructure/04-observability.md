@@ -15,7 +15,7 @@ Returns 200 with `{"status":"ok","checks":{...}}` when every check passes. Retur
 
 ### `/metrics` shape
 
-Standard Prometheus text-format exposition (`text/plain; version=0.0.4`). Every Mergecrew-emitted metric is prefixed with `mergecrew_`; default node metrics (event loop lag, RSS, GC, process CPU) come straight from `prom-client` and follow its naming.
+Standard Prometheus text-format exposition (`text/plain; version=0.0.4`). Every Mergecrew-emitted metric is prefixed with `mergecrew_`; default node metrics (event loop lag, RSS, GC, process CPU) come straight from the Prometheus Node client (`@prometheus-io/client`, formerly `prom-client`) and follow its naming.
 
 ## Metrics emitted by Mergecrew
 

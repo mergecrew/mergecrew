@@ -1,10 +1,10 @@
 import http from 'node:http';
-import client, { type Gauge } from 'prom-client';
+import client, { type Gauge } from '@prometheus-io/client';
 import type { Redis as IORedis } from 'ioredis';
 import type { Logger } from 'pino';
 
 // Orchestrator-side observability surface (#224). Mirrors the api's
-// prom-client registry so a single Prometheus scrape job can hit both
+// metrics registry so a single Prometheus scrape job can hit both
 // services and split them on the `service` label.
 
 export const registry = new client.Registry();

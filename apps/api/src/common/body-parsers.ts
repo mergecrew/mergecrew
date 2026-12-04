@@ -1,10 +1,9 @@
 import { RequestMethod, type MiddlewareConsumer } from '@nestjs/common';
-import express, {
-  type NextFunction,
-  type Request,
-  type RequestHandler,
-  type Response,
-} from 'express';
+// body-parser 1.x directly: it is exactly what express 4's `express.json()` /
+// `express.raw()` wrapped. Express 5 (Nest's own) bundles body-parser 2, which
+// no longer sets `req.body` to `{}` for requests without a body.
+import bodyParser from 'body-parser';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 export const WEBHOOK_ROUTES = 'v1/webhooks/*path';
 
@@ -56,10 +55,12 @@ function reportingClientErrors(parser: RequestHandler): RequestHandler {
  */
 export function applyBodyParsers(consumer: MiddlewareConsumer): void {
   consumer
-    .apply(reportingClientErrors(express.json({ limit: '5mb' })))
+    .apply(reportingClientErrors(bodyParser.json({ limit: '5mb' }) as RequestHandler))
     .exclude({ path: WEBHOOK_ROUTES, method: RequestMethod.ALL })
     .forRoutes('*');
   consumer
-    .apply(reportingClientErrors(express.raw({ type: () => true, limit: '5mb' })))
+    .apply(
+      reportingClientErrors(bodyParser.raw({ type: () => true, limit: '5mb' }) as RequestHandler),
+    )
     .forRoutes({ path: WEBHOOK_ROUTES, method: RequestMethod.ALL });
 }

@@ -1,4 +1,4 @@
-import client, { type Histogram, type Counter, type Gauge } from 'prom-client';
+import client, { type Histogram, type Counter, type Gauge } from '@prometheus-io/client';
 
 // Single process-wide registry. `collectDefaultMetrics` wires the standard
 // node + process metrics (event loop lag, RSS, heap, GC, etc.) so operators
