@@ -8,6 +8,7 @@ import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import { ProviderUnavailableError } from '@mergecrew/domain';
 import { createSafeFetch } from '@mergecrew/net';
 import { applyPromptCaching } from './prompt-cache.js';
+import { defaultMaxTokens, modelSpec, type ModelSpec } from './model-catalog.js';
 
 /** Explicit, tenant-owned AWS credentials for a Bedrock provider. */
 export interface AwsProviderCredentials {
@@ -168,7 +169,7 @@ export function buildChatModel(
         return new Anthropic({
           apiKey: cfg.apiKey,
           model: modelId,
-          maxTokens: adaptiveMaxTokens(opts.maxTokens),
+          maxTokens: adaptiveMaxTokens(opts.maxTokens ?? defaultMaxTokens('anthropic', modelId)),
           thinking: { type: 'adaptive' } as any,
         });
       }
@@ -176,7 +177,7 @@ export function buildChatModel(
         apiKey: cfg.apiKey,
         model: modelId,
         temperature: opts.temperature ?? 0.2,
-        maxTokens: opts.maxTokens ?? 4096,
+        maxTokens: opts.maxTokens ?? defaultMaxTokens('anthropic', modelId),
         ...(opts.thinkingBudgetTokens
           ? { thinking: { type: 'enabled', budget_tokens: opts.thinkingBudgetTokens } as any }
           : {}),
@@ -196,7 +197,7 @@ export function buildChatModel(
         return new ChatOpenAI({
           apiKey: cfg.apiKey,
           model: modelId,
-          maxTokens: adaptiveMaxTokens(opts.maxTokens),
+          maxTokens: adaptiveMaxTokens(opts.maxTokens ?? defaultMaxTokens('openai', modelId)),
           useResponsesApi: true,
           zdrEnabled: true,
           modelKwargs: { include: ['reasoning.encrypted_content'] },
@@ -206,19 +207,20 @@ export function buildChatModel(
         apiKey: cfg.apiKey,
         model: modelId,
         temperature: opts.temperature ?? 0.2,
-        maxTokens: opts.maxTokens ?? 4096,
+        maxTokens: opts.maxTokens ?? defaultMaxTokens('openai', modelId),
       });
     case 'bedrock': {
       const { region, credentials } = requireBedrockAuth(cfg);
       // Converse sends no thinking config, which these models run as adaptive.
       const adaptive = isAdaptiveThinkingClaude(modelId);
+      const maxTokens = opts.maxTokens ?? defaultMaxTokens('bedrock', modelId);
       return new ChatBedrockConverse({
         region,
         credentials,
         model: modelId,
         ...(adaptive
-          ? { maxTokens: adaptiveMaxTokens(opts.maxTokens) }
-          : { temperature: opts.temperature ?? 0.2, maxTokens: opts.maxTokens ?? 4096 }),
+          ? { maxTokens: adaptiveMaxTokens(maxTokens) }
+          : { temperature: opts.temperature ?? 0.2, maxTokens }),
       });
     }
     case 'ollama':
@@ -265,9 +267,28 @@ export function buildEmbeddingsModel(
 }
 
 /**
+ * Routing capabilities of a catalogued model (`model-catalog.ts`).
+ * `longContext` is the router's coarse bucket: 1M for 1M-token models,
+ * otherwise 200K.
+ */
+function capabilityFromSpec(spec: ModelSpec, extra: ModelCapability = {}): ModelCapability {
+  const thinks = spec.thinking !== 'none';
+  return {
+    tools: true,
+    parallelTools: true,
+    vision: spec.vision,
+    thinking: thinks,
+    ...(spec.thinking === 'adaptive-only' || spec.thinking === 'adaptive' ? { reasoning: true } : {}),
+    longContext: spec.contextWindow >= 1_000_000 ? 1_000_000 : 200_000,
+    ...extra,
+  };
+}
+
+/**
  * Capabilities are declared by the provider config (stored in the DB) or
- * inferred from a small built-in catalog. Used by the CapabilityRouter to
- * pick a model whose features match what the agent needs.
+ * inferred from the model catalog (`model-catalog.ts`), then from prefix
+ * rules for models the catalog doesn't list. Used by the CapabilityRouter
+ * to pick a model whose features match what the agent needs.
  */
 export function capabilitiesFor(
   cfg: ProviderConfig,
@@ -276,14 +297,17 @@ export function capabilitiesFor(
   const override = cfg.capabilityOverrides?.[modelId];
   if (override) return override;
 
+  const spec = modelSpec(cfg.kind, modelId);
   switch (cfg.kind) {
     case 'anthropic':
-      if (modelId.startsWith('claude-opus') || modelId.startsWith('claude-sonnet') || modelId.startsWith('claude-haiku')) {
+      if (spec) return capabilityFromSpec(spec, { promptCache: true });
+      if (/^claude-(opus|sonnet|haiku|fable|mythos)/.test(modelId)) {
         return {
           tools: true,
           parallelTools: true,
           vision: true,
-          thinking: modelId.includes('opus') || modelId.includes('sonnet'),
+          thinking: /opus|sonnet/.test(modelId) || isAdaptiveThinkingClaude(modelId),
+          ...(isAdaptiveThinkingClaude(modelId) ? { reasoning: true } : {}),
           promptCache: true,
           longContext: 200_000,
         };
@@ -293,12 +317,14 @@ export function capabilitiesFor(
       if (modelId.startsWith('text-embedding-')) {
         return { embedding: true };
       }
-      if (modelId.startsWith('gpt-4') || modelId.startsWith('gpt-5') || modelId.startsWith('gpt-6') || modelId.startsWith('o')) {
+      if (spec) return capabilityFromSpec(spec, { responseJsonSchema: true });
+      if (modelId.startsWith('gpt-4') || modelId.startsWith('gpt-5') || modelId.startsWith('gpt-6') || /^o\d/.test(modelId)) {
         return {
           tools: true,
           parallelTools: true,
           vision: modelId.startsWith('gpt-4o') || modelId.startsWith('gpt-5') || modelId.startsWith('gpt-6'),
           responseJsonSchema: true,
+          ...(isOpenAIReasoningModel(modelId) ? { reasoning: true } : {}),
           longContext: 200_000,
         };
       }
@@ -307,12 +333,15 @@ export function capabilitiesFor(
       if (modelId.includes('embed') || modelId.startsWith('amazon.titan-embed') || modelId.startsWith('cohere.embed')) {
         return { embedding: true };
       }
+      if (spec) return capabilityFromSpec(spec);
       if (modelId.includes('claude')) {
         return { tools: true, parallelTools: true, vision: true, longContext: 200_000 };
       }
       return { tools: true, longContext: 200_000 };
     case 'ollama':
       if (modelId.startsWith('qwen3')) return { tools: true, longContext: 200_000 };
+      // Llama 3.1 and later support tool calling; Llama 3.0 does not.
+      if (/^llama3\.[1-9]/.test(modelId)) return { tools: true, longContext: 200_000 };
       if (modelId.startsWith('llama3')) return { tools: false, longContext: 200_000 };
       if (modelId.startsWith('nomic-embed') || modelId.startsWith('mxbai-embed')) {
         return { embedding: true };

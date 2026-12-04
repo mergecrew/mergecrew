@@ -72,12 +72,28 @@ export const ModelCapability = z.object({
 });
 ```
 
-`capabilitiesFor(cfg, modelId)` (`packages/llm/src/models.ts:75-117`) returns a `ModelCapability` either from `cfg.capabilityOverrides` (per-org override stored in the DB) or from a small built-in catalog keyed by provider kind + model prefix:
+`capabilitiesFor(cfg, modelId)` (`packages/llm/src/models.ts`) returns a `ModelCapability` from `cfg.capabilityOverrides` (per-org override stored in the DB), else from the model catalog, else from prefix rules.
 
-- `anthropic` `claude-{opus,sonnet,haiku}` → `tools, parallelTools, vision, promptCache, longContext: 200_000`; `thinking` for opus/sonnet.
-- `openai` `gpt-4` / `gpt-5` / `gpt-6` / `o*` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*`, `gpt-5*` and `gpt-6*`.
+**Model catalog** (`packages/llm/src/model-catalog.ts`, reviewed date in `MODEL_CATALOG_REVIEWED`; a test fails once it is 180 days old). Each listed model has its context window, max output tokens, thinking mode (`adaptive-only`, `adaptive`, `budget`, `none`), whether thinking can be turned off, whether it accepts sampling params, vision, and the minimum cacheable prompt length. Claude IDs resolve through aliases, dated IDs and Bedrock / Vertex forms (`claudeFamilyId`).
+
+| Models | Context | Max output | Thinking | Min cacheable prompt |
+|---|---|---|---|---|
+| Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Fable 5 / 5.1 | 1M | 128K | adaptive only | 512 tokens |
+| Claude Fable 5.2 | 1M | 128K | adaptive only | not published |
+| Claude Opus 4.8 / Sonnet 5 | 1M | 128K | adaptive only | 1024 |
+| Claude Opus 4.7 | 1M | 128K | adaptive only | 2048 |
+| Claude Opus 4.6 / Sonnet 4.6 | 1M | 128K | adaptive (budget deprecated) | 4096 / 1024 |
+| Claude Opus 4.5 / Sonnet 4.5 / Haiku 4.5 | 200K | 64K | budget | 4096 / 1024 / 4096 |
+| GPT-6.2 Astra / Sol, GPT-6.1 Terra, GPT-6 Luna | 1.05M | 128K | reasoning (effort) | not tracked |
+
+Catalogued models get `tools, parallelTools, vision, thinking`, `reasoning` when they think adaptively, `longContext: 1_000_000` for 1M-context models (else `200_000`), plus `promptCache` on Anthropic and `responseJsonSchema` on OpenAI.
+
+Prefix rules for models the catalog doesn't list:
+
+- `anthropic` `claude-{opus,sonnet,haiku,fable,mythos}` → `tools, parallelTools, vision, promptCache, longContext: 200_000`; `thinking` for opus/sonnet and adaptive-thinking models.
+- `openai` `gpt-4` / `gpt-5` / `gpt-6` / `o<digit>` → `tools, parallelTools, responseJsonSchema, longContext: 200_000`; `vision` for `gpt-4o*`, `gpt-5*` and `gpt-6*`; `reasoning` for reasoning models.
 - `bedrock` claude models → `tools, parallelTools, vision, longContext: 200_000`.
-- `ollama` `qwen3*` → `tools, longContext: 200_000`. `nomic-embed*` → `embedding`. `llama3*` → `tools: false`.
+- `ollama` `qwen3*` and `llama3.1+` → `tools, longContext: 200_000`. `llama3` (3.0) → `tools: false`. `nomic-embed*` → `embedding`.
 
 ## Capability routing
 
