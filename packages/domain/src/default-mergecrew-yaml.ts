@@ -76,11 +76,11 @@ lifecycle:
       out: []
   human_gates:
     production_promote: require-approval
-    sensitive_path_patterns:
-      - "apps/*/src/auth/**"
-      - "apps/*/src/billing/**"
-      - "**/migrations/**"
-      - "**/.env*"
+    # Built-in path rules always apply: agents can never write env files,
+    # keys or credentials, and need a human approval to change CI,
+    # Dockerfiles, infrastructure, migrations, auth or billing code. Add
+    # project-specific paths here, e.g. "services/ledger/**".
+    sensitive_path_patterns: []
 agents:
   # Tools: an agent gets the skills listed under skills:, except that
   # read-only kinds (Planner, Reviewer, Discovery, PM, QA, DesignReviewer,

@@ -159,3 +159,70 @@ describe('agent writable paths (DocWriter writes docs only)', () => {
     expect(new PolicyEngine(base).check('repo.write_file', { path: 'src/index.ts' })).toEqual({ ok: true });
   });
 });
+
+describe('built-in path rules at tool time (#887)', () => {
+  // How the runner builds it for the default lifecycle: no project hard
+  // blocks, no project sensitive globs, the coder has no do-not-touch.
+  const policy = new PolicyEngine({ agentDoNotTouch: [], projectSensitivePatterns: [], projectHardBlocked: [] });
+  const write = (path: string) => policy.check('repo.write_file', { path, content: '' });
+
+  it.each([
+    'src/index.ts',
+    'apps/web/src/app/page.tsx',
+    'package.json',
+    'pnpm-lock.yaml',
+    'README.md',
+    'test/api.test.ts',
+    '.env.example',
+    'apps/api/.env.example',
+    'src/migration-helper.ts',
+    'src/secrets/vault.ts',
+    'src/credentials.ts',
+  ])('lets the coder edit %s', (p) => {
+    expect(write(p), p).toEqual({ ok: true });
+  });
+
+  it.each([
+    '.env',
+    'apps/api/.env.production',
+    'id_rsa',
+    'certs/server.pem',
+    'config/master.key',
+    'secrets/prod.yaml',
+    'config/credentials.json',
+    'k8s/db-secret.yaml',
+    '.npmrc',
+    'terraform/terraform.tfstate',
+  ])('hard-blocks %s', (p) => {
+    expect(write(p), p).toMatchObject({ ok: false, hard: true });
+  });
+
+  it.each([
+    ['db/migrations/0001_init.sql', 'migration'],
+    ['alembic/versions/abc.py', 'migration'],
+    ['db/migrate/20240101_add_users.rb', 'migration'],
+    ['.github/workflows/ci.yml', 'sensitive_path'],
+    ['terraform/main.tf', 'sensitive_path'],
+    ['src/auth/session.ts', 'auth_path'],
+  ])('asks a human before writing %s', (p, reason) => {
+    const d = write(p);
+    expect(d, p).toMatchObject({ ok: false, reason });
+    expect(d.hard, p).toBeFalsy();
+    expect(d.refuse, p).toBeFalsy();
+  });
+
+  it('hard-blocks a staged secret at commit time', async () => {
+    const p = new PolicyEngine({
+      agentDoNotTouch: [],
+      projectSensitivePatterns: [],
+      projectHardBlocked: [],
+      stagedPathsProvider: async () => ['src/a.ts', 'deploy/id_rsa'],
+    });
+    expect(await p.checkCall('repo.git.commit', { message: 'x' })).toMatchObject({ ok: false, hard: true });
+    expect(p.hardBlockedPaths(['src/a.ts', 'deploy/id_rsa', '.env.example'])).toEqual(['deploy/id_rsa']);
+  });
+
+  it('auto-deploy check ignores migrations and source', () => {
+    expect(touchesDeploySensitivePaths(['db/migrations/1.sql', 'src/a.ts', 'compose.yaml'])).toEqual(['compose.yaml']);
+  });
+});
