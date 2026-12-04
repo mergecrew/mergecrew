@@ -24,7 +24,7 @@ import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { projectRunReadiness } from '../../common/run-readiness.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
-import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
+import { effectiveBaseBranch, orgSpendLimitStatus, spendLimitReachedMessage, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { USAGE_SUM, startOfUtcMonth, sumSpendUsd, usageByRun } from '../../common/spend.js';
 import {
@@ -454,6 +454,15 @@ export class RunService {
     return run;
   }
 
+  /**
+   * The org monthly spend limit (#888) as a reason runs can't start, or
+   * null. The orchestrator re-checks when the run comes due.
+   */
+  private async spendLimitBlocker(organizationId: string): Promise<string | null> {
+    const status = await this.prisma.withTenant(organizationId, (tx) => orgSpendLimitStatus(tx, organizationId));
+    return status.reached ? spendLimitReachedMessage(status) : null;
+  }
+
   private async runProject(organizationId: string, projectSlug: string) {
     const project = await this.prisma.withTenant(organizationId, (tx) =>
       tx.project.findFirst({
@@ -504,8 +513,9 @@ export class RunService {
     ]);
     const cfg = (lifecycle?.parsed ?? null) as Partial<MergecrewConfig> | null;
     const planner = planningAgentKind(project, cfg);
+    const spendLimitReason = readiness.runnable ? await this.spendLimitBlocker(t.organizationId) : null;
     return {
-      blockedReason: firstRunBlockerMessage(readiness),
+      blockedReason: firstRunBlockerMessage(readiness) ?? spendLimitReason,
       blockers: readiness.blockers,
       queued: queued.map((q) => {
         const { budgetTag, title } = splitTaskBody(q.body);
@@ -555,6 +565,8 @@ export class RunService {
     const readiness = await projectRunReadiness(this.prisma, t.organizationId, project.id);
     if (!readiness) throw new NotFoundError();
     if (!readiness.runnable) throw new RunNotReadyError(readiness);
+    const spendLimitReason = await this.spendLimitBlocker(t.organizationId);
+    if (spendLimitReason) throw new ValidationError(spendLimitReason);
     // The lifecycle version is captured at enqueue time so a mid-run
     // YAML edit doesn't shift this run's graph. (Readiness already
     // required one; this read can only miss on a concurrent delete.)

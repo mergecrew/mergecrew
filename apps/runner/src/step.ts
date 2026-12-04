@@ -2,15 +2,18 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { Logger } from 'pino';
 import {
+  ORG_SPEND_LIMIT_REACHED,
   effectiveBaseBranch,
   installationAuthorizerForOrg,
   isInstallationBoundToOrg,
+  spendLimitStopReason,
   withTenant,
 } from '@mergecrew/db';
 import {
   AutoPromoteRule,
   applyBudgetProfile,
   autoPromoteMatches,
+  budgetTokens,
   checkBlastRadius,
   clampBudgetForRun,
   evaluateRunWhen,
@@ -24,6 +27,12 @@ import {
   parsePackageJsonDiff,
   usesOperatorDeployCredentials,
   resolveAgentByRef,
+  agentKindWritablePaths,
+  lifecycleSkillWarnings,
+  DEFAULT_MAX_STEPS_PER_RUN,
+  DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+  DEFAULT_DENIED_PATHS,
+  DEFAULT_RISK_SENSITIVE_PATHS,
   ValidationError,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
@@ -85,6 +94,8 @@ import {
   changedPathsForRun,
   closeRunChangesetsForBudget,
   loadRunSpend,
+  loadOrgSpendLimit,
+  isOrgSpendLimitStop,
   resolveRunBudgetProfile,
   runBudgetStopReason,
   loadRunOptions,
@@ -272,9 +283,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     skills: [],
     do_not_touch: [],
     fallback: [],
-    maxStepsPerRun: 12,
-    maxToolCallsPerStep: 8,
+    maxStepsPerRun: DEFAULT_MAX_STEPS_PER_RUN,
+    maxToolCallsPerStep: DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   }) as AgentDefinition;
+  // Bindings the runtime will drop (a write skill on a read-only kind,
+  // an unknown skill name). The step still runs without them.
+  for (const w of lifecycleSkillWarnings({ agents: { [agentRef]: agentDef }, skills: cfg.skills ?? {} })) {
+    logger.warn({ event: 'runner.skill_binding_dropped', stepId, agentRef, path: w.path }, w.message);
+  }
 
   const llmProviders = await withTenant(organizationId, (tx) =>
     tx.llmProvider.findMany({ where: { organizationId } }),
@@ -565,6 +581,30 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     perStep: profiledBudget.budget,
     runBudget: profiledBudget.runBudget,
   });
+  // The org's monthly spend limit (#888, $100 by default). Reached:
+  // stop the run here, before the sandbox and any model call, the same
+  // way as the whole-run cap below. While the step runs, the agent loop
+  // re-checks it before every model call (`beforeModelCall`).
+  const orgLimit = await loadOrgSpendLimit(organizationId);
+  if (orgLimit.reached) {
+    // The orchestrator records AGENT_STEP_FAILED / RUN_FAILED with this reason.
+    const reason = spendLimitStopReason(orgLimit);
+    await closeRunChangesetsForBudget({
+      organizationId,
+      projectId,
+      runId,
+      workflowRunId,
+      vcs,
+      reason,
+      eventlog,
+      logger,
+      kind: ORG_SPEND_LIMIT_REACHED,
+    });
+    if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+    stopHeartbeat();
+    return { kind: 'budget_exhausted', reason };
+  }
+
   // The whole-run cap: the profile's `run` cap and the hard USD cap
   // picked when the run was started, the lower one winning.
   const runOpts = await loadRunOptions(organizationId, runId);
@@ -835,11 +875,14 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
 
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
+    // Kinds limited to part of the repo (DocWriter: docs only).
+    agentWritablePaths: agentKindWritablePaths(agentDef.kind),
     projectSensitivePatterns: cfg.lifecycle?.human_gates?.sensitive_path_patterns ?? [],
-    // `.git/**`, `.gitmodules`, `.gitattributes` and `**/.env*` are
-    // built-in hard blocks in the PolicyEngine; CI / Docker / IaC paths
-    // are built-in sensitive (approval) paths.
-    projectHardBlocked: ['**/.env*'],
+    // Git metadata and the secret-level path rules (env files, keys,
+    // credentials, Terraform state) are built-in hard blocks in the
+    // PolicyEngine; CI / containers / IaC / migrations / auth / billing are
+    // built-in approval paths. See PATH_RULES in @mergecrew/domain.
+    projectHardBlocked: [],
     // Commit gate on the real staged diff (safe-git), not on the paths
     // the agent claims to be committing.
     stagedPathsProvider: () => gitStageAllAndList(workspacePath),
@@ -986,36 +1029,10 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     },
   });
 
-  // Hard spend gates. Daily budget and monthly cap (#282) are both
-  // checked once at step entry — not per-iteration — so a single step
-  // can't be more than one model turn over either limit. Monthly cap
-  // takes priority in the log message because it's the harder ceiling.
-  const [budgetGate, monthlyGate] = await Promise.all([
-    checkDailyBudget(organizationId),
-    checkMonthlyCap(organizationId),
-  ]);
-  if (monthlyGate.exceeded) {
-    stopHeartbeat();
-    unregisterCancellation?.();
-    await eventlog.emit({
-      organizationId,
-      projectId,
-      dailyRunId: runId,
-      workflowRunId,
-      agentStepId: stepId,
-      type: 'AGENT_STEP_FAILED',
-      actor: { kind: 'system' },
-      payload: {
-        reason: 'org_monthly_cap_exceeded',
-        spentUsd: monthlyGate.spent,
-        capUsd: monthlyGate.cap,
-      },
-    });
-    return {
-      kind: 'budget_exhausted',
-      reason: `org monthly spend cap exhausted: spent $${monthlyGate.spent.toFixed(2)} of $${monthlyGate.cap?.toFixed(2)}`,
-    };
-  }
+  // Daily budget, checked once at step entry. The monthly spend limit
+  // (#282, #888) is checked before the sandbox starts and again before
+  // every model call (`beforeModelCall` below).
+  const budgetGate = await checkDailyBudget(organizationId);
   if (budgetGate.exceeded) {
     stopHeartbeat();
     unregisterCancellation?.();
@@ -1076,6 +1093,13 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     abortSignal: abortController.signal,
     capabilityFromAgent: () => ({ tools: agentDef.skills.length > 0, longContext: 200_000 }),
     initialInput,
+    // The org's monthly spend limit (#888), re-read before every model
+    // call: other runs in the org spend against it too. Reached: the
+    // step stops before the call, and the run stops below.
+    beforeModelCall: async () => {
+      const limit = await loadOrgSpendLimit(organizationId);
+      return limit.reached ? spendLimitStopReason(limit) : null;
+    },
     onGateRequired: async (decision, args2) => {
       const ar = await withTenant(organizationId, (tx) =>
         tx.approvalRequest.create({
@@ -1217,11 +1241,30 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
     },
   });
 
+  // The org's monthly spend limit was reached mid-step (#888). The
+  // reason already carries the `org_spend_limit_reached` prefix the
+  // orchestrator fails the run on; close what the run opened, as for
+  // the whole-run cap.
+  const orgLimitStop = outcome.kind === 'budget_exhausted' && isOrgSpendLimitStop(outcome.reason);
+  if (orgLimitStop) {
+    await closeRunChangesetsForBudget({
+      organizationId,
+      projectId,
+      runId,
+      workflowRunId,
+      vcs,
+      reason: outcome.reason!,
+      eventlog,
+      logger,
+      kind: ORG_SPEND_LIMIT_REACHED,
+    });
+  }
+
   // Whole-run cap hit mid-step: the step's budget was the run's
   // remaining budget and it ran out. Rename the reason so the
   // orchestrator fails the run, and close what the run opened. The
   // transcript is still persisted below.
-  if (outcome.kind === 'budget_exhausted' && runCap) {
+  if (outcome.kind === 'budget_exhausted' && runCap && !orgLimitStop) {
     const spent = await loadRunSpend(organizationId, runId);
     const bound =
       outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
@@ -2676,7 +2719,7 @@ async function loadBlastRadiusLimits(
     maxLinesChanged: row?.maxLinesChanged ?? 1000,
     deniedPaths: Array.isArray(row?.deniedPaths)
       ? (row.deniedPaths as string[])
-      : ['**/migration*', '**/secrets*', '**/.env*', '**/*.pem', '**/*.key'],
+      : [...DEFAULT_DENIED_PATHS],
   };
 }
 
@@ -2699,7 +2742,7 @@ async function loadRiskScoreConfig(
     autoMergeThreshold: row?.autoMergeThreshold ?? 50,
     sensitivePaths: Array.isArray(row?.sensitivePaths)
       ? (row.sensitivePaths as string[])
-      : ['**/config/**', '**/auth/**', '**/*.sql'],
+      : [...DEFAULT_RISK_SENSITIVE_PATHS],
   };
 }
 
@@ -2724,36 +2767,6 @@ async function checkDailyBudget(
   );
   const spent = Number(agg._sum.usdEstimate ?? 0);
   return { exceeded: spent >= budget, spent, budget };
-}
-
-/**
- * Monthly cap check (#282). Mirrors checkDailyBudget but anchored to
- * the 1st of the current calendar month (UTC). NULL cap = unlimited.
- * Calendar-month boundary is independent of org timezone — billing
- * periods on the LLM-provider side are calendar UTC, so this matches
- * what the operator sees on their Anthropic/OpenAI invoice.
- */
-async function checkMonthlyCap(
-  organizationId: string,
-): Promise<{ exceeded: boolean; spent: number; cap: number | null }> {
-  const now = new Date();
-  const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const org = await withTenant(organizationId, (tx) =>
-    tx.organization.findUnique({ where: { id: organizationId } }),
-  );
-  const cap =
-    org?.monthlySpendCapUsd === null || org?.monthlySpendCapUsd === undefined
-      ? null
-      : Number(org.monthlySpendCapUsd);
-  if (cap === null) return { exceeded: false, spent: 0, cap: null };
-  const agg = await withTenant(organizationId, (tx) =>
-    tx.llmInvocation.aggregate({
-      where: { organizationId, occurredAt: { gte: since } },
-      _sum: { usdEstimate: true },
-    }),
-  );
-  const spent = Number(agg._sum.usdEstimate ?? 0);
-  return { exceeded: spent >= cap, spent, cap };
 }
 
 async function nextSequence(kind: 'model' | 'tool', stepId: string): Promise<number> {
@@ -3058,7 +3071,7 @@ async function synthesizeAgentInput(
       runId,
       agentRef,
       instruction:
-        'You are the Observation agent. Run web.smoke_check against the supplied dev URL, assert HTTP 2xx, and emit the structured VERDICT block prescribed by your system prompt. When the dev URL is null, emit the no-deploy fallback verdict. If the smoke check fails, file a synthetic intent describing the failure before terminating.',
+        'You are the Observation agent. Run web.smoke_check against the supplied dev URL, assert HTTP 2xx, and emit the structured VERDICT block prescribed by your system prompt. When the dev URL is null, emit the no-deploy fallback verdict. If the smoke check fails and you have tracker.create_issue, file an issue describing the failure before terminating.',
       devUrl,
     };
   }
@@ -3546,25 +3559,15 @@ async function computeEffectiveBudget(opts: {
         select: {
           inputTokens: true,
           outputTokens: true,
-          cacheReadTokens: true,
           cacheWriteTokens: true,
-          thinkingTokens: true,
           usdEstimate: true,
           step: { select: { input: true } },
         },
       }),
     )
   ).filter((t) => ((t.step?.input as { agentRef?: string } | null)?.agentRef ?? agentRef) === agentRef);
-  const priorTokens = priorTurns.reduce(
-    (sum, t) =>
-      sum +
-      t.inputTokens +
-      t.outputTokens +
-      (t.cacheReadTokens ?? 0) +
-      (t.cacheWriteTokens ?? 0) +
-      (t.thinkingTokens ?? 0),
-    0,
-  );
+  // New tokens only: cache reads aren't counted again every turn (#888).
+  const priorTokens = priorTurns.reduce((sum, t) => sum + budgetTokens(t), 0);
   const priorUsd = priorTurns.reduce((sum, t) => sum + Number(t.usdEstimate), 0);
 
   return clampBudgetForRun({

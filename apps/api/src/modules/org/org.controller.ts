@@ -190,33 +190,38 @@ export class OrgController {
     };
   }
 
+  /**
+   * The org's monthly spend limit (#888): the limit in force
+   * (`monthlySpendCapUsd`, null = turned off), where it comes from
+   * (`limitSource`: default / custom / off), month-to-date spend, whether
+   * it's reached (`exceeded`, with the product `message`) and the
+   * forecast. Any member can read it.
+   */
   @Get('orgs/:slug/spend-cap')
   @UseGuards(RoleGuard)
   async spendCap(@Param('slug') _slug: string) {
-    const cap = await this.orgs.getSpendCap();
-    return {
-      ...cap,
-      remainingUsd:
-        cap.monthlySpendCapUsd === null
-          ? null
-          : Math.max(0, cap.monthlySpendCapUsd - cap.monthToDateUsd),
-      exceeded:
-        cap.monthlySpendCapUsd !== null && cap.monthToDateUsd >= cap.monthlySpendCapUsd,
-    };
+    return this.orgs.getSpendCap();
   }
 
+  /**
+   * Change the monthly spend limit. Admin-only. Body: a number
+   * (`{ "monthlySpendCapUsd": 300 }`), null for the default limit
+   * (`{ "monthlySpendCapUsd": null }`), or `{ "unlimited": true }` to
+   * turn it off deliberately (`{ "unlimited": false }` turns it back on).
+   * Returns the same shape as the GET.
+   */
   @Patch('orgs/:slug/spend-cap')
   @UseGuards(RoleGuard)
   @RequireRole('admin')
   async updateSpendCap(
     @Param('slug') _slug: string,
-    @Body() body: { monthlySpendCapUsd: number | null },
+    @Body() body: { monthlySpendCapUsd?: number | null; unlimited?: boolean },
   ) {
-    const updated = await this.orgs.updateSpendCap(body.monthlySpendCapUsd);
-    return {
-      monthlySpendCapUsd:
-        updated.monthlySpendCapUsd === null ? null : Number(updated.monthlySpendCapUsd),
-    };
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('send monthlySpendCapUsd (a number, or null for the default) or unlimited');
+    }
+    await this.orgs.updateSpendCap(body);
+    return this.orgs.getSpendCap();
   }
 
   @Get('orgs/:slug/concurrency-cap')

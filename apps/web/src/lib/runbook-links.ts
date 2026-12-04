@@ -37,7 +37,11 @@ export function runbookLinkFor(event: MinimalEv): RunbookLink | null {
     if (reason === 'runner_dead') {
       return { href: anchor('step-stuck-running'), label: 'What does this mean?' };
     }
-    if (reason === 'org_daily_budget_exhausted' || reason === 'budget_exhausted') {
+    if (
+      reason === 'org_daily_budget_exhausted' ||
+      reason === 'budget_exhausted' ||
+      reason?.startsWith('org_spend_limit_reached')
+    ) {
       return { href: anchor('budget-exhausted'), label: 'What does this mean?' };
     }
     if (reason === 'gated_reject') {

@@ -144,7 +144,7 @@ export function describeFailure(reason: string | null | undefined): RunOutcome {
   const failed = (text: string): RunOutcome => ({ tone: 'negative', text: `Failed: ${text}` });
   if (!r) return { tone: 'negative', text: 'Failed' };
   if (/daily budget/i.test(r)) return stopped('daily spend budget reached');
-  if (/monthly (spend )?cap/i.test(r)) return stopped('monthly spend cap reached');
+  if (/monthly (spend )?(cap|limit)|^org_spend_limit_reached/i.test(r)) return stopped('monthly spend limit reached');
   if (r === 'run_budget_exhausted') return stopped('run budget reached');
   if (r === 'tokens') return stopped('token limit reached');
   if (r === 'usd') return stopped('step cost limit reached');

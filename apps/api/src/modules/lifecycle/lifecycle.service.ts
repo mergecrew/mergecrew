@@ -14,6 +14,7 @@ import {
   ValidationError,
   WorkflowDef,
   findStockLifecycleTemplate,
+  lifecycleSkillWarnings,
 } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
@@ -274,7 +275,7 @@ export class LifecycleService {
     );
     const version = (last?.version ?? 0) + 1;
     const yaml = sourceYaml ?? stringifyMergecrewConfig(parsed);
-    return this.prisma.withTenant(t.organizationId, (tx) =>
+    const row = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.lifecycle.create({
         data: {
           organizationId: t.organizationId,
@@ -286,5 +287,8 @@ export class LifecycleService {
         },
       }),
     );
+    // Non-blocking: skill bindings the runtime will drop. The save
+    // succeeds either way, so a lifecycle that saved before still saves.
+    return { ...row, warnings: lifecycleSkillWarnings(parsed) };
   }
 }

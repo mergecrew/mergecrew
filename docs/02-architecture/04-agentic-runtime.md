@@ -17,11 +17,11 @@ The runtime turns an `AgentDefinition` into work performed against the connected
 type AgentDefinition = {
   kind: AgentKind;                // e.g., "BackendEngineer"
   systemPrompt?: string;          // role-shaped, optional; falls back to defaultSystemPrompt(kind)
-  model?: string;                 // either "capability:..." or a concrete ProviderRef ("anthropic/claude-sonnet-4-6")
+  model?: string;                 // either "capability:..." or a concrete ProviderRef ("anthropic/claude-sonnet-5-5")
   skills: (string | { name: string })[];   // skill names; resolved via SkillExecutor
   doNotTouch?: string[];          // glob patterns checked by PolicyEngine
-  maxStepsPerRun?: number;        // default 12
-  maxToolCallsPerStep?: number;   // default 8
+  maxStepsPerRun?: number;        // model turns per step, default 16
+  maxToolCallsPerStep?: number;   // tool calls per step, default 40
   budget?: { tokens?: number; usd?: number };
   runBudget?: { tokens?: number; usd?: number };   // this agent's total across one run
   runWhen?: { changedPaths: string[] };            // run only when the change touches these globs
@@ -78,11 +78,15 @@ const StateAnnotation = Annotation.Root({
 1. Check `abortSignal` and the iteration ceiling (`maxStepsPerRun`).
 2. Compute the required `ModelCapability` (`ctx.capabilityFromAgent()`).
 3. Ask the `CapabilityRouter` to resolve a `(providerId, modelId)` — honors `agent.model` as an override unless it's a `capability:` requirement.
-4. Build a `BaseChatModel` via `registry.buildModel(providerId, modelId, { maxTokens: 4096, temperature: 0.2 })` and call `.bindTools()` with the agent's tool specs.
+4. Build a `BaseChatModel` via `registry.buildModel(providerId, modelId, { temperature: 0.2, promptCaching: true })` and call `.bindTools()` with the agent's tool specs. `max_tokens` is the model's default from the catalog (`defaultMaxTokens`): its output limit, capped at 21,000, the largest reply a non-streaming request can wait for. Unknown models get 4096.
 5. `await bound.invoke(state.messages, { signal: abortSignal })`.
 6. Extract `usage_metadata` from the returned `AIMessage`; price it via `priceFor()` + `estimateUsd()`; record a `ModelTurn`; update the budget.
-7. On a `rate.?limit|429` error message, return `{ outcome: { kind: 'rate_limited' } }` — never sleep.
-8. On any other error, mark the breaker and return `{ outcome: { kind: 'failed', reason } }`.
+7. If the reply hit the output token limit (`isTruncatedReply`: Anthropic `stop_reason: max_tokens`, OpenAI `length` / incomplete `max_output_tokens`, Bedrock `max_tokens`, Ollama `length`), it is not treated as complete:
+   - its tool calls are **not run**, because the last one's input may be cut off. Each gets an error result asking the model to send it again with smaller input;
+   - a text-only reply is kept and the model is asked to continue. The pieces are joined into the step's output;
+   - after two truncated replies in a row, the next one fails the step with a `max_tokens` reason.
+8. On an error, classify it by its typed fields (`classifyProviderError`: HTTP status, API error type, AWS exception name, never the message text). A rate limit (429, `rate_limit_error`, `ThrottlingException`) or an overload (529 `overloaded_error`, 503, `ServiceUnavailableException`) returns `{ outcome: { kind: 'rate_limited', retryAfterMs, reason } }`. `retryAfterMs` comes from the `retry-after-ms` / `retry-after` header, or defaults to 60 s for a rate limit and 30 s for an overload. The step never sleeps.
+9. On any other error, mark the breaker and return `{ outcome: { kind: 'failed', reason } }`.
 
 **Tools node** (`packages/agent-runtime/src/loop.ts:173-248`):
 
@@ -126,7 +130,7 @@ The runner builds a fresh `ProviderRegistry` per agent step, so BYOK keys are no
 
 ## Capability requirements & routing
 
-Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` (e.g., `anthropic/claude-sonnet-4-6`).
+Agents declare capability or a concrete `ProviderRef`. If `agent.model` starts with `capability:`, the runtime computes `ModelCapability` from the agent kind; otherwise the value is treated as an override `ProviderRef` (e.g., `anthropic/claude-sonnet-5-5`).
 
 `CapabilityRouter.resolve()` (`packages/llm/src/router.ts:28-41`) walks `[override, ...profile.preferenceOrder]`, accepts the first candidate where:
 
@@ -166,7 +170,7 @@ Skills must:
 
 Three layered budgets enforced by `BudgetTracker` (`packages/agent-runtime/src/budget.ts`):
 
-- **Per-step.** `maxToolCallsPerStep` (default 8), `maxStepsPerRun` (default 12). Enforced inside the loop.
+- **Per-step.** `maxStepsPerRun` (model turns in one step, default 16) and `maxToolCallsPerStep` (tool calls across those turns, default 40). Enforced inside the loop: the step fails with `step_iteration_budget_exhausted` or `tool_call_budget_exhausted`. The default lifecycle sets both explicitly per agent; see [Loop limits](../03-infrastructure/18-multi-agent.md#loop-limits).
 - **Per-changeset.** Optional `agent.budget.{tokens,usd}` cap. After every model turn (and every tool call for safety) the tracker is consulted; on exhaustion the loop returns `budget_exhausted`.
 - **Per-run / per-org.** Hard ceilings tracked outside the runtime; the orchestrator pauses dispatch when they are reached. A lifecycle [budget profile](../03-infrastructure/18-multi-agent.md#budget-profiles-per-task-budgets) can add a whole-run USD/token cap: each step's tracker gets at most what is left of the run, and a run that reaches the cap stops as failed (`run_budget_exhausted`).
 

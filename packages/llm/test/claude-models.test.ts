@@ -42,7 +42,8 @@ describe('buildChatModel request shape for Claude', () => {
     // LangChain sends `{ type: 'disabled' }` or (1.6+) leaves thinking out.
     expect(p.thinking?.type ?? 'disabled').toBe('disabled');
     expect(p.temperature).toBe(0);
-    expect(p.max_tokens).toBe(4096);
+    // Default: the model's output limit, capped for a non-streaming call.
+    expect(p.max_tokens).toBe(21_000);
   });
 
   it('drops temperature on Bedrock Claude 5.x inference profiles', () => {
@@ -58,7 +59,7 @@ describe('buildChatModel request shape for Claude', () => {
       { temperature: 0.2 },
     ) as any;
     expect(m.temperature).toBeUndefined();
-    expect(m.maxTokens).toBe(16_000);
+    expect(m.maxTokens).toBe(21_000);
   });
 });
 

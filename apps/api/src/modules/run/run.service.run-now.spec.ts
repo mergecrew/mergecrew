@@ -51,6 +51,15 @@ function makeService(intent: { id: string; body: string; status: string } | null
       }),
     },
     runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+    organization: {
+      findUnique: async () => ({
+        runsPausedAt: null,
+        runsPauseReason: null,
+        monthlySpendCapUsd: null,
+        monthlySpendCapDisabledAt: null,
+      }),
+    },
+    llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: 0 } }) },
     lifecycle: { findFirst: async () => ({ id: 'lc1' }) },
     intentInboxItem: { findFirst: intentFindFirst },
     dailyRun: { create },
@@ -120,6 +129,8 @@ describe('RunService.runNow with options', () => {
       projectPaused?: boolean;
       orgPaused?: boolean;
       llm?: boolean;
+      spendLimitUsd?: number;
+      monthToDateUsd?: number;
     } = {},
   ) {
     const queue = opts.queue ?? QUEUE;
@@ -145,6 +156,16 @@ describe('RunService.runNow with options', () => {
         }),
       },
       runnerProfile: { findUnique: async () => ({ kind: 'agent' }) },
+      // One org row for both checks: readiness reads the pause, the
+      // spend limit reads the cap.
+      organization: {
+        findUnique: async () => ({
+          ...orgPause,
+          monthlySpendCapUsd: opts.spendLimitUsd ?? null,
+          monthlySpendCapDisabledAt: null,
+        }),
+      },
+      llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: opts.monthToDateUsd ?? 0 } }) },
       lifecycle: {
         findFirst: async () => ({
           id: 'lc1',
@@ -297,6 +318,21 @@ describe('RunService.runNow with options', () => {
     });
     expect(create).not.toHaveBeenCalled();
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start once the org reached its monthly spend limit ($100 by default), and says why', async () => {
+    const atDefault = makeOptionsService({ monthToDateUsd: 100 });
+    await expect(atDefault.svc.runNow('widgets', { next: 1 })).rejects.toThrow(
+      /reached its monthly spend limit \(\$100\.00 spent of \$100\.00 this month\)/,
+    );
+    expect(atDefault.create).not.toHaveBeenCalled();
+    expect((await atDefault.svc.runNowOptions('widgets')).blockedReason).toMatch(/monthly spend limit/);
+
+    // Under the limit, or a higher limit the org set: runs start.
+    const under = makeOptionsService({ monthToDateUsd: 99.5 });
+    await expect(under.svc.runNow('widgets', { next: 1 })).resolves.toBeDefined();
+    const raised = makeOptionsService({ monthToDateUsd: 150, spendLimitUsd: 300 });
+    await expect(raised.svc.runNow('widgets', { next: 1 })).resolves.toBeDefined();
   });
 
   it('the dialog options list the queue, profiles, plan-only support and the pause reason', async () => {

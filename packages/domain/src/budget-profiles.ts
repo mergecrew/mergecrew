@@ -83,6 +83,26 @@ export function applyBudgetProfile(
   };
 }
 
+/**
+ * What one model call counts against a token budget (#888): the tokens
+ * that are new in this call, i.e. uncached input, cache writes and
+ * output. Cache reads are not counted: they are the tools, system prompt
+ * and conversation so far, re-sent every turn and read back from the
+ * prompt cache, so counting them would charge the same history again on
+ * every turn. Their cost is still in the USD figure, at the cache-read
+ * rate. Thinking tokens are already part of output.
+ *
+ * USD budgets don't use this: they sum each call's `usd_estimate`, which
+ * prices every bucket once at its own rate.
+ */
+export function budgetTokens(usage: {
+  inputTokens: number;
+  outputTokens: number;
+  cacheWriteTokens?: number | null;
+}): number {
+  return usage.inputTokens + (usage.cacheWriteTokens ?? 0) + usage.outputTokens;
+}
+
 /** True when `spent` reached the cap on any dimension the cap sets. */
 export function runBudgetReached(cap: BudgetSpec | undefined, spent: { tokens: number; usd: number }): boolean {
   if (!cap) return false;

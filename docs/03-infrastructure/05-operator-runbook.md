@@ -21,23 +21,23 @@ What to do when something looks wrong in a self-hosted Mergecrew. Each entry is 
 ### Run terminated as `budget_exhausted`
 <a id="budget-exhausted"></a>
 
-**Symptom.** Run row reaches a terminal state with status `budget_exhausted`. The eventlog shows `AGENT_STEP_FAILED` with one of three reasons: `org_monthly_cap_exceeded`, `org_daily_budget_exhausted`, or a per-step `BudgetTracker` exhaustion.
+**Symptom.** A run stops on a spend limit. The eventlog shows `AGENT_STEP_FAILED` with one of: `org_spend_limit_reached` (the run fails, `failureReason = org_spend_limit_reached`), `run_budget_exhausted` (the run's own cap), `org_daily_budget_exhausted`, or a per-step `BudgetTracker` exhaustion. A run that came due after the monthly limit was reached is cancelled with `cancelReason = org_spend_limit_reached`.
 
 **Likely cause.** One of three gates fired:
-- The org-wide **monthly cap** (`organizations.monthlySpendCapUsd`, #282) — month-to-date spend met or exceeded the cap.
+- The org-wide **monthly spend limit** (#282, #888): on by default at $100/month; month-to-date spend met or exceeded it. Checked when a run starts, when a step starts and before every model call.
 - The org-wide **daily budget** (`organizations.dailyBudgetUsd`) — same idea, scoped to today.
 - The **per-step budget** on the agent definition (`agents.<ref>.budget`) — the step exhausted its own tokens/usd allowance mid-iteration.
 
-Mergecrew checks the org-level gates at *step entry* so one LLM call can't push you arbitrarily over either ceiling. The per-step budget is checked per iteration inside `agent-runtime`.
+The daily budget is checked at *step entry*. The monthly limit is also checked before every model call, so a run stops within one model call of reaching it. The per-step budget is checked per iteration inside `agent-runtime`.
 
 **Recovery.**
 1. Read the eventlog payload to identify which gate fired.
-2. To bump the monthly cap: org settings page → "Monthly LLM spend cap" → set a new value (or empty for unlimited). SQL: `update organizations set monthly_spend_cap_usd = <new value> where id = '<org-id>'`. See [08-monthly-spend-cap.md](08-monthly-spend-cap.md).
+2. To raise the monthly limit: org settings → "Monthly spend limit" → set a new value (or turn it off, which needs a confirmation), or `PATCH /v1/orgs/:slug/spend-cap` with `{"monthlySpendCapUsd": <value>}` as an org admin. See [08-monthly-spend-cap.md](08-monthly-spend-cap.md).
 3. To bump the daily budget: org settings page → "Daily LLM budget" or `update organizations set daily_budget_usd = <new value> where id = '<org-id>'`.
 4. To bump the per-step cap: edit `agents.<ref>.budget.{tokens,usd}` in `mergecrew.yaml` and save (creates a new lifecycle version).
 5. To wait it out: the daily budget resets at UTC midnight, the monthly cap on the 1st of the next month (UTC). There's no override.
 
-**Source.** Org caps: `apps/runner/src/step.ts` (`checkDailyBudget`, `checkMonthlyCap`). Per-step cap: `packages/agent-runtime/src/budget.ts`.
+**Source.** Monthly limit: `packages/db/src/org-spend-limit.ts` (`orgSpendLimitStatus`), used by `apps/runner/src/step.ts`, the orchestrator, worker-cron and the API. Daily budget: `apps/runner/src/step.ts` (`checkDailyBudget`). Per-step cap: `packages/agent-runtime/src/budget.ts`.
 
 ### Deploy adapter timeout
 <a id="deploy-timeout"></a>
@@ -58,12 +58,12 @@ Mergecrew checks the org-level gates at *step entry* so one LLM call can't push 
 
 **Symptom.** Step ends with `outcome.kind: 'gated_reject'` and a reason field of `sensitive_path` (or similar). The agent never wrote any code; the run-detail page shows a policy decision against a tool call.
 
-**Likely cause.** The agent tried to edit a file matched by either the agent's own `do_not_touch` patterns or the project-wide `human_gates.sensitive_path_patterns` list. Defaults block `apps/*/src/auth/**`, `apps/*/src/billing/**`, `**/migrations/**`, `**/.env*`.
+**Likely cause.** The agent tried to edit a file matched by the agent's own `do_not_touch` patterns, the project-wide `human_gates.sensitive_path_patterns` list (empty by default), or a [built-in path rule](10-blast-radius.md#built-in-path-rules): env files, keys and credentials are never writable; CI, containers, IaC, migrations, auth and billing code need a human approval.
 
 **Recovery.** Two paths depending on intent:
 
 1. **The change really is sensitive and a human should review it.** Open a tracker issue describing what the agent wanted to do, do the change manually, and merge. Mergecrew's policy is "automate the easy 80%, escalate the rest."
-2. **The pattern is too aggressive for this project.** Edit `lifecycle.human_gates.sensitive_path_patterns` in `mergecrew.yaml` (or the per-agent `do_not_touch` list) and save. The next run picks up the relaxed policy.
+2. **The pattern is too aggressive for this project.** Edit `lifecycle.human_gates.sensitive_path_patterns` in `mergecrew.yaml` (or the per-agent `do_not_touch` list) and save. The next run picks up the relaxed policy. Built-in rules can't be relaxed per project.
 
 **Source.** `apps/runner/src/step.ts` (look for `projectSensitivePatterns`). Policy engine: `packages/agent-runtime/src/policy.ts`.
 

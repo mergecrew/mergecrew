@@ -218,9 +218,9 @@ A "Review" tap opens an approval-shaped variant of S4: the diff, the agent's rea
 ┌──────────────────────────────────────────────────────────────┐
 │  Backend Engineer Agent                                      │
 ├──────────────────────────────────────────────────────────────┤
-│  Model       claude-opus-4-7  (capability: reasoning+tools)  │
-│              Fallback: bedrock anthropic.claude-opus-4-7     │
-│              Fallback: openai gpt-5-codex                    │
+│  Model       claude-opus-5-5  (capability: reasoning+tools)  │
+│              Fallback: bedrock claude-opus-5-5 (global)      │
+│              Fallback: openai gpt-6.2-astra                  │
 │  Active in   Implementation                                  │
 │  Skills      repo.read_file, repo.write_file,                │
 │              build.run_typecheck, build.run_unit_tests, …    │

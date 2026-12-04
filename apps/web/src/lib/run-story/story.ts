@@ -506,6 +506,9 @@ function outcomeOf(
       return 'Not started: an earlier run started with it was cancelled or stopped.';
     }
     if (why === 'paused') return 'Not started: runs were paused.';
+    if (why === 'org_spend_limit_reached') {
+      return 'Not started: the organization reached its monthly spend limit. Nothing was spent.';
+    }
     return 'The run was cancelled.';
   }
   const directions = steps.find((s) => s.result?.type === 'directions');

@@ -8,17 +8,19 @@ const RETIRED = [
   /claude-(opus|sonnet|haiku)-4-5/,
   /anthropic\.claude-3/,
   /^gpt-4o/,
-  /^gpt-5(-mini|-codex)?$/,
+  /^gpt-4\.1/,
+  /^gpt-5(-mini|-nano|-pro|-codex)?$/,
+  /^gpt-5\.1/,
+  /^o[134](-|$)/,
 ];
 
 describe('LLM provider defaults (#884)', () => {
-  // OpenAI is left out until its replacements are picked (tracked in #884).
-  it.each(['anthropic', 'bedrock', 'ollama'])('%s defaults avoid retired models', (kind) => {
+  it.each(['anthropic', 'openai', 'bedrock', 'ollama'])('%s defaults avoid retired models', (kind) => {
     const ids = [...defaultModelsForKind(kind), defaultProbeModel(kind)].filter(Boolean) as string[];
     expect(ids.filter((id) => RETIRED.some((re) => re.test(id)))).toEqual([]);
   });
 
-  it('defaults Anthropic to the latest Sonnet and Haiku', () => {
+  it('defaults Anthropic and Bedrock to Claude Sonnet 5.5, with Haiku 5.5 as the cheap tier', () => {
     expect(defaultModelsForKind('anthropic')).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
     expect(defaultProbeModel('anthropic')).toBe('claude-haiku-5-5');
     expect(defaultModelsForKind('bedrock')).toEqual([
@@ -26,5 +28,10 @@ describe('LLM provider defaults (#884)', () => {
       'global.anthropic.claude-haiku-5-5',
     ]);
     expect(defaultProbeModel('bedrock')).toBe('global.anthropic.claude-haiku-5-5');
+  });
+
+  it('defaults OpenAI to GPT-6.2 Sol, with GPT-6 Luna as the small model', () => {
+    expect(defaultModelsForKind('openai')).toEqual(['gpt-6.2-sol', 'gpt-6-luna']);
+    expect(defaultProbeModel('openai')).toBe('gpt-6-luna');
   });
 });

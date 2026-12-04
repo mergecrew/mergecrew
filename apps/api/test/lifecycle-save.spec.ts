@@ -129,6 +129,23 @@ describe('lifecycle save (PUT /lifecycle)', () => {
     expect(rows).toHaveLength(2);
   });
 
+  it('saves a lifecycle whose bindings the runtime would drop, with warnings', async () => {
+    const { ctrl, rows } = setup();
+    // A coder binding tracker.create_issue and web.search is fine; a
+    // reviewer binding a write skill still saves, with a warning.
+    const yaml = CUSTOM_YAML.replace(
+      'skills: [repo.read_file]\n',
+      'skills: [repo.read_file]\n  coder:\n    kind: Coder\n    skills: [repo.read_file, repo.write_file, tracker.create_issue, web.search]\n',
+    ).replace('    kind: Reviewer\n', '    kind: Reviewer\n    skills: [repo.read_file, repo.write_file]\n');
+    const saved: any = await ctrl.upsert('web', { yaml });
+    expect(rows).toHaveLength(1);
+    expect(saved.warnings).toEqual([
+      expect.objectContaining({ path: 'agents.docs_checker.skills.1' }),
+    ]);
+    const clean: any = await ctrl.upsert('web', { yaml: CUSTOM_YAML });
+    expect(clean.warnings).toEqual([]);
+  });
+
   it('rejects invalid YAML without writing a version', async () => {
     const { ctrl, rows } = setup();
     const bad = CUSTOM_YAML.replace('[shipper]', '[shippr]');

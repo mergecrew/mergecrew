@@ -291,6 +291,12 @@ describe('explainFailure', () => {
     expect(explainFailure('org daily budget exhausted: spent $10.00 of $10.00')?.title).toBe(
       'The organization reached its daily spending cap.',
     );
+    expect(
+      explainFailure('org_spend_limit_reached: monthly spend limit reached, org spent $100.00 of $100.00 this month'),
+    ).toMatchObject({
+      title: 'The organization reached its monthly spend limit.',
+      fix: expect.stringMatching(/raise or turn off the monthly spend limit/),
+    });
     expect(explainFailure('gate on docs/notes.md (operator closed)')?.title).toBe(
       'Stopped for approval (docs/notes.md) and an operator declined it.',
     );

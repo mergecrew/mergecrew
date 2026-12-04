@@ -548,7 +548,7 @@ Switching providers mid-project is safe — runs are stateless across the provid
 2. Settings → LLM profiles. Either edit the active profile to put the new provider at the top of the preference order, OR create a new profile and set it as the project default in project settings.
 3. The next run picks up the new provider. No data migration is needed.
 
-**Watch for:** the new provider's `effectiveAt` price row needs to exist in `model_price_table` for cost tracking to work. The seed includes major Anthropic / OpenAI / Bedrock / Ollama entries; for an exotic model, add a row via SQL.
+**Watch for:** cost tracking needs a price for the model. The built-in price list (`packages/db/src/model-prices.ts`, written to `model_price_table` by the seed) covers the current Anthropic, OpenAI and Bedrock models; dated IDs and Bedrock geo profiles resolve to those rows. A model with no price is charged at the provider's highest listed rate and the run timeline shows `MODEL_PRICE_MISSING`; add a `model_price_table` row (new `effective_at`, never edit an old one) to price it exactly. It is picked up within five minutes.
 
 ### Restart a worker without losing in-flight runs
 <a id="safe-restart"></a>

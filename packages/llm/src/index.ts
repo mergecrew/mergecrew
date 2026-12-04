@@ -9,3 +9,6 @@ export * from './probe.js';
 export * from './vision.js';
 export * from './provider-config.js';
 export * from './prompt-cache.js';
+export * from './model-catalog.js';
+export * from './errors.js';
+export * from './stop-reason.js';

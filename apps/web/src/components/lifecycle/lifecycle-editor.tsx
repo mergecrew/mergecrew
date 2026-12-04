@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { DEFAULT_MAX_STEPS_PER_RUN, DEFAULT_MAX_TOOL_CALLS_PER_STEP } from '@mergecrew/domain';
 import { Button } from '@/components/ui';
 import {
   upsertAgentAction,
@@ -384,8 +385,8 @@ function AgentForm({
   const initialSkills = (initial?.skills ?? []).map((s) => (typeof s === 'string' ? s : s.name));
   const [selected, setSelected] = useState<Set<string>>(new Set(initialSkills));
   const [doNotTouch, setDoNotTouch] = useState((initial?.do_not_touch ?? []).join('\n'));
-  const [maxStepsPerRun, setMaxStepsPerRun] = useState(initial?.maxStepsPerRun ?? 12);
-  const [maxToolCallsPerStep, setMaxToolCallsPerStep] = useState(initial?.maxToolCallsPerStep ?? 8);
+  const [maxStepsPerRun, setMaxStepsPerRun] = useState(initial?.maxStepsPerRun ?? DEFAULT_MAX_STEPS_PER_RUN);
+  const [maxToolCallsPerStep, setMaxToolCallsPerStep] = useState(initial?.maxToolCallsPerStep ?? DEFAULT_MAX_TOOL_CALLS_PER_STEP);
   const [tokens, setTokens] = useState(initial?.budget?.tokens ?? '');
   const [usd, setUsd] = useState(initial?.budget?.usd ?? '');
 
@@ -414,8 +415,8 @@ function AgentForm({
       fallback: fallback.split('\n').map((l) => l.trim()).filter(Boolean),
       skills: Array.from(selected).map((n) => boundByName.get(n) ?? n),
       do_not_touch: doNotTouch.split('\n').map((l) => l.trim()).filter(Boolean),
-      maxStepsPerRun: Number(maxStepsPerRun) || 12,
-      maxToolCallsPerStep: Number(maxToolCallsPerStep) || 8,
+      maxStepsPerRun: Number(maxStepsPerRun) || DEFAULT_MAX_STEPS_PER_RUN,
+      maxToolCallsPerStep: Number(maxToolCallsPerStep) || DEFAULT_MAX_TOOL_CALLS_PER_STEP,
       budget:
         tokens || usd
           ? {
@@ -508,7 +509,7 @@ function AgentForm({
         <textarea
           className="mt-1 w-full rounded border px-2 py-1 font-mono text-xs dark:bg-zinc-900 dark:border-zinc-700"
           rows={3}
-          placeholder="anthropic/claude-sonnet-5-5&#10;openai/gpt-4o-mini"
+          placeholder="anthropic/claude-sonnet-5-5&#10;openai/gpt-6-luna"
           value={fallback}
           onChange={(e) => setFallback(e.target.value)}
         />

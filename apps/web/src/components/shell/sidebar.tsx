@@ -146,7 +146,7 @@ export function OrgSidebar({
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-[22px_14px]">
       <div className="mb-[6px] border-b border-hair-2 pb-[14px]">
         <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
-          Organisation
+          Organization
         </div>
         <div className="mt-1 text-[15.5px] font-semibold tracking-[-0.015em]">
           {orgName ?? orgSlug}

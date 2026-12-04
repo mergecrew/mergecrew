@@ -1,7 +1,51 @@
 import { RequestMethod, type MiddlewareConsumer } from '@nestjs/common';
-import express from 'express';
+import express, {
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
 
 export const WEBHOOK_ROUTES = 'v1/webhooks/*path';
+
+/**
+ * A body-parser failure (malformed JSON, a body over the limit, an
+ * unsupported content encoding or charset), passed on with its 4xx
+ * `status`, `expose` flag and `type` intact. Nest rewrites a parser's
+ * `SyntaxError` into a bare BadRequestException, which drops the `type`
+ * and makes malformed JSON look like any other 400; carrying it as this
+ * error lets AllExceptionsFilter answer every parser failure the same way.
+ */
+export class BodyParserError extends Error {
+  readonly status: number;
+  readonly expose: boolean;
+  readonly type?: string;
+  constructor(err: {
+    message?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    expose?: unknown;
+    type?: unknown;
+  }) {
+    super(typeof err.message === 'string' ? err.message : 'bad request');
+    this.name = 'BodyParserError';
+    const status = typeof err.status === 'number' ? err.status : err.statusCode;
+    this.status = typeof status === 'number' ? status : 400;
+    this.expose = err.expose === true;
+    this.type = typeof err.type === 'string' ? err.type : undefined;
+  }
+}
+
+function reportingClientErrors(parser: RequestHandler): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) =>
+    parser(req, res, (err?: unknown) => {
+      if (err && typeof err === 'object' && (err as { expose?: unknown }).expose === true) {
+        next(new BodyParserError(err as ConstructorParameters<typeof BodyParserError>[0]));
+        return;
+      }
+      next(err);
+    });
+}
 
 /**
  * Body parsing. Webhook routes (every method) get the untouched raw body
@@ -12,10 +56,10 @@ export const WEBHOOK_ROUTES = 'v1/webhooks/*path';
  */
 export function applyBodyParsers(consumer: MiddlewareConsumer): void {
   consumer
-    .apply(express.json({ limit: '5mb' }))
+    .apply(reportingClientErrors(express.json({ limit: '5mb' })))
     .exclude({ path: WEBHOOK_ROUTES, method: RequestMethod.ALL })
     .forRoutes('*');
   consumer
-    .apply(express.raw({ type: () => true, limit: '5mb' }))
+    .apply(reportingClientErrors(express.raw({ type: () => true, limit: '5mb' })))
     .forRoutes({ path: WEBHOOK_ROUTES, method: RequestMethod.ALL });
 }
