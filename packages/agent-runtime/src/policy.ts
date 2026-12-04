@@ -174,8 +174,24 @@ export class PolicyEngine {
     return this.ctx.projectHardBlocked.find((pat) => minimatch(p, pat, { dot: true })) ?? null;
   }
 
-  evaluatePaths(written: readonly string[]): PolicyDecision {
-    if (written.length === 0) return { ok: true };
+  evaluatePaths(rawWritten: readonly string[]): PolicyDecision {
+    if (rawWritten.length === 0) return { ok: true };
+
+    // Every rule below matches the path the write actually lands on:
+    // `docs/../src/x.ts` is judged as `src/x.ts`. A path that resolves
+    // outside the workspace is never acceptable.
+    const written = rawWritten.map(normalizeRel);
+    for (let i = 0; i < written.length; i++) {
+      const p = written[i]!;
+      if (p === '' || p === '..' || p.startsWith('../')) {
+        return {
+          ok: false,
+          reason: 'sensitive_path',
+          detail: `${rawWritten[i]} resolves outside the workspace`,
+          hard: true,
+        };
+      }
+    }
 
     for (const p of written) {
       if (isGitMetadataPath(p)) {
@@ -244,11 +260,24 @@ function pathsFromInput(skillName: string, input: unknown): string[] {
   return [];
 }
 
-/** `./a//b` → `a/b` so `.github/...` patterns can't be dodged with `./`. */
-function normalizeRel(p: string): string {
-  return p
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter((s) => s.length > 0 && s !== '.')
-    .join('/');
+/**
+ * Lexically normalise a workspace-relative path the way the filesystem
+ * will resolve it: `./a//b` → `a/b`, `docs/../src/x.ts` → `src/x.ts`,
+ * backslashes as separators. A path that climbs above the workspace
+ * keeps its leading `..` segments (`a/../../x` → `../x`) so callers can
+ * refuse it. Rules are matched against the result, so neither `./` nor
+ * `..` can be used to dodge a pattern.
+ */
+export function normalizeRel(p: string): string {
+  const out: string[] = [];
+  for (const seg of p.replace(/\\/g, '/').split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
+      else out.push('..');
+      continue;
+    }
+    out.push(seg);
+  }
+  return out.join('/');
 }

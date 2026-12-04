@@ -34,6 +34,7 @@ import {
   unsandboxedProductionOptIn,
   UNSANDBOXED_OPT_IN_ENV,
 } from './sandbox-mode.js';
+import { sandboxPolicyFromEnv, type SandboxPolicy } from './sandbox-policy-env.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -62,6 +63,27 @@ if (sandboxError) {
   logger.fatal({ event: 'runner.sandbox_mode_refused' }, sandboxError);
   process.exit(1);
 }
+// Operator ceilings for sandbox containers (pids, timeouts, lifetime,
+// disk, image registries). Validated here so a typo stops the runner.
+let sandboxPolicy: SandboxPolicy;
+try {
+  sandboxPolicy = sandboxPolicyFromEnv(process.env);
+} catch (err: any) {
+  logger.fatal({ event: 'runner.sandbox_policy_invalid' }, err.message);
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${err.message}\n`);
+  process.exit(1);
+}
+logger.info(
+  {
+    event: 'runner.sandbox_policy',
+    ...sandboxPolicy.limits,
+    maxLifetimeMs: sandboxPolicy.maxLifetimeMs,
+    ...sandboxPolicy.disk,
+    imageRegistries: sandboxPolicy.allowedImagePrefixes ?? '*',
+  },
+  'sandbox ceilings',
+);
+
 if (unsandboxedProductionOptIn(process.env)) {
   logger.warn(
     { event: 'runner.sandbox_mode_unsafe_opt_in', optIn: UNSANDBOXED_OPT_IN_ENV },
@@ -104,6 +126,10 @@ const driverFactoryOpts = {
   dockerBin: process.env.RUNNER_DOCKER_BIN,
   egressNetwork: process.env.RUNNER_EGRESS_NETWORK,
   dnsResolver: process.env.RUNNER_DNS_RESOLVER,
+  limits: sandboxPolicy.limits,
+  allowedImagePrefixes: sandboxPolicy.allowedImagePrefixes,
+  maxLifetimeMs: sandboxPolicy.maxLifetimeMs,
+  disk: sandboxPolicy.disk,
   k8sNamespace: process.env.RUNNER_K8S_NAMESPACE,
   k8sAuth: (process.env.RUNNER_K8S_AUTH === 'in-cluster' ? 'in-cluster' : 'default') as
     | 'default'
@@ -431,6 +457,9 @@ worker.on('failed', (job, err) => {
   }
 });
 
+const ORPHAN_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+let orphanSweepTimer: NodeJS.Timeout | undefined;
+
 const probePort = Number(process.env.RUNNER_HEALTH_PORT ?? 9091);
 const probeServer = startProbeServer({ port: probePort, redis: conn, logger });
 
@@ -448,6 +477,15 @@ driverPromise
           'orphan sandbox sweep failed; continuing startup',
         ),
       );
+      // Keep sweeping while the runner is up: finished sandboxes, and
+      // ones still running past the lifetime bound (their supervisor is
+      // gone).
+      orphanSweepTimer = setInterval(() => {
+        d.purgeOrphans().catch((err) =>
+          logger.warn({ err: err?.message ?? err }, 'periodic orphan sandbox sweep failed'),
+        );
+      }, ORPHAN_SWEEP_INTERVAL_MS);
+      orphanSweepTimer.unref();
     }
     logger.info({ concurrency, sandboxDriver: d.name }, 'runner started');
   })
@@ -462,6 +500,7 @@ async function shutdown() {
     await cancelUnsub().catch(() => {});
   }
   probeServer.close();
+  if (orphanSweepTimer) clearInterval(orphanSweepTimer);
   await Promise.all([
     worker.close(),
     legacyWorker.close(),

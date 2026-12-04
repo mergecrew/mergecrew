@@ -118,6 +118,26 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bash"]
 ```
 
+### Allowed registries
+
+The docker driver only starts a project image from the registries or repository prefixes in `RUNNER_SANDBOX_IMAGE_REGISTRIES`. The default is `docker.io/library/,ghcr.io/mergecrew/`: official Docker Hub images (`node:22`, `python:3.13-slim`, ...) and the stock Mergecrew images. A reference without a registry is resolved the way Docker resolves it, so `node:22` means `docker.io/library/node:22` and `acme/ci` means `docker.io/acme/ci`. Prefixes match whole path segments. A bare host such as `registry.example.com` allows every repository on that registry, and `*` allows any image. `RUNNER_DEFAULT_IMAGE` is always allowed. A step whose `runner.image` is outside the list fails before any image is pulled. For the example above, add `ghcr.io/acme/` to the list.
+
+### Sandbox ceilings
+
+A project's `runner.resources` can ask for less than the operator ceilings, never more. The driver lowers the request and logs `sandbox.resources_clamped`.
+
+| Variable | Default | Applies to |
+|---|---|---|
+| `RUNNER_SANDBOX_MAX_PIDS` | `1024` | processes per sandbox |
+| `RUNNER_SANDBOX_MAX_TIMEOUT` | `2h` | wall clock per command (`runner.resources.timeout`, default 20m, is enforced on every command) |
+| `RUNNER_SANDBOX_MAX_LIFETIME` | `6h` | how long a sandbox container lives. Its keep-alive process exits after that, and the orphan sweep force-removes sandboxes still running 15 minutes later. |
+| `RUNNER_SANDBOX_MAX_DISK` | `10Gi` | workspace size, checked after each command. Above it the sandbox stops and later commands fail with the reason. |
+| `RUNNER_WORK_MIN_FREE_DISK` | `2Gi` | free space on the workspace filesystem, checked every 5 s while a command runs. Below it the sandbox is stopped. |
+
+`0` turns either disk guard off. Put `/var/mergecrew` on its own filesystem, or give it a quota, if builds must never compete with Postgres or Redis for disk.
+
+The orphan sweep runs at startup and then every 15 minutes. Every sandbox a step starts is stopped when the step ends, including when the step fails with an error.
+
 ### Private registry credentials
 
 The docker driver uses the supervisor host's `~/.docker/config.json` for `docker pull` authentication. Two routes:

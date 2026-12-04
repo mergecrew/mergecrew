@@ -165,6 +165,7 @@ import { clampSandboxResources, resolveSandboxResources, sandboxLimitsFromEnv } 
 import { maybeRunMiseInstall } from './mise-install.js';
 import { maybeBuildDevcontainer } from './devcontainer-build.js';
 import { maybeRunSetup } from './setup-script.js';
+import { guardSandboxes } from './sandbox-guard.js';
 import { resolveCacheMounts } from './cache-mounts.js';
 
 interface StepArgs {
@@ -200,7 +201,34 @@ interface StepArgs {
   executor?: 'local' | 'agent';
 }
 
+/**
+ * Run one agent step. Every sandbox the step starts is stopped when the
+ * step ends, however it ends: the normal path stops its own sandbox, and
+ * the guard stops anything still running after an early return or an
+ * exception.
+ */
 export async function runStep(args: StepArgs): Promise<StepOutcome> {
+  const guard = guardSandboxes(args.driver, (handle, err) =>
+    args.logger.warn(
+      { event: 'runner.sandbox_stop_failed', stepId: args.stepId, sandbox: handle.id, err: (err as Error)?.message ?? err },
+      'sandbox stop failed after the step ended',
+    ),
+  );
+  try {
+    return await runStepInner({ ...args, driver: guard.driver });
+  } finally {
+    const leftover = guard.live();
+    if (leftover.length > 0) {
+      args.logger.warn(
+        { event: 'runner.sandbox_stopped_by_guard', stepId: args.stepId, sandboxes: leftover.map((h) => h.id) },
+        'stopping sandboxes the step left running',
+      );
+      await guard.stopAll();
+    }
+  }
+}
+
+async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const { organizationId, projectId, runId, workflowRunId, stepId, agentRef, eventlog, logger, cancellation, driver } = args;
   const executor = args.executor ?? 'local';
 
@@ -2011,10 +2039,8 @@ export async function runStep(args: StepArgs): Promise<StepOutcome> {
   // leak across BullMQ jobs in this process.
   unregisterCancellation?.();
   // Tear the sandbox down. No-op for ProcessDriver; for container drivers
-  // (#557) this removes the per-run container. #557 will also need to
-  // wrap the whole step in try/finally so early-return paths still call
-  // stop() — for now we accept the leak risk because ProcessDriver has
-  // no state to leak.
+  // (#557) this removes the per-run container. Early returns and
+  // exceptions are covered by the guard in `runStep`.
   await driver.stop(sandbox).catch((err: any) =>
     logger.warn({ runId, err: err?.message ?? err }, 'sandbox stop failed'),
   );

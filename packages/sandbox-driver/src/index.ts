@@ -19,9 +19,19 @@ export {
   CONTAINER_WORKSPACE,
   SANDBOX_UID,
   SANDBOX_GID,
+  DEFAULT_SANDBOX_MAX_LIFETIME_MS,
   dockerCliEnv,
+  effectiveTimeoutMs,
   type DockerDriverOpts,
 } from './docker-driver.js';
+export {
+  clampResources,
+  imageAllowed,
+  parseImagePrefixes,
+  qualifyImageRef,
+  type ClampResult,
+  type SandboxLimits,
+} from './sandbox-limits.js';
 export { chownWorkspaceForSandbox, type ChownLogger } from './workspace-prep.js';
 export {
   SandboxPolicyError,

@@ -501,6 +501,15 @@ services:
       RUNNER_DOCKER_BIN:
       RUNNER_EGRESS_NETWORK:
       RUNNER_DNS_RESOLVER:
+      # Operator ceilings for sandbox containers (apps/runner/src/
+      # sandbox-policy-env.ts): pids, per-command timeout, container
+      # lifetime, workspace size, free-disk floor, image registries.
+      RUNNER_SANDBOX_MAX_PIDS:
+      RUNNER_SANDBOX_MAX_TIMEOUT:
+      RUNNER_SANDBOX_MAX_LIFETIME:
+      RUNNER_SANDBOX_MAX_DISK:
+      RUNNER_WORK_MIN_FREE_DISK:
+      RUNNER_SANDBOX_IMAGE_REGISTRIES:
       RUNNER_HEARTBEAT_INTERVAL_MS:
       RUNNER_K8S_AUTH:
       RUNNER_K8S_NAMESPACE:
