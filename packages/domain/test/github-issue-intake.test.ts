@@ -8,11 +8,14 @@ import {
   CANCEL_REASON_ISSUE_CLAIMED,
   CANCEL_REASON_ISSUE_CLOSED,
   CANCEL_REASON_ISSUE_NOT_APPROVED,
+  CANCEL_REASON_ISSUE_WAITING,
   CANCEL_REASON_USER,
   DEFAULT_MAX_ISSUES_PER_RUN,
   DEFAULT_IN_PROGRESS_LABEL,
   DEFAULT_PROPOSED_LABEL,
+  issueBudgetProfile,
   issueClaimedElsewhere,
+  issueDependencies,
   issueIntakeSettings,
   issueQueueVerdict,
   issuesClosedByRun,
@@ -31,6 +34,7 @@ import {
   type GitHubTrustApi,
 } from '../src/github-trust.js';
 import { TASK_DESCRIPTION_MAX } from '../src/task-intent.js';
+import { parseIntentBudgetTag } from '../src/budget-profiles.js';
 
 const MAINTAINER = { login: 'octo-maintainer', type: 'User' };
 const WRITER = { login: 'octo-writer', type: 'User' };
@@ -39,7 +43,9 @@ const APP = { login: 'mergecrew[bot]', type: 'Bot' };
 
 const ROLES: Record<string, string> = { 'octo-maintainer': 'maintain', 'octo-writer': 'write' };
 
-function gate(opts: { events?: GitHubIssueEvent[]; failPermission?: boolean; failEvents?: boolean } = {}) {
+function gate(
+  opts: { events?: GitHubIssueEvent[]; failPermission?: boolean; failEvents?: boolean } = {},
+) {
   const calls = { permission: 0, events: 0 };
   const api: GitHubTrustApi = {
     async getPermission(login) {
@@ -76,12 +82,18 @@ const OFF = { autoQueueMaintainerIssues: false };
 
 describe('issueQueueVerdict (trust decisions)', () => {
   it('maintainer-opened issue: queued only when auto-queue is on', async () => {
-    expect(await issueQueueVerdict(gate().gate, issue(), ON)).toEqual({ queue: true, via: 'maintainer_opened' });
+    expect(await issueQueueVerdict(gate().gate, issue(), ON)).toEqual({
+      queue: true,
+      via: 'maintainer_opened',
+    });
     expect(await issueQueueVerdict(gate().gate, issue({ user: WRITER }), ON)).toEqual({
       queue: true,
       via: 'maintainer_opened',
     });
-    expect(await issueQueueVerdict(gate().gate, issue(), OFF)).toEqual({ queue: false, reason: 'auto_queue_off' });
+    expect(await issueQueueVerdict(gate().gate, issue(), OFF)).toEqual({
+      queue: false,
+      reason: 'auto_queue_off',
+    });
   });
 
   it('auto-queue off: an unlabeled issue costs no API call', async () => {
@@ -99,23 +111,36 @@ describe('issueQueueVerdict (trust decisions)', () => {
 
   it('the App adding the approval label does not count', async () => {
     const g = gate({ events: [labeledBy(APP)] });
-    const v = await issueQueueVerdict(g.gate, issue({ user: APP, labels: [DEFAULT_APPROVAL_LABEL] }), ON);
+    const v = await issueQueueVerdict(
+      g.gate,
+      issue({ user: APP, labels: [DEFAULT_APPROVAL_LABEL] }),
+      ON,
+    );
     expect(v).toEqual({ queue: false, reason: 'app_proposed' });
   });
 
   it('labeled by a maintainer: queued (always, toggle off too), including App-opened issues', async () => {
     const events = [labeledBy(MAINTAINER)];
     for (const user of [STRANGER, APP, MAINTAINER]) {
-      const v = await issueQueueVerdict(gate({ events }).gate, issue({ user, labels: [DEFAULT_APPROVAL_LABEL] }), OFF);
+      const v = await issueQueueVerdict(
+        gate({ events }).gate,
+        issue({ user, labels: [DEFAULT_APPROVAL_LABEL] }),
+        OFF,
+      );
       expect(v).toEqual({ queue: true, via: 'approval_label' });
     }
   });
 
   it('a webhook sender stands in for the events lookup', async () => {
     const g = gate();
-    const v = await issueQueueVerdict(g.gate, issue({ user: STRANGER, labels: [DEFAULT_APPROVAL_LABEL] }), OFF, {
-      labeledBy: MAINTAINER,
-    });
+    const v = await issueQueueVerdict(
+      g.gate,
+      issue({ user: STRANGER, labels: [DEFAULT_APPROVAL_LABEL] }),
+      OFF,
+      {
+        labeledBy: MAINTAINER,
+      },
+    );
     expect(v).toEqual({ queue: true, via: 'approval_label' });
     expect(g.calls.events).toBe(0);
   });
@@ -130,7 +155,11 @@ describe('issueQueueVerdict (trust decisions)', () => {
   });
 
   it('unlabeled issue from an outsider: not queued', async () => {
-    const v = await issueQueueVerdict(gate().gate, issue({ user: STRANGER, author_association: 'NONE' }), ON);
+    const v = await issueQueueVerdict(
+      gate().gate,
+      issue({ user: STRANGER, author_association: 'NONE' }),
+      ON,
+    );
     expect(v).toEqual({ queue: false, reason: 'not_approved' });
   });
 
@@ -146,16 +175,24 @@ describe('issueQueueVerdict (trust decisions)', () => {
   it('an issue someone took is never queued, and costs no API call', async () => {
     const g = gate({ events: [labeledBy(MAINTAINER)] });
     const approved = { labels: [DEFAULT_APPROVAL_LABEL] };
-    expect(await issueQueueVerdict(g.gate, issue({ ...approved, assignees: [WRITER] }), ON)).toEqual({
-      queue: false,
-      reason: 'claimed',
-    });
-    expect(await issueQueueVerdict(g.gate, issue({ ...approved, assignee: STRANGER }), ON)).toEqual({
-      queue: false,
-      reason: 'claimed',
-    });
     expect(
-      await issueQueueVerdict(g.gate, issue({ labels: [DEFAULT_APPROVAL_LABEL, { name: 'MergeCrew:In-Progress' }] }), ON),
+      await issueQueueVerdict(g.gate, issue({ ...approved, assignees: [WRITER] }), ON),
+    ).toEqual({
+      queue: false,
+      reason: 'claimed',
+    });
+    expect(await issueQueueVerdict(g.gate, issue({ ...approved, assignee: STRANGER }), ON)).toEqual(
+      {
+        queue: false,
+        reason: 'claimed',
+      },
+    );
+    expect(
+      await issueQueueVerdict(
+        g.gate,
+        issue({ labels: [DEFAULT_APPROVAL_LABEL, { name: 'MergeCrew:In-Progress' }] }),
+        ON,
+      ),
     ).toEqual({ queue: false, reason: 'claimed' });
     expect(g.calls).toEqual({ permission: 0, events: 0 });
   });
@@ -167,12 +204,18 @@ describe('issueQueueVerdict (trust decisions)', () => {
       queue: true,
       via: 'approval_label',
     });
-    expect(await issueQueueVerdict(g, issue({ labels }), { ...ON, inProgressLabel: 'ai:busy' })).toMatchObject({
+    expect(
+      await issueQueueVerdict(g, issue({ labels }), { ...ON, inProgressLabel: 'ai:busy' }),
+    ).toMatchObject({
       queue: true,
     });
     // An assignee counts even when this project holds the label.
-    expect(issueClaimedElsewhere({ labels, assignees: [MAINTAINER] }, DEFAULT_IN_PROGRESS_LABEL, true)).toBe(true);
-    expect(issueClaimedElsewhere({ labels: [], assignees: [] }, DEFAULT_IN_PROGRESS_LABEL)).toBe(false);
+    expect(
+      issueClaimedElsewhere({ labels, assignees: [MAINTAINER] }, DEFAULT_IN_PROGRESS_LABEL, true),
+    ).toBe(true);
+    expect(issueClaimedElsewhere({ labels: [], assignees: [] }, DEFAULT_IN_PROGRESS_LABEL)).toBe(
+      false,
+    );
   });
 
   it('pull requests are not issues', async () => {
@@ -208,15 +251,31 @@ const QUEUE = { queue: true, via: 'approval_label' } as const;
 
 describe('planIssueTask', () => {
   it('creates a task for a qualifying issue with none', () => {
-    expect(planIssueTask({ verdict: QUEUE, existing: [], body: 'B', trigger: 'passive' })).toEqual({ kind: 'create' });
+    expect(planIssueTask({ verdict: QUEUE, existing: [], body: 'B', trigger: 'passive' })).toEqual({
+      kind: 'create',
+    });
   });
 
   it('is idempotent: same body → none; edited issue → update the queued body', () => {
-    expect(planIssueTask({ verdict: QUEUE, existing: [row({ body: 'B' })], body: 'B', trigger: 'explicit' })).toEqual({
+    expect(
+      planIssueTask({
+        verdict: QUEUE,
+        existing: [row({ body: 'B' })],
+        body: 'B',
+        trigger: 'explicit',
+      }),
+    ).toEqual({
       kind: 'none',
       reason: 'up_to_date',
     });
-    expect(planIssueTask({ verdict: QUEUE, existing: [row({ body: 'old' })], body: 'new', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({
+        verdict: QUEUE,
+        existing: [row({ body: 'old' })],
+        body: 'new',
+        trigger: 'passive',
+      }),
+    ).toEqual({
       kind: 'update_body',
       id: 'task-1',
     });
@@ -224,19 +283,36 @@ describe('planIssueTask', () => {
 
   it('cancels a still-queued task when the issue closes or loses its approval', () => {
     expect(
-      planIssueTask({ verdict: { queue: false, reason: 'closed' }, existing: [row({})], body: 'B', trigger: 'passive' }),
+      planIssueTask({
+        verdict: { queue: false, reason: 'closed' },
+        existing: [row({})],
+        body: 'B',
+        trigger: 'passive',
+      }),
     ).toEqual({ kind: 'cancel', ids: ['task-1'], reason: CANCEL_REASON_ISSUE_CLOSED });
     expect(
-      planIssueTask({ verdict: { queue: false, reason: 'not_approved' }, existing: [row({})], body: 'B', trigger: 'passive' }),
+      planIssueTask({
+        verdict: { queue: false, reason: 'not_approved' },
+        existing: [row({})],
+        body: 'B',
+        trigger: 'passive',
+      }),
     ).toEqual({ kind: 'cancel', ids: ['task-1'], reason: CANCEL_REASON_ISSUE_NOT_APPROVED });
   });
 
   it('cancels a still-queued task when someone else takes the issue, and requeues once they let go', () => {
     expect(
-      planIssueTask({ verdict: { queue: false, reason: 'claimed' }, existing: [row({})], body: 'B', trigger: 'passive' }),
+      planIssueTask({
+        verdict: { queue: false, reason: 'claimed' },
+        existing: [row({})],
+        body: 'B',
+        trigger: 'passive',
+      }),
     ).toEqual({ kind: 'cancel', ids: ['task-1'], reason: CANCEL_REASON_ISSUE_CLAIMED });
     const cancelled = row({ status: 'cancelled', cancelReason: CANCEL_REASON_ISSUE_CLAIMED });
-    expect(planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' }),
+    ).toEqual({
       kind: 'create',
     });
   });
@@ -244,9 +320,16 @@ describe('planIssueTask', () => {
   it('never touches a task a run already took', () => {
     const picked = row({ status: 'picked_up' });
     expect(
-      planIssueTask({ verdict: { queue: false, reason: 'closed' }, existing: [picked], body: 'B', trigger: 'passive' }),
+      planIssueTask({
+        verdict: { queue: false, reason: 'closed' },
+        existing: [picked],
+        body: 'B',
+        trigger: 'passive',
+      }),
     ).toEqual({ kind: 'none', reason: 'not_queued' });
-    expect(planIssueTask({ verdict: QUEUE, existing: [picked], body: 'B', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [picked], body: 'B', trigger: 'passive' }),
+    ).toEqual({
       kind: 'none',
       reason: 'already_handled',
     });
@@ -254,36 +337,53 @@ describe('planIssueTask', () => {
 
   it('requeues after a sync cancel (reopened / relabeled)', () => {
     const cancelled = row({ status: 'cancelled', cancelReason: CANCEL_REASON_ISSUE_CLOSED });
-    expect(planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' }),
+    ).toEqual({
       kind: 'create',
     });
   });
 
   it('a task a person cancelled comes back only on an explicit relabel', () => {
     const cancelled = row({ status: 'cancelled', cancelReason: CANCEL_REASON_USER });
-    expect(planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'passive' }),
+    ).toEqual({
       kind: 'none',
       reason: 'already_handled',
     });
-    expect(planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'explicit' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [cancelled], body: 'B', trigger: 'explicit' }),
+    ).toEqual({
       kind: 'create',
     });
   });
 
   it('an explicit relabel after a finished run queues again, but not while the run is going', () => {
     const done = row({ status: 'picked_up', runActive: false });
-    expect(planIssueTask({ verdict: QUEUE, existing: [done], body: 'B', trigger: 'explicit' })).toEqual({ kind: 'create' });
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [done], body: 'B', trigger: 'explicit' }),
+    ).toEqual({ kind: 'create' });
     const running = row({ status: 'picked_up', runActive: true });
-    expect(planIssueTask({ verdict: QUEUE, existing: [running], body: 'B', trigger: 'explicit' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [running], body: 'B', trigger: 'explicit' }),
+    ).toEqual({
       kind: 'none',
       reason: 'run_active',
     });
   });
 
   it('judges by the newest row', () => {
-    const older = row({ id: 'a', status: 'cancelled', cancelReason: CANCEL_REASON_ISSUE_CLOSED, createdAt: new Date(1) });
+    const older = row({
+      id: 'a',
+      status: 'cancelled',
+      cancelReason: CANCEL_REASON_ISSUE_CLOSED,
+      createdAt: new Date(1),
+    });
     const newer = row({ id: 'b', status: 'picked_up', createdAt: new Date(2) });
-    expect(planIssueTask({ verdict: QUEUE, existing: [older, newer], body: 'B', trigger: 'passive' })).toEqual({
+    expect(
+      planIssueTask({ verdict: QUEUE, existing: [older, newer], body: 'B', trigger: 'passive' }),
+    ).toEqual({
       kind: 'none',
       reason: 'already_handled',
     });
@@ -315,7 +415,9 @@ describe('settings, source keys and bodies', () => {
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 2,
     });
-    expect(issueIntakeSettings({ autoQueueMaintainerIssues: 'yes', maxIssuesPerRun: -1 })).toMatchObject({
+    expect(
+      issueIntakeSettings({ autoQueueMaintainerIssues: 'yes', maxIssuesPerRun: -1 }),
+    ).toMatchObject({
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
     });
@@ -337,12 +439,20 @@ describe('settings, source keys and bodies', () => {
       body: '<!-- template hint -->\r\nUsers want it.',
       html_url: 'https://github.com/acme/web/issues/3',
     });
-    expect(body).toBe('Add dark mode\n\nUsers want it.\n\nFrom GitHub issue #3: https://github.com/acme/web/issues/3');
-    expect(issueTaskBody({ number: 4, title: 'Only a title' })).toBe('Only a title\n\nFrom GitHub issue #4');
+    expect(body).toBe(
+      'Add dark mode\n\nUsers want it.\n\nFrom GitHub issue #3: https://github.com/acme/web/issues/3',
+    );
+    expect(issueTaskBody({ number: 4, title: 'Only a title' })).toBe(
+      'Only a title\n\nFrom GitHub issue #4',
+    );
   });
 
   it('caps a long issue body', () => {
-    const body = issueTaskBody({ number: 5, title: 'Long', body: 'x'.repeat(TASK_DESCRIPTION_MAX * 2) });
+    const body = issueTaskBody({
+      number: 5,
+      title: 'Long',
+      body: 'x'.repeat(TASK_DESCRIPTION_MAX * 2),
+    });
     expect(body.length).toBeLessThanOrEqual(TASK_DESCRIPTION_MAX + 10);
     expect(body.endsWith('From GitHub issue #5')).toBe(true);
   });
@@ -350,7 +460,9 @@ describe('settings, source keys and bodies', () => {
 
 describe('issue title similarity', () => {
   it('treats near-identical titles as duplicates', () => {
-    expect(issueTitleSimilarity('Add retry to export job', 'add retry to the export job!')).toBeGreaterThanOrEqual(0.8);
+    expect(
+      issueTitleSimilarity('Add retry to export job', 'add retry to the export job!'),
+    ).toBeGreaterThanOrEqual(0.8);
     expect(issueTitleSimilarity('Add retry to export job', 'Dark mode for settings')).toBe(0);
     expect(issueTitleSimilarity('#', '#')).toBe(1);
   });
@@ -374,8 +486,12 @@ describe('default lifecycle: follow-ups as issues', () => {
       const a = cfg.agents[ref]!;
       expect(a.skills).toContain('tracker.create_issue');
       expect(a.systemPrompt).toMatch(/file it with tracker\.create_issue/);
-      expect(a.systemPrompt).toMatch(/Never record\s+follow-ups, TODO lists or backlogs in repo files/);
-      expect(a.systemPrompt).toMatch(/no secrets,\s+credentials, infrastructure details or internal URLs/);
+      expect(a.systemPrompt).toMatch(
+        /Never record\s+follow-ups, TODO lists or backlogs in repo files/,
+      );
+      expect(a.systemPrompt).toMatch(
+        /no secrets,\s+credentials, infrastructure details or internal URLs/,
+      );
     }
   });
 });
@@ -394,7 +510,13 @@ describe('backlogFileEdits', () => {
         'docs/specs/export.md',
         'README.md',
       ]),
-    ).toEqual(['BACKLOG.md', 'docs/TODO.md', 'docs/roadmap-2027.md', 'TODO', 'notes/follow-ups.txt']);
+    ).toEqual([
+      'BACKLOG.md',
+      'docs/TODO.md',
+      'docs/roadmap-2027.md',
+      'TODO',
+      'notes/follow-ups.txt',
+    ]);
   });
 });
 
@@ -421,5 +543,101 @@ describe('closing issues from a PR', () => {
     expect(withClosingKeywords('see #12', [1])).toBe('see #12\n\nCloses #1');
     expect(withClosingKeywords('', [3])).toBe('Closes #3');
     expect(withClosingKeywords('Body', [])).toBe('Body');
+  });
+});
+
+describe('issue dependencies', () => {
+  const REPO = 'acme/widgets';
+
+  it('reads #n references and same-repo URLs on "Depends on" lines only', () => {
+    const body = [
+      'Some context mentioning #3.',
+      '**Depends on:** #12, #4 and https://github.com/Acme/Widgets/issues/30',
+      'depends on #12 again',
+      'See also #99.',
+    ].join('\n');
+    expect(issueDependencies(body, REPO, 7)).toEqual([4, 12, 30]);
+  });
+
+  it("ignores other repos' references, the issue itself, and bodies without the phrase", () => {
+    expect(
+      issueDependencies(
+        'Depends on other/repo#5, https://github.com/other/repo/issues/6 and #7',
+        REPO,
+        7,
+      ),
+    ).toEqual([]);
+    expect(issueDependencies('Blocked by #5', REPO, 7)).toEqual([]);
+    expect(issueDependencies(null, REPO)).toEqual([]);
+  });
+
+  it('holds an approved issue while a dependency is open, and only asks when it would queue', async () => {
+    let asked = 0;
+    const open = async () => {
+      asked++;
+      return [12];
+    };
+    const approved = issue({ labels: [DEFAULT_APPROVAL_LABEL] });
+    const g = gate({ events: [labeledBy(MAINTAINER)] });
+    expect(await issueQueueVerdict(g.gate, approved, OFF, { openDependencies: open })).toEqual({
+      queue: false,
+      reason: 'waiting',
+      openDependencies: [12],
+    });
+    expect(
+      await issueQueueVerdict(g.gate, approved, OFF, { openDependencies: async () => [] }),
+    ).toEqual({
+      queue: true,
+      via: 'approval_label',
+    });
+    // Not approved: no dependency lookups at all.
+    asked = 0;
+    await issueQueueVerdict(gate().gate, issue(), OFF, { openDependencies: open });
+    expect(asked).toBe(0);
+  });
+
+  it('cancels a queued task that starts waiting, and re-creates it when released', () => {
+    const queued: ExistingIssueTask = {
+      id: 't1',
+      status: 'queued',
+      body: 'b',
+      cancelReason: null,
+      createdAt: new Date(),
+    };
+    const held = planIssueTask({
+      verdict: { queue: false, reason: 'waiting', openDependencies: [3] },
+      existing: [queued],
+      body: 'b',
+      trigger: 'passive',
+    });
+    expect(held).toEqual({ kind: 'cancel', ids: ['t1'], reason: CANCEL_REASON_ISSUE_WAITING });
+    const released = planIssueTask({
+      verdict: { queue: true, via: 'approval_label' },
+      existing: [{ ...queued, status: 'cancelled', cancelReason: CANCEL_REASON_ISSUE_WAITING }],
+      body: 'b',
+      trigger: 'passive',
+    });
+    expect(released).toEqual({ kind: 'create' });
+  });
+});
+
+describe('issue labels pick a budget profile', () => {
+  const PROFILES = ['default', 'research', 'quick'];
+
+  it('tags the task title with the first declared profile a label names', () => {
+    const body = issueTaskBody(
+      { number: 9, title: 'Find the roof points', labels: [{ name: 'Research' }, 'quick'] },
+      { budgetProfiles: PROFILES },
+    );
+    expect(body.split('\n')[0]).toBe('[research] Find the roof points');
+    expect(parseIntentBudgetTag(body)).toBe('research');
+  });
+
+  it('never tags with default, unknown labels or without profiles', () => {
+    expect(issueBudgetProfile(['default', 'bug'], PROFILES)).toBeNull();
+    expect(issueBudgetProfile(['research'], [])).toBeNull();
+    expect(issueTaskBody({ number: 4, title: 'Only a title', labels: ['research'] })).toBe(
+      'Only a title\n\nFrom GitHub issue #4',
+    );
   });
 });

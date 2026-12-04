@@ -5,6 +5,7 @@ import {
   HELD_LABEL_STATES,
   INTENT_STATUS_CANCELLED,
   INTENT_STATUS_QUEUED,
+  issueDependencies,
   issueQueueVerdict,
   issueSourceKey,
   issueTaskBody,
@@ -16,7 +17,11 @@ import {
   type IssueTrigger,
 } from '@mergecrew/domain';
 import { TERMINAL_STATUSES } from './run-outcome.js';
-import { issuesClientFor, loadIssueSyncTarget, type IssueSyncTarget } from './github-issue-client.js';
+import {
+  issuesClientFor,
+  loadIssueSyncTarget,
+  type IssueSyncTarget,
+} from './github-issue-client.js';
 
 /**
  * GitHub issues → queued tasks (see `@mergecrew/domain` github-issue-intake
@@ -73,7 +78,10 @@ export interface IssueTaskStore {
 }
 
 function isUniqueViolation(err: unknown): boolean {
-  return (err as { code?: string } | null)?.code === 'P2002' || /unique constraint/i.test(String((err as Error)?.message));
+  return (
+    (err as { code?: string } | null)?.code === 'P2002' ||
+    /unique constraint/i.test(String((err as Error)?.message))
+  );
 }
 
 export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
@@ -150,22 +158,43 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
  * Returns the action taken (`none` when nothing changed).
  */
 export async function syncIssue(args: {
-  target: Pick<IssueSyncTarget, 'organizationId' | 'projectId' | 'repoFullName' | 'settings'>;
+  target: Pick<
+    IssueSyncTarget,
+    'organizationId' | 'projectId' | 'repoFullName' | 'settings' | 'budgetProfiles'
+  >;
   issue: RawGitHubIssue;
   gate: GitHubTrustGate;
   store: IssueTaskStore;
   trigger: IssueTrigger;
   /** Signed webhook sender who just added the approval label. */
   labeledBy?: GitHubActor | null;
+  /**
+   * Whether issue `n` of the repo is open, for the "Depends on" check.
+   * Omitted: dependencies aren't checked.
+   */
+  isOpen?: (n: number) => Promise<boolean>;
 }): Promise<IssueTaskAction> {
-  const { target, issue, gate, store, trigger } = args;
+  const { target, issue, gate, store, trigger, isOpen } = args;
   const sourceKey = issueSourceKey(target.repoFullName, issue.number);
   const existing = await store.listForIssue(target.projectId, sourceKey);
   // The in-progress label this project's own run put on the issue isn't
   // someone else's claim (e.g. a plan-only run handed the task back).
   const heldHere = existing.some((t) => HELD_LABEL_STATES.has(t.issueLabelState ?? ''));
-  const verdict = await issueQueueVerdict(gate, issue, target.settings, { labeledBy: args.labeledBy, heldHere });
-  const body = issueTaskBody(issue);
+  const deps = issueDependencies(issue.body, target.repoFullName, issue.number);
+  const openDependencies =
+    isOpen && deps.length > 0
+      ? async () => {
+          const open: number[] = [];
+          for (const n of deps) if (await isOpen(n)) open.push(n);
+          return open;
+        }
+      : undefined;
+  const verdict = await issueQueueVerdict(gate, issue, target.settings, {
+    labeledBy: args.labeledBy,
+    heldHere,
+    openDependencies,
+  });
+  const body = issueTaskBody(issue, { budgetProfiles: target.budgetProfiles ?? [] });
   const action = planIssueTask({ verdict, existing, body, trigger });
   switch (action.kind) {
     case 'create': {
@@ -202,7 +231,9 @@ interface IssuesWebhookPayload {
 }
 
 /** The issue-sync targets an `issues` webhook routes to: same installation and repo id. */
-export async function routeIssuesWebhook(payload: IssuesWebhookPayload): Promise<IssueSyncTarget[]> {
+export async function routeIssuesWebhook(
+  payload: IssuesWebhookPayload,
+): Promise<IssueSyncTarget[]> {
   const installationId = payload.installation?.id != null ? String(payload.installation.id) : '';
   const repoId = payload.repository?.id != null ? String(payload.repository.id) : '';
   if (!/^\d+$/.test(installationId) || !/^\d+$/.test(repoId)) return [];
@@ -233,10 +264,106 @@ export interface IssueSyncClient {
   readonly trust: GitHubTrustGate;
   getIssueRaw(number: number): Promise<RawGitHubIssue | null>;
   listIssuesUpdatedSince(since: Date, perPage?: number): Promise<RawGitHubIssue[]>;
+  /** Every open issue; without it, waiting issues are only re-checked when they change. */
+  listOpenIssuesRaw?(maxPages?: number): Promise<{ issues: RawGitHubIssue[]; complete: boolean }>;
 }
 
 function labelNames(issue: RawGitHubIssue | undefined): string[] {
-  return (issue?.labels ?? []).map((l) => (typeof l === 'string' ? l : (l?.name ?? '')).toLowerCase());
+  return (issue?.labels ?? []).map((l) =>
+    (typeof l === 'string' ? l : (l?.name ?? '')).toLowerCase(),
+  );
+}
+
+/**
+ * "Is issue n open?" for the dependency check, asked of GitHub at most
+ * once per issue. `open` (an open-issue list) answers without a call
+ * when it is complete. A missing issue (deleted, a pull request,
+ * another repo) doesn't hold anything back.
+ */
+function openLookup(
+  client: IssueSyncClient,
+  open?: { numbers: Set<number>; complete: boolean },
+): (n: number) => Promise<boolean> {
+  const seen = new Map<number, Promise<boolean>>();
+  return (n) => {
+    if (open?.numbers.has(n)) return Promise.resolve(true);
+    if (open?.complete) return Promise.resolve(false);
+    let p = seen.get(n);
+    if (!p) {
+      p = client.getIssueRaw(n).then((i) => i?.state === 'open');
+      seen.set(n, p);
+    }
+    return p;
+  };
+}
+
+/** Approved issues one sweep re-checks at most (each may cost GitHub calls). */
+export const SWEEP_MAX = 25;
+
+/**
+ * Re-check approved open issues that the update-based reconcile can't
+ * see change: ones whose dependencies closed (queue them), ones queued
+ * while a dependency was reopened (take them back), and approved ones
+ * that never got a task, e.g. labelled before the project's approval
+ * label was set. `skip`: issues already synced in this pass.
+ */
+export async function sweepOpenIssues(args: {
+  target: IssueSyncTarget;
+  client: IssueSyncClient;
+  store: IssueTaskStore;
+  skip?: Set<number>;
+}): Promise<{ created: number; cancelled: number } | null> {
+  const { target, client, store } = args;
+  if (!client.listOpenIssuesRaw) return null;
+  const { issues, complete } = await client.listOpenIssuesRaw();
+  const numbers = new Set(issues.map((i) => i.number));
+  const isOpen = openLookup(client, { numbers, complete });
+  const approval = target.settings.approvalLabel.toLowerCase();
+  const out = { created: 0, cancelled: 0 };
+  let checked = 0;
+  // Oldest first, so a planned sequence is queued in order.
+  const approved = issues
+    .filter((i) => !args.skip?.has(i.number) && labelNames(i).includes(approval))
+    .sort((a, b) => a.number - b.number);
+  for (const issue of approved) {
+    if (checked >= SWEEP_MAX) break;
+    let waiting = false;
+    for (const n of issueDependencies(issue.body, target.repoFullName, issue.number)) {
+      if (await isOpen(n)) {
+        waiting = true;
+        break;
+      }
+    }
+    const rows = await store.listForIssue(
+      target.projectId,
+      issueSourceKey(target.repoFullName, issue.number),
+    );
+    const queued = rows.some((r) => r.status === INTENT_STATUS_QUEUED);
+    // Worth a sync: queued but waiting again, or ready and the sync would
+    // create a task (never had one, or the sync itself cancelled it).
+    const due = waiting
+      ? queued
+      : !queued &&
+        planIssueTask({
+          verdict: { queue: true, via: 'approval_label' },
+          existing: rows,
+          body: '',
+          trigger: 'passive',
+        }).kind === 'create';
+    if (!due) continue;
+    checked++;
+    const r = await syncIssue({
+      target,
+      issue,
+      gate: client.trust,
+      store,
+      trigger: 'passive',
+      isOpen,
+    });
+    if (r.kind === 'create') out.created++;
+    else if (r.kind === 'cancel') out.cancelled++;
+  }
+  return out;
 }
 
 /**
@@ -250,7 +377,13 @@ export async function handleIssuesWebhook(
   const p = (payload ?? {}) as IssuesWebhookPayload;
   const action = p.action ?? '';
   const number = Number(p.issue?.number);
-  if (!SYNC_ACTIONS.has(action) || !Number.isSafeInteger(number) || number <= 0 || p.issue?.pull_request) return [];
+  if (
+    !SYNC_ACTIONS.has(action) ||
+    !Number.isSafeInteger(number) ||
+    number <= 0 ||
+    p.issue?.pull_request
+  )
+    return [];
 
   const targets = await (deps.loadTargets ?? routeIssuesWebhook)(p);
   const results: Array<{ projectId: string; action: IssueTaskAction }> = [];
@@ -259,31 +392,43 @@ export async function handleIssuesWebhook(
     const approval = target.settings.approvalLabel.toLowerCase();
     const inProgress = target.settings.inProgressLabel.toLowerCase();
     const labelEvent = action === 'labeled' || action === 'unlabeled';
-    // Only the approval and in-progress labels change whether an issue is queued.
+    // Only the approval and in-progress labels change whether an issue is
+    // queued; a budget profile's label changes its task's tag.
     const eventLabel = (p.label?.name ?? '').toLowerCase();
-    if (labelEvent && eventLabel !== approval && eventLabel !== inProgress) continue;
+    const profileLabel = (target.budgetProfiles ?? []).some((b) => b.toLowerCase() === eventLabel);
+    if (labelEvent && eventLabel !== approval && eventLabel !== inProgress && !profileLabel)
+      continue;
+    // Closing or reopening an issue can release or hold the issues that depend on it.
+    const sweep = action === 'closed' || action === 'reopened' || action === 'deleted';
 
     // Skip the GitHub calls when nothing can change: no task for the
     // issue yet, no approval label on it, and either auto-queue is off
     // or the App opened it. Most issue traffic on a busy repo ends here.
     const hasApproval = labelNames(p.issue).includes(approval);
     const fromApp = (p.issue?.user?.login ?? '').toLowerCase().endsWith('[bot]');
-    if (!hasApproval && (!target.settings.autoQueueMaintainerIssues || fromApp)) {
+    if (!sweep && !hasApproval && (!target.settings.autoQueueMaintainerIssues || fromApp)) {
       const sourceKey = issueSourceKey(target.repoFullName, number);
       const rows = await store.listForIssue(target.projectId, sourceKey);
       if (!rows.some((r) => r.status === INTENT_STATUS_QUEUED)) {
-        results.push({ projectId: target.projectId, action: { kind: 'none', reason: 'not_queued' } });
+        results.push({
+          projectId: target.projectId,
+          action: { kind: 'none', reason: 'not_queued' },
+        });
         continue;
       }
     }
 
     const client = await (deps.clientFor ?? issuesClientFor)(target);
     if (!client) {
-      deps.logger.warn({ projectId: target.projectId }, 'issue sync: GitHub App not configured; skipping');
+      deps.logger.warn(
+        { projectId: target.projectId },
+        'issue sync: GitHub App not configured; skipping',
+      );
       continue;
     }
     // Webhooks can arrive out of order: act on the issue as it is now.
-    const current = action === 'deleted' || action === 'transferred' ? null : await client.getIssueRaw(number);
+    const current =
+      action === 'deleted' || action === 'transferred' ? null : await client.getIssueRaw(number);
     const issue: RawGitHubIssue = current ?? {
       ...(p.issue as RawGitHubIssue),
       number,
@@ -292,15 +437,37 @@ export async function handleIssuesWebhook(
     // Re-applying the approval label is a maintainer's explicit request.
     let trigger: IssueTrigger = 'passive';
     let labeledBy: GitHubActor | null = null;
-    if (action === 'labeled' && eventLabel === approval && p.sender && !(p.sender.login ?? '').endsWith('[bot]')) {
+    if (
+      action === 'labeled' &&
+      eventLabel === approval &&
+      p.sender &&
+      !(p.sender.login ?? '').endsWith('[bot]')
+    ) {
       if (await client.trust.isTrustedActor(p.sender)) {
         trigger = 'explicit';
         labeledBy = p.sender;
       }
     }
-    const result = await syncIssue({ target, issue, gate: client.trust, store, trigger, labeledBy });
+    const result = await syncIssue({
+      target,
+      issue,
+      gate: client.trust,
+      store,
+      trigger,
+      labeledBy,
+      isOpen: openLookup(client),
+    });
+    const swept = sweep
+      ? await sweepOpenIssues({ target, client, store, skip: new Set([number]) })
+      : null;
     deps.logger.info(
-      { projectId: target.projectId, issue: number, event: action, result: result.kind },
+      {
+        projectId: target.projectId,
+        issue: number,
+        event: action,
+        result: result.kind,
+        ...(swept ?? {}),
+      },
       'issue sync: webhook handled',
     );
     results.push({ projectId: target.projectId, action: result });
@@ -339,13 +506,37 @@ export async function reconcileProjectIssues(args: {
   if (!client) return null;
   const store = (deps.storeFor ?? prismaIssueTaskStore)(target.organizationId);
   const issues = await client.listIssuesUpdatedSince(since, RECONCILE_PAGE);
-  const out: ReconcileResult = { checked: 0, created: 0, updated: 0, cancelled: 0, nextSince: startedAt };
+  const out: ReconcileResult = {
+    checked: 0,
+    created: 0,
+    updated: 0,
+    cancelled: 0,
+    nextSince: startedAt,
+  };
+  const isOpen = openLookup(client);
   for (const issue of issues) {
     out.checked++;
-    const r = await syncIssue({ target, issue, gate: client.trust, store, trigger: 'passive' });
+    const r = await syncIssue({
+      target,
+      issue,
+      gate: client.trust,
+      store,
+      trigger: 'passive',
+      isOpen,
+    });
     if (r.kind === 'create') out.created++;
     else if (r.kind === 'update_body') out.updated++;
     else if (r.kind === 'cancel') out.cancelled++;
+  }
+  const swept = await sweepOpenIssues({
+    target,
+    client,
+    store,
+    skip: new Set(issues.filter((i) => i.state === 'open').map((i) => i.number)),
+  });
+  if (swept) {
+    out.created += swept.created;
+    out.cancelled += swept.cancelled;
   }
   if (issues.length >= RECONCILE_PAGE) {
     const last = issues[issues.length - 1]?.updated_at;
@@ -389,9 +580,17 @@ export async function runReconcileJob(
       : new Date(now.getTime() - RECONCILE_LOOKBACK_MS);
   const result = await reconcileProjectIssues({ target, since, deps, now });
   if (!result) return null;
-  await deps.redis.set(reconcileCursorKey(projectId), result.nextSince.toISOString(), 'EX', CURSOR_TTL_S);
+  await deps.redis.set(
+    reconcileCursorKey(projectId),
+    result.nextSince.toISOString(),
+    'EX',
+    CURSOR_TTL_S,
+  );
   if (result.created || result.updated || result.cancelled) {
-    deps.logger.info({ projectId, ...result, nextSince: result.nextSince.toISOString() }, 'issue sync: reconciled');
+    deps.logger.info(
+      { projectId, ...result, nextSince: result.nextSince.toISOString() },
+      'issue sync: reconciled',
+    );
   }
   return result;
 }

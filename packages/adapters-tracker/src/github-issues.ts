@@ -53,11 +53,14 @@ export class GitHubIssuesProvider implements TrackerProvider {
     this.trust = new GitHubTrustGate(
       {
         getPermission: async (login) => {
-          const r = await this.kit.request('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
-            owner: this.owner,
-            repo: this.name,
-            username: login,
-          });
+          const r = await this.kit.request(
+            'GET /repos/{owner}/{repo}/collaborators/{username}/permission',
+            {
+              owner: this.owner,
+              repo: this.name,
+              username: login,
+            },
+          );
           const d = r.data as { role_name?: string | null; permission?: string | null };
           return d.role_name ?? d.permission ?? null;
         },
@@ -103,13 +106,20 @@ export class GitHubIssuesProvider implements TrackerProvider {
     if (!Number.isInteger(number) || number <= 0) throw new Error(`bad issue id ${id}`);
     let raw: any;
     try {
-      raw = (await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })).data;
+      raw = (
+        await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })
+      ).data;
     } catch {
       // Fail-closed: can't read it → can't vouch for it.
       throw new IneligibleGitHubItemError('issue', id, this.trust.approvalLabel);
     }
     const e = await this.trust.eligibility(raw);
-    if (!e.eligible) throw new IneligibleGitHubItemError(raw.pull_request ? 'pull request' : 'issue', id, this.trust.approvalLabel);
+    if (!e.eligible)
+      throw new IneligibleGitHubItemError(
+        raw.pull_request ? 'pull request' : 'issue',
+        id,
+        this.trust.approvalLabel,
+      );
     return { raw, via: e.via };
   }
 
@@ -141,6 +151,28 @@ export class GitHubIssuesProvider implements TrackerProvider {
   }
 
   /**
+   * Every open issue (not pull requests), up to `maxPages` pages of 100;
+   * `complete` is false when there were more. NOT trust-filtered. Used
+   * to see which issues are still open when checking dependencies.
+   */
+  async listOpenIssuesRaw(maxPages = 10): Promise<{ issues: RawGitHubIssue[]; complete: boolean }> {
+    const issues: RawGitHubIssue[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const r = await this.kit.issues.listForRepo({
+        owner: this.owner,
+        repo: this.name,
+        state: 'open',
+        per_page: 100,
+        page,
+      });
+      const data = r.data as RawGitHubIssue[];
+      for (const i of data) if (!i.pull_request) issues.push(i);
+      if (data.length < 100) return { issues, complete: true };
+    }
+    return { issues, complete: false };
+  }
+
+  /**
    * Issues (not pull requests) updated at or after `since`, any state,
    * least recently updated first (so a caller can resume after a full
    * page). One request; NOT trust-filtered: the
@@ -168,14 +200,17 @@ export class GitHubIssuesProvider implements TrackerProvider {
   async getIssueRaw(number: number): Promise<RawGitHubIssue | null> {
     let data: any;
     try {
-      data = (await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })).data;
+      data = (
+        await this.kit.issues.get({ owner: this.owner, repo: this.name, issue_number: number })
+      ).data;
     } catch (err: any) {
       if (err?.status === 404 || err?.status === 410) return null;
       throw err;
     }
     if (!data || data.pull_request) return null;
     const repoUrl = String(data.repository_url ?? '').toLowerCase();
-    if (repoUrl && !repoUrl.endsWith(`/repos/${this.owner}/${this.name}`.toLowerCase())) return null;
+    if (repoUrl && !repoUrl.endsWith(`/repos/${this.owner}/${this.name}`.toLowerCase()))
+      return null;
     return data as RawGitHubIssue;
   }
 
@@ -218,7 +253,12 @@ export class GitHubIssuesProvider implements TrackerProvider {
    * issue sync's own run-status comments on issues it already queued.
    */
   async postComment(number: number, body: string): Promise<{ id: number }> {
-    const r = await this.kit.issues.createComment({ owner: this.owner, repo: this.name, issue_number: number, body });
+    const r = await this.kit.issues.createComment({
+      owner: this.owner,
+      repo: this.name,
+      issue_number: number,
+      body,
+    });
     return { id: r.data.id };
   }
 
@@ -230,13 +270,23 @@ export class GitHubIssuesProvider implements TrackerProvider {
    */
   async addLabel(number: number, label: string): Promise<void> {
     const add = () =>
-      this.kit.issues.addLabels({ owner: this.owner, repo: this.name, issue_number: number, labels: [label] });
+      this.kit.issues.addLabels({
+        owner: this.owner,
+        repo: this.name,
+        issue_number: number,
+        labels: [label],
+      });
     try {
       await add();
     } catch (err: any) {
       if (err?.status !== 404 && err?.status !== 422) throw err;
       try {
-        await this.kit.issues.createLabel({ owner: this.owner, repo: this.name, name: label, color: 'fbca04' });
+        await this.kit.issues.createLabel({
+          owner: this.owner,
+          repo: this.name,
+          name: label,
+          color: 'fbca04',
+        });
       } catch (createErr: any) {
         // 422: it exists after all (or was created meanwhile).
         if (createErr?.status !== 422) throw createErr;
@@ -248,7 +298,12 @@ export class GitHubIssuesProvider implements TrackerProvider {
   /** Take `label` off the issue. A label it doesn't carry (404) is fine. */
   async removeLabel(number: number, label: string): Promise<void> {
     try {
-      await this.kit.issues.removeLabel({ owner: this.owner, repo: this.name, issue_number: number, name: label });
+      await this.kit.issues.removeLabel({
+        owner: this.owner,
+        repo: this.name,
+        issue_number: number,
+        name: label,
+      });
     } catch (err: any) {
       if (err?.status !== 404 && err?.status !== 410) throw err;
     }
@@ -256,7 +311,12 @@ export class GitHubIssuesProvider implements TrackerProvider {
 
   /** Replace the body of a comment the App posted. Throws on 404 (deleted). */
   async editComment(commentId: number, body: string): Promise<void> {
-    await this.kit.issues.updateComment({ owner: this.owner, repo: this.name, comment_id: commentId, body });
+    await this.kit.issues.updateComment({
+      owner: this.owner,
+      repo: this.name,
+      comment_id: commentId,
+      body,
+    });
   }
 
   async commentIssue(id: string, body: string): Promise<void> {
