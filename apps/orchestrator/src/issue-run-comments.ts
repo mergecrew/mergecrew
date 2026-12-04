@@ -9,6 +9,7 @@ import {
   INTENT_STATUS_PICKED_UP,
   issueClaimedElsewhere,
   parseIssueSourceKey,
+  runDryRunOf,
   type IssueLabelState,
 } from '@mergecrew/domain';
 import { issuesClientFor, loadIssueSyncTarget, type IssueSyncTarget } from './github-issue-client.js';
@@ -32,6 +33,10 @@ import { TERMINAL_STATUSES } from './run-outcome.js';
  *   - finished with a pull request (whose body says `Closes #<n>`): the
  *     label stays until the PR merges and closes the issue;
  *   - finished without one (e.g. plan-only): the label comes off.
+ *
+ * A dry run leaves the issue alone: the re-check still runs (it only
+ * reads the issue, and a taken or closed issue still cancels the run),
+ * but no label is added and no comment is posted.
  *
  * Driven by `TASK_CLAIMED`, `RUN_COMPLETED`, `RUN_FAILED` and
  * `RUN_CANCELLED` events (the eventlog fanout enqueues a `run-comments`
@@ -160,6 +165,8 @@ export interface RunInfo {
   projectSlug: string;
   /** The run opened a (non dry-run) pull request; its body closes the run's issues. */
   openedPr: boolean;
+  /** The run is a dry run: nothing is written to the issue. */
+  dryRun: boolean;
 }
 
 export interface RunCommentStore {
@@ -195,8 +202,15 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
           select: {
             status: true,
             projectId: true,
-            project: { select: { slug: true, organization: { select: { slug: true } } } },
-            changesets: { where: { prNumber: { not: null }, isDryRun: false }, select: { id: true }, take: 1 },
+            metadata: true,
+            project: {
+              select: { slug: true, dryRun: true, organization: { select: { slug: true } } },
+            },
+            changesets: {
+              where: { prNumber: { not: null }, isDryRun: false },
+              select: { id: true },
+              take: 1,
+            },
           },
         }),
       );
@@ -207,6 +221,7 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
         orgSlug: run.project.organization.slug,
         projectSlug: run.project.slug,
         openedPr: run.changesets.length > 0,
+        dryRun: runDryRunOf(run.metadata) ?? run.project.dryRun,
       };
     },
     async issueTasks(runId) {
@@ -287,7 +302,7 @@ export interface RunCommentDeps {
 export interface RunIssueResult {
   taskId: string;
   plan: RunCommentPlan['kind'];
-  label?: ClaimLabelPlan['kind'] | 'conflict';
+  label?: ClaimLabelPlan['kind'] | 'conflict' | 'dry_run';
 }
 
 /**
@@ -351,15 +366,26 @@ export async function syncRunIssueComments(
         deps.logger.info({ runId, issue: issue.number, reason: conflict, cancelled }, 'issue claim: issue not available');
         return out;
       }
+      if (run.dryRun) {
+        // Dry run: the issue stays as it is. `skipped` means this run
+        // never labels or comments on it, now or when it ends.
+        await store.saveLabel(task.id, runId, 'skipped');
+        result.label = 'dry_run';
+        deps.logger.info(
+          { runId, issue: issue.number },
+          'issue claim: dry run; issue left unchanged',
+        );
+        continue;
+      }
       await store.saveLabel(task.id, runId, 'checked');
       await client!.addLabel(issue.number, label);
       await store.saveLabel(task.id, runId, 'added');
-    } else if (labelPlan.kind === 'add') {
+    } else if (labelPlan.kind === 'add' && !run.dryRun) {
       if (!(await getClient())) return out;
       await client!.addLabel(issue.number, label);
       await store.saveLabel(task.id, runId, 'added');
     } else if (labelPlan.kind === 'keep') {
-      if (labelPlan.add) {
+      if (labelPlan.add && !run.dryRun) {
         if (!(await getClient())) return out;
         await client!.addLabel(issue.number, label);
       }
@@ -371,8 +397,9 @@ export async function syncRunIssueComments(
     }
 
     // The comment belongs to the run that has the task; a run that found
-    // the issue taken never comments.
-    if (!pickedHere || storedLabel === 'skipped') continue;
+    // the issue taken, or a dry run, never comments. (A dry run may still
+    // take off a label it put on before it was recorded as a dry run.)
+    if (!pickedHere || storedLabel === 'skipped' || run.dryRun) continue;
     const plan = planRunComment({ commentId: task.issueCommentId, state: task.issueCommentState }, desired);
     result.plan = plan.kind;
     if (plan.kind === 'none') continue;
