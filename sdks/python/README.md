@@ -6,8 +6,17 @@ A thin httpx-based wrapper that mirrors the canonical surface of `@mergecrew/sdk
 
 ## Install
 
+The SDK isn't published to PyPI. Install it from source:
+
 ```sh
-pip install mergecrew
+pip install "git+https://github.com/mergecrew/mergecrew.git#subdirectory=sdks/python"
+```
+
+Or from a local checkout, in editable mode:
+
+```sh
+git clone https://github.com/mergecrew/mergecrew.git
+pip install -e mergecrew/sdks/python
 ```
 
 Requires Python 3.11 or newer. CI tests 3.11, 3.13 and 3.15.
@@ -18,18 +27,21 @@ Requires Python 3.11 or newer. CI tests 3.11, 3.13 and 3.15.
 import os
 from mergecrew import Mergecrew
 
-mc = Mergecrew(api_key=os.environ["MERGECREW_API_KEY"])  # mc_live_… from org settings
+mc = Mergecrew(
+    api_key=os.environ["MERGECREW_API_KEY"],  # mc_live_… from org settings
+    base_url=os.environ["MERGECREW_API_URL"],  # e.g. http://localhost:4000
+)
 
 # List projects.
 for project in mc.list_projects("demo"):
     print(project["slug"])
 
 # Kick a manual run.
-run = mc.create_run("demo", "acme")
+run = mc.create_run("demo", "demo-saas")
 print(run["id"])
 
 # Walk the timeline.
-for event in mc.get_timeline("demo", "acme", run["id"]):
+for event in mc.get_timeline("demo", "demo-saas", run["id"]):
     print(event["type"], event["occurredAt"])
 ```
 
@@ -47,13 +59,11 @@ print(data["token"])  # shown ONCE — store it
 
 ## Configuration
 
-| Argument | Required | Default |
-|---|---|---|
-| `api_key` | yes | — |
-| `base_url` | no | `https://api.mergecrew.dev` |
-| `timeout` | no | `30.0` (seconds) |
-
-For self-hosted Mergecrew deployments, set `base_url` to your install's API host.
+| Argument   | Required | Default                    |
+| ---------- | -------- | -------------------------- |
+| `api_key`  | yes      | —                          |
+| `base_url` | yes      | — (your Mergecrew API URL) |
+| `timeout`  | no       | `30.0` (seconds)           |
 
 ## Async
 
