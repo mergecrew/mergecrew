@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1.7
+# mergecrew/docker-policy-proxy: checks the runner's sandbox container
+# creates and image pulls before they reach the Docker API (ADR-0012).
+#
+# The runtime image holds Node, the proxy and the policy part of
+# @mergecrew/sandbox-driver, nothing else: no third-party packages and
+# no Docker CLI or socket. docker-compose.prod.yml runs it as 10005 with
+# a read-only root and no capabilities.
+ARG NODE_VERSION=26-bookworm
+ARG NODE_SLIM_VERSION=26-bookworm-slim
+
+FROM node:${NODE_VERSION} AS base
+WORKDIR /repo
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
+COPY package.json ./
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
+
+# Every workspace package.json, and nothing else, so the install layer
+# stays cached until a manifest (or the lockfile) changes.
+FROM base AS manifests
+COPY apps /src/apps
+COPY packages /src/packages
+RUN mkdir -p /manifests && cd /src \
+  && find apps packages -mindepth 2 -maxdepth 2 -name package.json -exec cp --parents {} /manifests/ \;
+
+FROM base AS deps
+COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
+COPY --from=manifests /manifests/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
+    pnpm install --frozen-lockfile --filter "@mergecrew/docker-policy-proxy..."
+
+FROM deps AS build
+COPY . .
+RUN pnpm --filter "@mergecrew/docker-policy-proxy..." build
+
+FROM node:${NODE_SLIM_VERSION} AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /repo/apps/docker-policy-proxy/package.json /app/package.json
+COPY --from=build /repo/apps/docker-policy-proxy/dist /app/dist
+COPY --from=build /repo/packages/sandbox-driver/package.json /app/node_modules/@mergecrew/sandbox-driver/package.json
+COPY --from=build /repo/packages/sandbox-driver/dist /app/node_modules/@mergecrew/sandbox-driver/dist
+# Fail the build if the policy entry point doesn't load on its own.
+RUN node -e "require('/app/dist/policy.js'); require('/app/dist/config.js').policyFromEnv({})"
+USER 10005:10005
+EXPOSE 2375
+CMD ["node", "dist/main.js"]

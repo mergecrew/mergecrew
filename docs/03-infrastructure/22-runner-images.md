@@ -216,7 +216,7 @@ With `RUNNER_SANDBOX=process` build and test commands run inside the runner cont
 
 - `node` (the runner);
 - `git` over HTTPS (workspace clone / fetch / commit / push; SSH transports are disabled by the hardened git wrapper);
-- `docker` CLI against the Docker API proxy (`DockerDriver`; `DOCKER_HOST=tcp://docker-proxy:2375` with `docker-compose.prod.yml`);
+- `docker` CLI against the Docker API proxies (`DockerDriver`; `DOCKER_HOST=tcp://docker-policy:2375` with `docker-compose.prod.yml`);
 - the entrypoint's `gosu`, `stat`, `getent`, `addgroup`, `adduser`.
 
 The slim image is well under half the size (about 0.6 GB unpacked, against about 1.4 GB for the full one). It sets `MERGECREW_RUNNER_IMAGE_VARIANT=slim`, and the runner exits at startup with a clear error if it is started with `RUNNER_SANDBOX` unset or `process`, rather than failing mid-run on a missing compiler.

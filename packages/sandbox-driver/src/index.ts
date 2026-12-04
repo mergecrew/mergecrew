@@ -35,9 +35,22 @@ export {
   type ClampResult,
   type SandboxLimits,
 } from './sandbox-limits.js';
+export {
+  SANDBOX_SETTINGS_DEFAULTS,
+  parseDurationMs,
+  parseMemoryMb,
+  sandboxCacheRootFromEnv,
+  sandboxCpuMemoryFromEnv,
+  sandboxDefaultImageFromEnv,
+  sandboxImagePrefixesFromEnv,
+  sandboxMaxPidsFromEnv,
+  sandboxNetworksFromEnv,
+} from './sandbox-settings.js';
 export { chownWorkspaceForSandbox, type ChownLogger } from './workspace-prep.js';
 export {
+  SANDBOX_NAME_PATTERN,
   SandboxPolicyError,
+  isInsideRoot,
   assertSafeRunArgs,
   assertValidImageRef,
   isValidImageRef,

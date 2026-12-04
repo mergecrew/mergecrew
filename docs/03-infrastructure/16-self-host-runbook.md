@@ -187,7 +187,7 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to an Ubuntu host](#deploy-ubuntu) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
 
-1. **Confirm the supervisor can reach the Docker API.** `docker-compose.prod.yml` runs a restricted Docker API proxy (`docker-proxy`) and points the runner at it with `DOCKER_HOST`; the runner never mounts `/var/run/docker.sock`. Set `DOCKER_GID` in `.env` to the socket's group (`stat -c %g /var/run/docker.sock`). See [Docker socket security](37-runner-docker-sock-security.md). If you're running the supervisor as a host process (not in compose), point `DOCKER_HOST` at a similar proxy rather than putting the runner user in the docker group.
+1. **Confirm the supervisor can reach the Docker API.** `docker-compose.prod.yml` runs two Docker API proxies (`docker-policy`, which checks sandbox creates and image pulls, in front of `docker-proxy`, which holds the socket) and points the runner at the first with `DOCKER_HOST`; the runner never mounts `/var/run/docker.sock`. Set `DOCKER_GID` in `.env` to the socket's group (`stat -c %g /var/run/docker.sock`). See [Docker socket security](37-runner-docker-sock-security.md). If you're running the supervisor as a host process (not in compose), point `DOCKER_HOST` at a similar proxy rather than putting the runner user in the docker group.
 2. **Workspace and cache dirs.** Compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache` at the same paths inside the runner container so the sandbox `-v` source side is resolvable by the host daemon. The one-shot `prepare-volumes` service sets their ownership to uid 10003 (the runner and its sandboxes) on every `up`; nothing to do by hand.
 3. **Set the env.** `RUNNER_SANDBOX` can stay unset (docker is the default); remove any `RUNNER_SANDBOX=process`. Optional settings in `.env`:
 
@@ -349,7 +349,7 @@ sudo apt-get install -y postgresql-18 postgresql-18-pgvector
 
 Then create the roles and allow the docker bridge as described in [VM deploy § 6a](19-vm-deploy.md#6a-provision-postgres-roles-host-installed-postgresql).
 
-**3. Workspace dir and Docker socket group.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve; compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache`, and the one-shot `prepare-volumes` service gives them to uid 10003 (the runner and its sandboxes). Make sure no host account uses uids 10001–10004 (see [VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). The restricted Docker API proxy needs the socket's group id in `.env` (step 4):
+**3. Workspace dir and Docker socket group.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve; compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache`, and the one-shot `prepare-volumes` service gives them to uid 10003 (the runner and its sandboxes). Make sure no host account uses uids 10001–10005 (see [VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). The restricted Docker API proxy needs the socket's group id in `.env` (step 4):
 
 ```sh
 stat -c %g /var/run/docker.sock    # → DOCKER_GID in .env
@@ -412,13 +412,13 @@ To onboard the BYO agent path for non-trusted orgs, see [`34-runner-agent.md`](3
 
 **8. Hardening.**
 
-The runner never holds the Docker socket: it reaches a restricted API proxy, and every service runs with no capabilities, `no-new-privileges`, a read-only root filesystem and a dedicated uid ([VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). For multi-operator or regulated deployments, add one or more of the options in [Docker socket security](37-runner-docker-sock-security.md):
+The runner never holds the Docker socket: it reaches it through two restricted API proxies that also refuse any sandbox create or image pull outside the sandbox policy, and every service runs with no capabilities, `no-new-privileges`, a read-only root filesystem and a dedicated uid ([VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). For multi-operator or regulated deployments, add one or more of the options in [Docker socket security](37-runner-docker-sock-security.md):
 
-- A daemon-side authorization plugin, so the daemon itself refuses privileged or host-namespace containers.
+- A daemon-side authorization plugin, when the host runs other workloads too (it covers every client of the daemon).
 - Run **rootless docker** on the host (daemon access then only grants that user's privileges, not root).
 - Set `RUNNER_OCI_RUNTIME=runsc` (gVisor) or `sysbox-runc` so per-step sandboxes are double-isolated.
 
-**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner and `docker-proxy` services.
+**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner, `docker-policy` and `docker-proxy` services.
 
 ---
 

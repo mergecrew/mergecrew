@@ -46,14 +46,17 @@
 #   10002  web
 #   10003  runner, and the sandbox containers it starts (its own uid)
 #   10004  redis
+#   10005  docker-policy
 #   65534  docker-proxy, plus the Docker socket's group (DOCKER_GID)
 #
 # `prepare-volumes` runs once before the stack starts and hands the data
 # directories to these uids, including after an upgrade from the old
 # `node` (1000) / `redis` (999) owners.
 #
-# The runner reaches the Docker API only through `docker-proxy`, on an
-# internal network nothing else joins. See
+# The runner reaches the Docker API only through two proxies, each on
+# an internal network: `docker-policy` checks container creates and
+# image pulls against the sandbox policy, then `docker-proxy` (the only
+# holder of the Docker socket) allows the API paths the driver uses. See
 # docs/03-infrastructure/37-runner-docker-sock-security.md.
 
 x-logging: &logging
@@ -115,6 +118,31 @@ x-env-email: &env-email
   SMTP_URL:
   RESEND_API_KEY:
   MERGECREW_EMAIL_FROM:
+
+# uid:gid of the runner, which is also the uid:gid its sandbox
+# containers run as. docker-policy refuses a sandbox with any other user.
+x-runner-user: &runner-user '10003:10003'
+
+# Sandbox settings read by both the runner (its docker driver) and
+# docker-policy (which enforces them on every container create and image
+# pull), so the two can't disagree. Defaults live in
+# packages/sandbox-driver/src/sandbox-settings.ts.
+x-env-sandbox-policy: &env-sandbox-policy
+  # Same path on both sides of the runner's bind mounts: the driver passes
+  # these as bind-mount sources, which the host daemon resolves. Sandbox
+  # bind mounts must come from these two trees.
+  RUNNER_WORKSPACE_ROOT: /var/mergecrew/work
+  RUNNER_CACHE_ROOT: /var/mergecrew/cache
+  RUNNER_DEFAULT_IMAGE:
+  RUNNER_SANDBOX_IMAGE_REGISTRIES:
+  RUNNER_OCI_RUNTIME:
+  RUNNER_EGRESS_NETWORK:
+  # Per-sandbox ceilings on runner.resources from mergecrew.yaml
+  # (#899); defaults 2 CPUs / 2Gi / 1024 pids. Sandboxes run outside the
+  # runner's cgroup, so these bound what one project can reserve.
+  RUNNER_SANDBOX_MAX_CPU:
+  RUNNER_SANDBOX_MAX_MEMORY:
+  RUNNER_SANDBOX_MAX_PIDS:
 
 # Baseline for every service (see "Container hardening" above).
 x-hardening: &hardening
@@ -216,27 +244,23 @@ services:
       - /var/mergecrew/cache:/v/cache
       - ./secrets:/v/secrets
 
-  # Restricted Docker API for the runner (the only client). The runner
-  # never mounts /var/run/docker.sock; it sets DOCKER_HOST to this proxy.
+  # Restricted Docker API, second hop: the only service that mounts
+  # /var/run/docker.sock, and its only client is docker-policy (below).
   # wollomatic/socket-proxy, pinned by digest. What it enforces:
   #   - only the method + path pairs below (anything else: 403 / 405);
-  #   - every per-container call (start, exec, inspect, kill, remove)
-  #     names a sandbox container (mergecrew-<run uuid>-<8 hex>); a bare
-  #     container id or any other name is refused, so the runner cannot
-  #     start, exec into or inspect the other containers on the host;
+  #   - every per-container call (start, exec, inspect, kill, remove,
+  #     attach, wait, logs) names a sandbox container
+  #     (mergecrew-<run uuid>-<8 hex>); a bare container id or any other
+  #     name is refused, so the runner cannot start, exec into or inspect
+  #     the other containers on the host;
   #   - no container list: the runner only ever addresses the sandboxes
   #     it created, by name (its orphan sweep reads the names it
   #     recorded, see packages/sandbox-driver/src/docker-driver.ts);
   #   - bind-mount sources in a container create must be under
   #     /var/mergecrew/work or /var/mergecrew/cache.
-  # The proxy matches the request path only, never the query string, so
-  # it can't check which image an image pull names; the sandbox driver
-  # refuses images outside RUNNER_SANDBOX_IMAGE_REGISTRIES before it
-  # calls the API. It does not inspect other container-create fields
-  # (privileged mode, capabilities, host namespaces, devices) either; the
-  # driver refuses those too (packages/sandbox-driver/src/
-  # run-args-policy.ts). No image build, volume, network, swarm, system
-  # or plugin endpoints. Tested by
+  # It matches the request path only, never the query string or the
+  # rest of the body; docker-policy checks those. No image build, volume,
+  # network, swarm, system or plugin endpoints. Tested by
   # packages/sandbox-driver/test/docker-proxy-policy.spec.ts.
   # DOCKER_GID: group id of /var/run/docker.sock on the host
   # (`stat -c %g /var/run/docker.sock`); scripts/check-prod-env.sh checks it.
@@ -253,7 +277,7 @@ services:
       ]
     command:
       - -listenip=0.0.0.0
-      - -allowfrom=runner
+      - -allowfrom=docker-policy
       - -allowhealthcheck
       - -watchdoginterval=30
       - -stoponwatchdog
@@ -261,16 +285,16 @@ services:
       - -allowbindmountfrom=/var/mergecrew/work,/var/mergecrew/cache
       - -allowHEAD=(/v1\.[0-9]+)?/_ping
       - -allowGET=(/v1\.[0-9]+)?/(_ping|version)
-      - -allowGET=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/json
+      - -allowGET=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/(json|logs)
       - -allowGET=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/json
       - -allowPOST=(/v1\.[0-9]+)?/containers/create
-      - -allowPOST=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/(start|kill|exec)
+      - -allowPOST=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/(start|kill|exec|attach|wait)
       - -allowPOST=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/(start|resize)
       - -allowPOST=(/v1\.[0-9]+)?/images/create
       - -allowDELETE=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [docker-api]
+    networks: [docker-upstream]
     healthcheck:
       test: ['CMD', '/healthcheck']
       interval: 15s
@@ -281,6 +305,58 @@ services:
         limits:
           cpus: '0.25'
           memory: 64m
+
+  # Restricted Docker API, first hop: the runner's DOCKER_HOST. Checks
+  # what the path rules can't (apps/docker-policy-proxy, ADR-0012):
+  #   - container create: the whole JSON body against an allowlist. The
+  #     user must be the runner's own uid:gid; read-only root, all
+  #     capabilities dropped and no-new-privileges are required; no
+  #     privileged mode, added capabilities, devices, host namespaces,
+  #     other security options, runtimes, cgroup parents, sysctls or
+  #     mounts beyond binds from the two sandbox trees; the network is
+  #     none or RUNNER_EGRESS_NETWORK; cpu, memory and pids are set and
+  #     within RUNNER_SANDBOX_MAX_*; the name is a sandbox name;
+  #   - image pull: the image is from RUNNER_SANDBOX_IMAGE_REGISTRIES (or
+  #     is RUNNER_DEFAULT_IMAGE), resolved like the driver resolves it;
+  #   - GET /info: answered here with the default registry only.
+  # Everything else goes to docker-proxy unchanged, streams and
+  # `docker exec` / attach connection upgrades included. It holds no
+  # socket and accepts connections from the runner only.
+  docker-policy:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.docker-policy-proxy
+    image: ghcr.io/mergecrew/docker-policy-proxy:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
+    container_name: mergecrew-docker-policy
+    restart: unless-stopped
+    logging: *logging
+    <<: *hardening
+    user: '10005:10005'
+    tmpfs:
+      - /tmp:size=8m
+    environment:
+      <<: [*env-node, *env-sandbox-policy]
+      DOCKER_POLICY_LISTEN: 0.0.0.0:2375
+      DOCKER_POLICY_UPSTREAM: tcp://docker-proxy:2375
+      DOCKER_POLICY_ALLOW_FROM: runner
+      DOCKER_POLICY_SANDBOX_USER: *runner-user
+    networks: [docker-api, docker-upstream]
+    healthcheck:
+      <<: *healthcheck
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:2375/_policy/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+    depends_on:
+      docker-proxy: { condition: service_healthy }
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128m
 
   # The api Dockerfile's `migrate` target: the Prisma CLI plus the
   # schema and migrations, kept out of the api image itself (#929).
@@ -500,7 +576,7 @@ services:
     # another uid without root.
     # No ./secrets mount and no group 10001: the GitHub App key stays
     # with the api and orchestrator.
-    user: '10003:10003'
+    user: *runner-user
     tmpfs:
       - /tmp:size=256m,mode=1777
     # The runner needs DATABASE_URL (withTenant step bookkeeping) and
@@ -509,20 +585,16 @@ services:
     # private key or the internal token: tenant secrets and GitHub tokens
     # come from the api per step (step credentials, see the header).
     environment:
-      <<: [*env-backend, *env-email]
+      <<: [*env-backend, *env-email, *env-sandbox-policy]
       # App id / slug only (bot login for trusted intake); no private key.
       GITHUB_APP_ID:
       GITHUB_APP_SLUG:
       # The api inside the compose network, for step credentials.
       MERGECREW_INTERNAL_API_URL: http://api:4000
-      # Same path on both sides of the bind mount below — the
-      # DockerDriver passes this as the source path of the sandbox
-      # container's `-v workspacePath:/workspace`, and that source is
-      # resolved by the **host** daemon. EPIC #828.
-      RUNNER_WORKSPACE_ROOT: /var/mergecrew/work
-      RUNNER_CACHE_ROOT: /var/mergecrew/cache
-      # Docker API through the restricted proxy, never the raw socket.
-      DOCKER_HOST: tcp://docker-proxy:2375
+      # RUNNER_WORKSPACE_ROOT / RUNNER_CACHE_ROOT come from
+      # x-env-sandbox-policy (EPIC #828).
+      # Docker API through the policy proxy, never the raw socket.
+      DOCKER_HOST: tcp://docker-policy:2375
       HOME: /tmp
       API_BASE_URL:
       MERGECREW_API_BASE_URL:
@@ -549,31 +621,22 @@ services:
       RUNNER_SANDBOX:
       MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER:
       RUNNER_CONCURRENCY:
-      # Per-sandbox ceilings on runner.resources from mergecrew.yaml
-      # (#899); defaults 2 CPUs / 2Gi. Sandboxes run outside this
-      # container's cgroup, so these bound what one project can reserve.
-      RUNNER_SANDBOX_MAX_CPU:
-      RUNNER_SANDBOX_MAX_MEMORY:
       # Per-org fairness and limits for bring-your-own runner steps.
       RUNNER_MAX_SLOTS_PER_ORG:
       RUNNER_MAX_BYO_SLOTS:
       RUNNER_SLOT_RETRY_MS:
       RUNNER_REMOTE_STEP_MAX_MS:
       RUNNER_AGENT_EXCHANGE_CODE_TTL_MS:
-      RUNNER_DEFAULT_IMAGE:
-      RUNNER_OCI_RUNTIME:
       RUNNER_DOCKER_BIN:
-      RUNNER_EGRESS_NETWORK:
       RUNNER_DNS_RESOLVER:
-      # Operator ceilings for sandbox containers (apps/runner/src/
-      # sandbox-policy-env.ts): pids, per-command timeout, container
-      # lifetime, workspace size, free-disk floor, image registries.
-      RUNNER_SANDBOX_MAX_PIDS:
+      # More operator ceilings for sandbox containers (apps/runner/src/
+      # sandbox-policy-env.ts): per-command timeout, container lifetime,
+      # workspace size, free-disk floor. Pids, cpu, memory, images,
+      # runtime and network are in x-env-sandbox-policy.
       RUNNER_SANDBOX_MAX_TIMEOUT:
       RUNNER_SANDBOX_MAX_LIFETIME:
       RUNNER_SANDBOX_MAX_DISK:
       RUNNER_WORK_MIN_FREE_DISK:
-      RUNNER_SANDBOX_IMAGE_REGISTRIES:
       RUNNER_HEARTBEAT_INTERVAL_MS:
       RUNNER_K8S_AUTH:
       RUNNER_K8S_NAMESPACE:
@@ -595,7 +658,7 @@ services:
       # (prepare-volumes). The paths are the SAME on host and inside the
       # container so the runner's workspace / cache paths are resolvable
       # by the host daemon when it processes sandbox `-v` flags; the
-      # Docker API proxy only accepts bind mounts from these two trees.
+      # Docker API proxies only accept bind mounts from these two trees.
       - /var/mergecrew/work:/var/mergecrew/work
       - /var/mergecrew/cache:/var/mergecrew/cache
     healthcheck:
@@ -610,7 +673,7 @@ services:
     depends_on:
       prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
-      docker-proxy: { condition: service_healthy }
+      docker-policy: { condition: service_healthy }
       api: { condition: service_healthy }
     deploy:
       resources:
@@ -754,8 +817,11 @@ networks:
   # containers not attached to it (web, sandboxes) can't reach Redis.
   redis:
     internal: true
-  # Runner <-> docker-proxy only. `internal` = no route outside the host.
+  # Runner <-> docker-policy only. `internal` = no route outside the host.
   docker-api:
+    internal: true
+  # docker-policy <-> docker-proxy only; the runner is not on it.
+  docker-upstream:
     internal: true
   # Optional per-project egress network (#834). External so the
   # operator provisions it via scripts/provision-egress-network.sh

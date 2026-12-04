@@ -23,6 +23,7 @@ import {
 } from './orphan-sweep.js';
 import { assertSafeRunArgs, assertValidImageRef, SandboxPolicyError } from './run-args-policy.js';
 import { clampResources, imageAllowed, type SandboxLimits } from './sandbox-limits.js';
+import { SANDBOX_SETTINGS_DEFAULTS, sandboxCacheRootFromEnv } from './sandbox-settings.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -178,17 +179,16 @@ export class DockerDriver implements SandboxDriver {
   private readonly sandboxes = new Map<string, { timeoutMs?: number; stoppedReason?: string }>();
 
   constructor(opts: DockerDriverOpts = {}) {
-    this.defaultImage = opts.defaultImage ?? 'node:20-bookworm-slim';
+    this.defaultImage = opts.defaultImage ?? SANDBOX_SETTINGS_DEFAULTS.defaultImage;
     this.ociRuntime = opts.ociRuntime;
     this.bin = opts.dockerBin ?? 'docker';
     this.egressNetwork = opts.egressNetwork;
     this.dnsResolver = opts.dnsResolver;
     this.allowedMountRoots =
       opts.allowedMountRoots ??
-      [
-        process.env.RUNNER_WORKSPACE_ROOT,
-        process.env.RUNNER_CACHE_ROOT ?? '/var/mergecrew/cache',
-      ].filter((r): r is string => typeof r === 'string' && r.length > 0);
+      [process.env.RUNNER_WORKSPACE_ROOT, sandboxCacheRootFromEnv(process.env)].filter(
+        (r): r is string => typeof r === 'string' && r.length > 0,
+      );
     this.limits = opts.limits ?? {};
     this.allowedImagePrefixes = opts.allowedImagePrefixes ?? null;
     this.maxLifetimeMs =

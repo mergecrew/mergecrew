@@ -2,7 +2,7 @@
 
 ## Component map
 
-The production layout, as `docker-compose.prod.yml` runs it on one host. Edge labels name the Docker network a connection uses. `redis` and `docker-api` are internal-only networks; sandbox containers join none of the stack's networks.
+The production layout, as `docker-compose.prod.yml` runs it on one host. Edge labels name the Docker network a connection uses. `redis`, `docker-api` and `docker-upstream` are internal-only networks; sandbox containers join none of the stack's networks.
 
 ```mermaid
 flowchart LR
@@ -16,6 +16,7 @@ flowchart LR
         cron[worker-cron]
         runner["runner<br/>step supervisor"]
         redis[("Redis<br/>password required")]
+        policy["docker-policy<br/>sandbox policy"]
         proxy["docker-proxy<br/>restricted Docker API"]
         pg[("Postgres 18<br/>RLS")]
         daemon["Docker daemon"]
@@ -32,7 +33,8 @@ flowchart LR
     cron --> pg
     runner --> pg
     runner -->|internal: step credentials| api
-    runner -->|docker-api| proxy
+    runner -->|docker-api| policy
+    policy -->|docker-upstream| proxy
     proxy -->|socket| daemon
     daemon --> sandbox
     runner -->|HTTPS| ext["LLM providers, GitHub,<br/>deploy targets"]
@@ -41,8 +43,9 @@ flowchart LR
 - **web** is the only service a browser talks to. It is the BFF: NextAuth sessions, server-side rendering and a proxy to the API. It doesn't join the Redis network or hold database credentials.
 - **api** owns tenant-aware CRUD, auth, gates, cost tracking, the runner-agent endpoints, and the step-credential exchange that hands the runner its per-step secrets.
 - **orchestrator** runs the durable run engine on BullMQ and Postgres, routes each step by the org's runner profile, and signs a credential for every step it dispatches.
-- **runner** runs the agent loop for one step at a time per slot. It calls the model, applies tool policy, and runs build and shell work in a sandbox container through the Docker API proxy. It never mounts the Docker socket.
-- **docker-proxy** is the only container with the Docker socket. It allows only the API calls the sandbox driver needs ([ADR-0011](../adrs/0011-docker-api-proxy.md)).
+- **runner** runs the agent loop for one step at a time per slot. It calls the model, applies tool policy, and runs build and shell work in a sandbox container through the Docker API proxies. It never mounts the Docker socket.
+- **docker-policy** is the runner's Docker API endpoint. It checks every sandbox container create and image pull against the sandbox policy, then forwards it ([ADR-0012](../adrs/0012-docker-policy-proxy.md)).
+- **docker-proxy** is the only container with the Docker socket. It allows only the API calls the sandbox driver needs, and only from `docker-policy` ([ADR-0011](../adrs/0011-docker-api-proxy.md)).
 - **worker-cron** finds due schedules, checks readiness, and runs nightly evals.
 - **runner-agent** runs on an org's own machine for bring-your-own runners. It pulls work from the API over HTTPS; nothing connects to it.
 - **Postgres** usually runs on the host (Postgres 18 with pgvector, RLS). **Redis** backs BullMQ, pubsub for live updates, and rate-limit counters.

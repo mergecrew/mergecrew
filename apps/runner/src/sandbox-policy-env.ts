@@ -14,8 +14,14 @@
  *                                    a project image may come from    default docker.io/library/,ghcr.io/mergecrew/
  *                                    (`*` = any; RUNNER_DEFAULT_IMAGE is always allowed)
  */
-import { parseImagePrefixes, type SandboxLimits } from '@mergecrew/sandbox-driver';
-import { parseDurationMs, parseMemoryMb } from './runner-config.js';
+import {
+  SANDBOX_SETTINGS_DEFAULTS,
+  parseDurationMs,
+  parseMemoryMb,
+  sandboxImagePrefixesFromEnv,
+  sandboxMaxPidsFromEnv,
+  type SandboxLimits,
+} from '@mergecrew/sandbox-driver';
 
 export interface SandboxPolicy {
   limits: SandboxLimits;
@@ -25,13 +31,15 @@ export interface SandboxPolicy {
   allowedImagePrefixes: string[] | null;
 }
 
+// Pids and registries are shared with the Docker API policy proxy
+// (@mergecrew/sandbox-driver sandbox-settings.ts).
 export const SANDBOX_POLICY_DEFAULTS = {
-  maxPids: 1024,
+  maxPids: SANDBOX_SETTINGS_DEFAULTS.maxPids,
   maxTimeout: '2h',
   maxLifetime: '6h',
   maxDisk: '10Gi',
   minFreeDisk: '2Gi',
-  imageRegistries: 'docker.io/library/,ghcr.io/mergecrew/',
+  imageRegistries: SANDBOX_SETTINGS_DEFAULTS.imageRegistries,
 } as const;
 
 function value(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
@@ -64,11 +72,7 @@ function size(env: NodeJS.ProcessEnv, key: string, fallback: string): number {
 
 /** Parse and validate the sandbox policy. Throws on an invalid value. */
 export function sandboxPolicyFromEnv(env: NodeJS.ProcessEnv): SandboxPolicy {
-  const pidsRaw = value(env, 'RUNNER_SANDBOX_MAX_PIDS', String(SANDBOX_POLICY_DEFAULTS.maxPids));
-  const maxPids = Number(pidsRaw);
-  if (!Number.isInteger(maxPids) || maxPids < 16) {
-    throw new Error(`RUNNER_SANDBOX_MAX_PIDS must be an integer of at least 16, got "${pidsRaw}"`);
-  }
+  const maxPids = sandboxMaxPidsFromEnv(env);
   const maxTimeoutMs = duration(
     env,
     'RUNNER_SANDBOX_MAX_TIMEOUT',
@@ -82,15 +86,7 @@ export function sandboxPolicyFromEnv(env: NodeJS.ProcessEnv): SandboxPolicy {
   if (maxLifetimeMs < maxTimeoutMs) {
     throw new Error('RUNNER_SANDBOX_MAX_LIFETIME must be at least RUNNER_SANDBOX_MAX_TIMEOUT');
   }
-  const registries = value(
-    env,
-    'RUNNER_SANDBOX_IMAGE_REGISTRIES',
-    SANDBOX_POLICY_DEFAULTS.imageRegistries,
-  );
-  const allowedImagePrefixes = parseImagePrefixes(registries);
-  if (allowedImagePrefixes && allowedImagePrefixes.length === 0) {
-    throw new Error('RUNNER_SANDBOX_IMAGE_REGISTRIES must list at least one registry, or `*`');
-  }
+  const allowedImagePrefixes = sandboxImagePrefixesFromEnv(env);
   return {
     limits: { maxPids, maxTimeoutMs },
     maxLifetimeMs,

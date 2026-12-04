@@ -74,6 +74,7 @@ flowchart TB
     cron["<b>worker-cron</b><br/>KMS master key"]
     runner["<b>runner</b><br/>skill signing key<br/>deploy-provider tokens, AWS<br/>per step: LLM keys, tracker tokens,<br/>repo-scoped GitHub token"]
     agent["<b>runner-agent</b> (org's machine)<br/>agent token<br/>per-step ops key"]
+    policy["<b>docker-policy</b><br/>no secrets"]
     proxy["<b>docker-proxy</b><br/>Docker socket"]
     sandbox["<b>sandbox container</b><br/>no platform secrets"]
 
@@ -82,7 +83,8 @@ flowchart TB
     runner -- step credential --> api
     api -- per-step secrets --> runner
     api -- per-step ops key --> agent
-    runner -- restricted Docker API --> proxy
+    runner -- sandbox creates, pulls --> policy
+    policy -- restricted Docker API --> proxy
     proxy --> sandbox
 ```
 
@@ -112,7 +114,7 @@ The runner executes user-derived workloads (agent-driven file edits, build and t
 
 ### Service hardening
 
-Every service in `docker-compose.prod.yml` drops all Linux capabilities, sets `no-new-privileges`, runs with a read-only root filesystem and uses its own uid (10001 for api, orchestrator, worker-cron and migrate; 10002 for web; 10003 for the runner and its sandboxes; 10004 for Redis). Redis requires a password and sits on its own internal-only network. The `docker-api` network, between the runner and the proxy, is internal-only too. See [VM deploy § 5](../03-infrastructure/19-vm-deploy.md#5-docker-api-proxy-and-service-uids).
+Every service in `docker-compose.prod.yml` drops all Linux capabilities, sets `no-new-privileges`, runs with a read-only root filesystem and uses its own uid (10001 for api, orchestrator, worker-cron and migrate; 10002 for web; 10003 for the runner and its sandboxes; 10004 for Redis; 10005 for docker-policy). Redis requires a password and sits on its own internal-only network. The `docker-api` network (runner and docker-policy) and the `docker-upstream` network (docker-policy and docker-proxy) are internal-only too, and docker-policy refuses any sandbox create or image pull outside the sandbox policy. See [VM deploy § 5](../03-infrastructure/19-vm-deploy.md#5-docker-api-proxy-and-service-uids).
 
 ## Skill abuse defenses
 
