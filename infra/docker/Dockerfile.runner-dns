@@ -8,19 +8,22 @@
 #
 # Run as a sidecar on the `mergecrew-egress` docker network and
 # point the supervisor at it via RUNNER_DNS_RESOLVER=<container IP>.
-ARG NODE_VERSION=22-bookworm
+ARG NODE_VERSION=26-bookworm
 
 FROM node:${NODE_VERSION} AS base
-RUN corepack enable
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
+COPY package.json ./
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
 COPY apps/runner-dns/package.json apps/runner-dns/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile
 
 FROM deps AS build
 COPY . .

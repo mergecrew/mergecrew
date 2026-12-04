@@ -52,11 +52,11 @@ jobs:
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
       # No setup-node `cache: pnpm`: it resolves the store via a shared host
       # path that races across the co-located runners. The per-runner store
       # below sits on the same volume as the workspace, so linking is fast.
-      - run: pnpm install --frozen-lockfile=false --store-dir "$RUNNER_TEMP/pnpm-store"
+      - run: pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/pnpm-store"
       - name: Lint (errors fail; warnings are the backlog)
         run: pnpm lint
       - name: Prettier on changed lines

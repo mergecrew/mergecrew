@@ -195,15 +195,15 @@ You'll be running everything locally with **Docker for Postgres/Redis**, **Homeb
 
 ### 1. Prereqs
 
-| Tool | Purpose | Install |
-|---|---|---|
-| Node 22+ (LTS) | runtime | `nvm install --lts && nvm alias default lts/*` |
-| pnpm 9+ | package manager | `npm install -g pnpm@9.12.0` |
-| Docker | Postgres + Redis | Docker Desktop |
-| Homebrew | macOS package manager (used for Ollama) | https://brew.sh |
-| Ollama (optional but recommended) | local LLM, no API keys | `brew install ollama` |
+| Tool                              | Purpose                                 | Install                                        |
+| --------------------------------- | --------------------------------------- | ---------------------------------------------- |
+| Node 26+ (LTS)                    | runtime                                 | `nvm install --lts && nvm alias default lts/*` |
+| pnpm 11                           | package manager                         | `npm install -g pnpm@11`                       |
+| Docker                            | Postgres + Redis                        | Docker Desktop                                 |
+| Homebrew                          | macOS package manager (used for Ollama) | https://brew.sh                                |
+| Ollama (optional but recommended) | local LLM, no API keys                  | `brew install ollama`                          |
 
-The repo's `package.json` pins `pnpm@9.12.0` via `packageManager`, so Corepack will use that exact version automatically.
+The repo's `package.json` pins the exact pnpm version via `packageManager`; pnpm 11 switches to it automatically. Node 25+ no longer ships Corepack, so install pnpm with npm.
 
 ### 2. Clone and install
 

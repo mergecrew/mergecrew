@@ -1,6 +1,6 @@
 # Infrastructure overview
 
-How Mergecrew is run today. Mergecrew is open source and self-hosted; there is no opinionated cloud provider. Anything with Postgres + Redis + an S3-compatible blob store and a Node 22 runtime can host it.
+How Mergecrew is run today. Mergecrew is open source and self-hosted; there is no opinionated cloud provider. Anything with Postgres + Redis + an S3-compatible blob store and a Node 26 runtime can host it.
 
 ## Topology
 
@@ -8,7 +8,7 @@ How Mergecrew is run today. Mergecrew is open source and self-hosted; there is n
             ┌──────────────────────────────────────────────────────────┐
             │                        Host                              │
             │                                                          │
-            │  Node 22 + pnpm 9                                        │
+            │  Node 26 + pnpm 11                                       │
             │                                                          │
             │  ┌────────────┐  ┌──────────────┐  ┌───────────────────┐ │
             │  │ apps/web   │  │ apps/api     │  │ apps/orchestrator │ │
