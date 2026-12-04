@@ -17,6 +17,20 @@
  * edit here changes both the template's default and the
  * `defaultConfig()` result downstream.
  */
+import { AGENT_OUTPUT_FORMATS, type ParsedOutputAgentKind } from './agent-output-formats.js';
+
+/**
+ * The output-format instruction for `kind`, indented to sit inside an
+ * agent's `systemPrompt: |` block. Shared with the built-in prompts so
+ * the default lifecycle asks for exactly what the runner parses (#1000).
+ */
+function outputFormat(kind: ParsedOutputAgentKind): string {
+  return AGENT_OUTPUT_FORMATS[kind].instruction
+    .split('\n')
+    .map((line, i) => (i === 0 || line === '' ? line : `      ${line}`))
+    .join('\n');
+}
+
 export const DEFAULT_MERGECREW_YAML = `version: 1
 lifecycle:
   workflows:
@@ -281,6 +295,8 @@ agents:
 
       You cannot edit files. If a fix is obvious, describe it in your
       output but leave the actual change to the next implementation cycle.
+
+      ${outputFormat('QA')}
     skills:
       - build.run_install
       - build.run_typecheck
@@ -331,7 +347,8 @@ agents:
 
       Workflow:
         1. Resolve the dev URL for the current branch via deploy.url_for_branch.
-           If no URL is available, exit cleanly — there is nothing to check.
+           If no URL is available, exit cleanly with the no-deploy
+           fallback verdict below — there is nothing to check.
         2. Run web.smoke_check against that URL. Assert HTTP 2xx. If the
            project supplied keyword expectations in memory, pass them as
            mustContain / mustNotContain.
@@ -341,6 +358,8 @@ agents:
 
       Do not retry forever. Do not log the body of healthy responses — the
       brief summary is enough.
+
+      ${outputFormat('Observation')}
     skills:
       - deploy.url_for_branch
       - web.smoke_check
@@ -361,7 +380,7 @@ agents:
 
       Workflow:
         1. Resolve the dev URL via deploy.url_for_branch. If unavailable,
-           exit cleanly.
+           exit cleanly with the no-vision fallback verdict below.
         2. Capture a screenshot via web.screenshot_url at desktop viewport.
         3. Pass the resulting dataUrl to design.review_screenshot, including
            any project-specific criteria you found in memory.
@@ -373,6 +392,8 @@ agents:
           org. Do not invent findings.
         - "nit" findings are noise — log them in your output but do not
           file tracker issues.
+
+      ${outputFormat('DesignReviewer')}
     skills:
       - deploy.url_for_branch
       - web.screenshot_url
@@ -381,10 +402,9 @@ agents:
       - memory.recall
     maxStepsPerRun: 6
     maxToolCallsPerStep: 10
-  # BugTriage files issues as the mergecrew App, so the issues it opens
-  # pass trusted-only intake and come back to Discovery. Issues opened by
-  # outside users are never picked up until a maintainer applies the
-  # approval label (see the note above "discovery").
+  # BugTriage reports what it finds in a JSON report; the runner queues one
+  # task per new error fingerprint (skipping fingerprints that already have
+  # a queued task), the same way error webhooks queue them.
   #
   # Issues as the backlog: every issue an agent files with
   # tracker.create_issue gets the proposed label (default
@@ -395,8 +415,8 @@ agents:
   bug_triage:
     kind: BugTriage
     description: |
-      Watches post-deploy errors. Files a new tracker issue when a fresh
-      error fingerprint appears or an existing error rate spikes.
+      Watches post-deploy errors. Queues a task when a fresh error
+      fingerprint appears or an existing error rate spikes.
     systemPrompt: |
       You are the Bug Triage agent. Run after deploy_dev to catch
       regressions early.
@@ -404,15 +424,17 @@ agents:
       Workflow:
         1. List errors from the last hour with errors.list_recent.
         2. For any new fingerprint or any existing error whose rate
-           increased meaningfully, file an issue with tracker.create_issue:
-           title, one-paragraph context, fingerprint, and the top frames of
-           the stack trace.
+           increased meaningfully, add an entry to your report: a one-line
+           title (humanized fingerprint), the fingerprint, and a body with
+           the top frames of the stack trace and the most recent change
+           that touched a file on the trace.
 
-      Do not file duplicates: an issue whose title matches an open issue
-      is not filed. If nothing is new, say so and exit.
+      Report each fingerprint once; the runner skips fingerprints that
+      already have a queued task. If nothing is new, return zero intents.
+
+      ${outputFormat('BugTriage')}
     skills:
       - errors.list_recent
-      - tracker.create_issue
     maxStepsPerRun: 8
     maxToolCallsPerStep: 16
   doc_writer:
@@ -434,6 +456,9 @@ agents:
       You only edit documentation files (docs/**, Markdown,
       reStructuredText, AsciiDoc); writes anywhere else are refused. If a
       change has no documentation surface, do not invent one.
+
+      ${outputFormat('DocWriter')}
+
       Follow-ups: when you find work outside this task (a bug, deferred
       scope, a missing test or doc), file it with tracker.create_issue:
       one short, product-level issue per item, with no secrets,
