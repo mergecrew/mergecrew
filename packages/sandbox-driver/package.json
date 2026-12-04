@@ -22,7 +22,7 @@
     "test": "tsc -p tsconfig.test.json && vitest run"
   },
   "dependencies": {
-    "execa": "^8.0.1"
+    "execa": "^10.2.1"
   },
   "optionalDependencies": {
     "@aws-sdk/client-ecs": "^3.1183.0",
