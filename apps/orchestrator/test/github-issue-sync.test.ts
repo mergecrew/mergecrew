@@ -638,6 +638,30 @@ describe('dependencies and budget-profile labels', () => {
     ]);
   });
 
+  it('the closed webhook releases dependents even while the open-issue list still shows the issue', async () => {
+    const issues = new Map<number, RawGitHubIssue>([
+      [1, issue(1)],
+      [2, dependent(2, [1])],
+    ]);
+    const base = fakeGitHub(issues, { 2: labeledByMaintainer });
+    // GitHub's list lags: it still has #1 as open after the close.
+    const stale = [issue(1), dependent(2, [1])];
+    const gh = {
+      ...base,
+      client: {
+        ...base.client,
+        async listOpenIssuesRaw() {
+          return { issues: stale.map((i) => ({ ...i })), complete: true };
+        },
+      } as IssueSyncClient,
+    };
+    const mem = memoryStore();
+    const t = target();
+    issues.set(1, { ...issue(1), state: 'closed' });
+    await handleIssuesWebhook(hook('closed', issues.get(1)!), deps(t, gh, mem));
+    expect(mem.rows.map((row) => [row.issueNumber, row.status])).toEqual([[2, 'queued']]);
+  });
+
   it('the reconcile pass queues approved issues it never saw change, oldest first, once their dependencies are closed', async () => {
     const old = '2025-01-01T00:00:00Z';
     const issues = new Map<number, RawGitHubIssue>([
