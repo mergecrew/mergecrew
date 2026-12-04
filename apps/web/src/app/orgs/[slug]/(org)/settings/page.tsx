@@ -34,7 +34,13 @@ interface BudgetInfo {
 }
 
 interface SpendCapInfo {
+  /** The limit in force; null when an admin turned it off. */
   monthlySpendCapUsd: number | null;
+  limitSource?: 'default' | 'custom' | 'off';
+  defaultMonthlySpendCapUsd?: number;
+  customMonthlySpendCapUsd?: number | null;
+  message?: string | null;
+  resetsAt?: string;
   monthToDateUsd: number;
   trailing7DayAvgUsd: number;
   projectedMonthEndUsd: number;
@@ -62,16 +68,30 @@ async function setBudgetAction(formData: FormData) {
 async function setSpendCapAction(formData: FormData) {
   'use server';
   const slug = String(formData.get('slug') ?? '');
-  const raw = String(formData.get('monthlySpendCapUsd') ?? '').trim();
-  const parsed = raw === '' ? null : Number(raw);
-  if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
+  const intent = String(formData.get('intent') ?? 'set');
+  let body: { monthlySpendCapUsd?: number | null; unlimited?: boolean };
+  if (intent === 'default') {
+    body = { monthlySpendCapUsd: null };
+  } else if (intent === 'off') {
+    // Turning the limit off is deliberate: the confirmation box must be ticked.
+    if (formData.get('confirmUnlimited') !== 'on') return;
+    body = { unlimited: true };
+  } else if (intent === 'on') {
+    body = { unlimited: false };
+  } else {
+    const raw = String(formData.get('monthlySpendCapUsd') ?? '').trim();
+    const parsed = Number(raw);
+    if (raw === '' || !Number.isFinite(parsed) || parsed < 0) return;
+    body = { monthlySpendCapUsd: parsed };
+  }
   const session = await requireSession();
   await api(`/v1/orgs/${slug}/spend-cap`, {
     method: 'PATCH',
-    body: JSON.stringify({ monthlySpendCapUsd: parsed }),
+    body: JSON.stringify(body),
     session,
   });
   revalidatePath(`/orgs/${slug}/settings`);
+  revalidatePath(`/orgs/${slug}`);
 }
 
 async function setTelemetryAction(formData: FormData) {
@@ -178,6 +198,8 @@ export default async function OrgSettingsPage({
     { session },
   ).catch(() => ({ kind: 'none' as string }));
   const showAgentTokens = runnerProfile.kind === 'agent';
+  const defaultMonthlyCap = spendCap.defaultMonthlySpendCapUsd ?? 100;
+  const limitOff = spendCap.limitSource === 'off';
   const monthlyPct =
     spendCap.monthlySpendCapUsd && spendCap.monthlySpendCapUsd > 0
       ? Math.min(100, (spendCap.monthToDateUsd / spendCap.monthlySpendCapUsd) * 100)
@@ -205,7 +227,7 @@ export default async function OrgSettingsPage({
       label: 'Budgets',
       items: [
         { id: 'daily-budget', label: 'Daily budget' },
-        { id: 'monthly-cap', label: 'Monthly spend cap' },
+        { id: 'monthly-cap', label: 'Monthly spend limit' },
       ],
     },
     {
@@ -605,13 +627,12 @@ export default async function OrgSettingsPage({
         <Section
           id="monthly-cap"
           anchor="BUDGETS · 006"
-          title="Monthly LLM spend cap"
+          title="Monthly spend limit"
           desc={
             <>
-              Hard ceiling on LLM spend per calendar month (UTC) across this organization. Runs
-              refuse with <code className="font-mono text-[12px] text-ink">cap_exceeded</code> when
-              the cap is reached, so a runaway loop can&apos;t burn past it. Leave empty to remove
-              the cap.{' '}
+              Limit on LLM spend per calendar month (UTC) across this organization, on by default
+              at ${defaultMonthlyCap.toFixed(0)}. When it is reached, new runs don&apos;t start
+              and runs in progress stop before their next model call. It resets on the 1st.{' '}
               <a
                 href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/08-monthly-spend-cap.md"
                 className="text-accent underline-offset-[3px] hover:underline"
@@ -624,16 +645,27 @@ export default async function OrgSettingsPage({
           <Card className="p-5">
             <div className="mb-4 flex items-baseline justify-between">
               <Label>This month</Label>
-              {spendCap.exceeded && <StatBadge kind="warn">exhausted</StatBadge>}
+              {spendCap.exceeded ? (
+                <StatBadge kind="warn">limit reached</StatBadge>
+              ) : limitOff ? (
+                <StatBadge kind="warn">off</StatBadge>
+              ) : null}
             </div>
+            {spendCap.exceeded && spendCap.message && (
+              <div className="mb-4 border border-energy bg-energy-soft p-3 text-[12.5px] text-energy-deep" role="status">
+                {spendCap.message}
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-3">
-              <Stat label="MTD" value={`$${spendCap.monthToDateUsd.toFixed(2)}`} />
+              <Stat label="Spent this month" value={`$${spendCap.monthToDateUsd.toFixed(2)}`} />
               <Stat
-                label="Cap"
+                label="Limit"
                 value={
                   spendCap.monthlySpendCapUsd === null
-                    ? '—'
-                    : `$${spendCap.monthlySpendCapUsd.toFixed(2)}`
+                    ? 'Off'
+                    : `$${spendCap.monthlySpendCapUsd.toFixed(2)}${
+                        spendCap.limitSource === 'default' ? ' (default)' : ''
+                      }`
                 }
               />
               <Stat
@@ -657,9 +689,15 @@ export default async function OrgSettingsPage({
                         : 'bg-positive')
                   }
                   style={{ width: `${monthlyPct}%` }}
-                  aria-label={`${monthlyPct.toFixed(0)}% of cap used`}
+                  aria-label={`${monthlyPct.toFixed(0)}% of the limit used`}
                 />
               </div>
+            )}
+            {limitOff && (
+              <p className="mt-3 text-[12.5px] text-muted">
+                The monthly limit is off: runs can spend without a monthly ceiling. Per-run caps
+                and the daily budget still apply.
+              </p>
             )}
             <div className="mt-4 grid grid-cols-2 gap-3 border-t border-hair-2 pt-3">
               <Stat
@@ -672,10 +710,10 @@ export default async function OrgSettingsPage({
                 tone={spendCap.projectionExceedsCap ? 'energy' : undefined}
               />
             </div>
-            {spendCap.projectionExceedsCap && spendCap.monthlySpendCapUsd !== null && (
+            {spendCap.projectionExceedsCap && !spendCap.exceeded && spendCap.monthlySpendCapUsd !== null && (
               <div className="mt-3 border border-warn bg-warn/20 p-3 text-[12.5px] text-ink">
                 <strong>
-                  On track to exceed the cap by ~$
+                  On track to exceed the limit by ~$
                   {Math.max(
                     0,
                     spendCap.projectedMonthEndUsd - spendCap.monthlySpendCapUsd,
@@ -686,34 +724,68 @@ export default async function OrgSettingsPage({
                 {spendCap.daysToCapExceedance != null && (
                   <>
                     {' '}
-                    you&apos;ll hit the cap around day {spendCap.daysToCapExceedance} of the
-                    month.
+                    you&apos;ll reach it around day {spendCap.daysToCapExceedance} of the month.
                   </>
                 )}{' '}
-                Raise the cap or tighten the per-step budget before runs start refusing.
+                Raise the limit or tighten per-run caps before runs stop.
               </div>
             )}
             {canEdit ? (
-              <form action={setSpendCapAction} className="mt-5 flex items-end gap-3">
-                <input type="hidden" name="slug" value={slug} />
-                <label className="flex-1 text-[13px]">
-                  <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-muted">
-                    Monthly cap (USD)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    name="monthlySpendCapUsd"
-                    defaultValue={spendCap.monthlySpendCapUsd ?? ''}
-                    placeholder="(no cap)"
-                    className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
-                  />
-                </label>
-                <Button variant="accent" size="sm" type="submit">
-                  Save
-                </Button>
-              </form>
+              <div className="mt-5 space-y-4">
+                <form action={setSpendCapAction} className="flex items-end gap-3">
+                  <input type="hidden" name="slug" value={slug} />
+                  <input type="hidden" name="intent" value="set" />
+                  <label className="flex-1 text-[13px]">
+                    <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-muted">
+                      Monthly limit (USD)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      name="monthlySpendCapUsd"
+                      defaultValue={spendCap.customMonthlySpendCapUsd ?? spendCap.monthlySpendCapUsd ?? defaultMonthlyCap}
+                      className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+                    />
+                  </label>
+                  <Button variant="accent" size="sm" type="submit">
+                    {limitOff ? 'Turn on with this limit' : 'Save'}
+                  </Button>
+                </form>
+                <div className="flex flex-wrap items-center gap-3 border-t border-hair-2 pt-3">
+                  {spendCap.limitSource === 'custom' && (
+                    <form action={setSpendCapAction}>
+                      <input type="hidden" name="slug" value={slug} />
+                      <input type="hidden" name="intent" value="default" />
+                      <Button variant="secondary" size="sm" type="submit">
+                        Reset to default (${defaultMonthlyCap.toFixed(0)})
+                      </Button>
+                    </form>
+                  )}
+                  {limitOff ? (
+                    <form action={setSpendCapAction}>
+                      <input type="hidden" name="slug" value={slug} />
+                      <input type="hidden" name="intent" value="on" />
+                      <Button variant="accent" size="sm" type="submit">
+                        Turn the limit back on
+                      </Button>
+                    </form>
+                  ) : (
+                    <form action={setSpendCapAction} className="flex flex-wrap items-center gap-3">
+                      <input type="hidden" name="slug" value={slug} />
+                      <input type="hidden" name="intent" value="off" />
+                      <label className="flex items-center gap-2 text-[12.5px] text-muted">
+                        <input type="checkbox" name="confirmUnlimited" required />
+                        I understand runs can then spend without a monthly limit
+                      </label>
+                      <Button variant="danger" size="sm" type="submit">
+                        Turn off the limit
+                      </Button>
+                    </form>
+                  )}
+                </div>
+              </div>
             ) : (
               <p className="mt-4 text-[12px] text-muted">Only admins can change this.</p>
             )}

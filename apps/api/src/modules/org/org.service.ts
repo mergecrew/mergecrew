@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ForbiddenError, NotFoundError, ValidationError, type OrgRole } from '@mergecrew/domain';
-import { DEMO_PROJECT_SLUG, seedDemoProject } from '@mergecrew/db';
+import {
+  DEFAULT_MONTHLY_SPEND_LIMIT_USD,
+  DEMO_PROJECT_SLUG,
+  orgSpendLimitStatus,
+  seedDemoProject,
+  spendLimitReachedMessage,
+  type SpendLimitSource,
+} from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
@@ -26,6 +33,7 @@ const ORG_DETAIL_SELECT = {
   defaultGatePolicyId: true,
   dailyBudgetUsd: true,
   monthlySpendCapUsd: true,
+  monthlySpendCapDisabledAt: true,
   evalsEnabled: true,
   evalsLastRanAt: true,
   orgConcurrencyCap: true,
@@ -99,8 +107,14 @@ export class OrgService {
       tx.organization.findUnique({ where: { slug: slugged } }),
     );
     if (existing) throw new NotFoundError(`slug taken: ${slugged}`);
+    // Safe by default (#888): a new org starts with the default monthly
+    // spend limit stored on the row, so Settings shows it from day one
+    // and every project in the org is covered. Admins can raise, lower
+    // or deliberately turn it off.
     const org = await this.prisma.withSystem((tx) =>
-      tx.organization.create({ data: { name, slug: slugged } }),
+      tx.organization.create({
+        data: { name, slug: slugged, monthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD },
+      }),
     );
     await this.prisma.withSystem((tx) =>
       tx.membership.create({ data: { organizationId: org.id, userId, role: 'owner' } }),
@@ -404,38 +418,46 @@ export class OrgService {
   }
 
   /**
-   * Returns the current cap setting + month-to-date spend + trailing
-   * 7-day forecast (#283). The settings card renders the projection
-   * inline; the org dashboard surfaces a banner when projection ≥ cap.
+   * The org's monthly spend limit (#282, #888) with month-to-date spend
+   * and the trailing 7-day forecast (#283). The settings card renders
+   * the projection inline; the dashboards show a banner when the limit
+   * is reached or projected to be.
    *
-   * `daysToCapExceedance` is the projected day-of-month the cap would
-   * be hit at the current pace. Null when there's no cap or the cap
-   * isn't projected to be hit this month.
+   * `monthlySpendCapUsd` is the limit in force: the org's own, the
+   * default ($100) when it set none, or null when an admin turned it
+   * off. `limitSource` says which. Month-to-date is the same sum the
+   * runner enforces (`orgSpendLimitStatus` in @mergecrew/db).
+   *
+   * `daysToCapExceedance` is the projected day-of-month the limit would
+   * be hit at the current pace. Null when there's no limit or it isn't
+   * projected to be hit this month.
    */
   async getSpendCap(): Promise<{
     monthlySpendCapUsd: number | null;
+    limitSource: SpendLimitSource;
+    defaultMonthlySpendCapUsd: number;
+    customMonthlySpendCapUsd: number | null;
     monthToDateUsd: number;
+    remainingUsd: number | null;
+    exceeded: boolean;
+    message: string | null;
+    periodStart: string;
+    resetsAt: string;
     trailing7DayAvgUsd: number;
     projectedMonthEndUsd: number;
     daysToCapExceedance: number | null;
     projectionExceedsCap: boolean;
   }> {
     const t = this.tenant.require();
-    const row = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.organization.findUnique({
-        where: { id: t.organizationId },
-        select: { monthlySpendCapUsd: true },
-      }),
-    );
-    const cap =
-      row?.monthlySpendCapUsd === null || row?.monthlySpendCapUsd === undefined
-        ? null
-        : Number(row.monthlySpendCapUsd);
-    const [monthToDateUsd, trailing7DayAvgUsd] = await Promise.all([
-      this.monthToDateSpendUsd(),
+    const now = new Date();
+    const [status, trailing7DayAvgUsd] = await Promise.all([
+      this.prisma.withTenant(t.organizationId, (tx) => orgSpendLimitStatus(tx, t.organizationId, now)),
       this.trailingDailyAvgUsd(7),
     ]);
-    const now = new Date();
+    // With the limit off the status skips the spend sum; the card still
+    // shows month-to-date.
+    const monthToDateUsd = status.source === 'off' ? await this.monthToDateSpendUsd() : status.monthToDateUsd;
+    const cap = status.limitUsd;
     const daysInMonth = new Date(
       Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0),
     ).getUTCDate();
@@ -452,7 +474,15 @@ export class OrgService {
     }
     return {
       monthlySpendCapUsd: cap,
+      limitSource: status.source,
+      defaultMonthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_LIMIT_USD,
+      customMonthlySpendCapUsd: status.customLimitUsd,
       monthToDateUsd,
+      remainingUsd: status.remainingUsd,
+      exceeded: status.reached,
+      message: status.reached ? spendLimitReachedMessage(status) : null,
+      periodStart: status.periodStart.toISOString(),
+      resetsAt: status.periodEnd.toISOString(),
       trailing7DayAvgUsd,
       projectedMonthEndUsd,
       daysToCapExceedance,
@@ -491,18 +521,65 @@ export class OrgService {
     return this.getEvalsSettings();
   }
 
-  async updateSpendCap(monthlySpendCapUsd: number | null) {
+  /**
+   * Change the org's monthly spend limit (#888). Admin-only (controller).
+   *
+   * - `{ monthlySpendCapUsd: 250 }`: a custom limit; turns the limit back
+   *   on if it was off.
+   * - `{ monthlySpendCapUsd: null }`: back to the default ($100).
+   * - `{ unlimited: true }`: no monthly limit. The only way to turn it
+   *   off, so it is always a deliberate choice; the stored custom limit
+   *   is kept for when it's turned back on.
+   * - `{ unlimited: false }`: turn it back on (custom limit if one is
+   *   stored, else the default).
+   */
+  async updateSpendCap(patch: { monthlySpendCapUsd?: number | null; unlimited?: boolean }) {
     const t = this.tenant.require();
-    if (monthlySpendCapUsd !== null && (!Number.isFinite(monthlySpendCapUsd) || monthlySpendCapUsd < 0)) {
-      throw new ValidationError('monthlySpendCapUsd must be null or a non-negative number');
+    const { monthlySpendCapUsd, unlimited } = patch ?? {};
+    if (unlimited !== undefined && typeof unlimited !== 'boolean') {
+      throw new ValidationError('unlimited must be true or false');
     }
-    return this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.organization.update({
+    if (
+      monthlySpendCapUsd !== undefined &&
+      monthlySpendCapUsd !== null &&
+      (typeof monthlySpendCapUsd !== 'number' || !Number.isFinite(monthlySpendCapUsd) || monthlySpendCapUsd < 0)
+    ) {
+      throw new ValidationError('monthlySpendCapUsd must be null (the default limit) or a non-negative number');
+    }
+    if (monthlySpendCapUsd !== undefined && monthlySpendCapUsd !== null && monthlySpendCapUsd > 99_999_999) {
+      throw new ValidationError('monthlySpendCapUsd is too large');
+    }
+    if (unlimited === true && monthlySpendCapUsd !== undefined && monthlySpendCapUsd !== null) {
+      throw new ValidationError('send either a limit or unlimited: true, not both');
+    }
+    if (unlimited === undefined && monthlySpendCapUsd === undefined) {
+      throw new ValidationError('send monthlySpendCapUsd (a number, or null for the default) or unlimited');
+    }
+    const data: { monthlySpendCapUsd?: any; monthlySpendCapDisabledAt?: Date | null } = {};
+    if (monthlySpendCapUsd !== undefined) data.monthlySpendCapUsd = monthlySpendCapUsd;
+    if (unlimited === true) data.monthlySpendCapDisabledAt = new Date();
+    // Setting a limit (or the default) turns the limit back on.
+    else if (unlimited === false || monthlySpendCapUsd !== undefined) data.monthlySpendCapDisabledAt = null;
+    return this.prisma.withTenant(t.organizationId, async (tx) => {
+      const updated = await tx.organization.update({
         where: { id: t.organizationId },
-        data: { monthlySpendCapUsd: monthlySpendCapUsd as any },
+        data,
         select: ORG_DETAIL_SELECT,
-      }),
-    );
+      });
+      await tx.auditLogEntry.create({
+        data: {
+          organizationId: t.organizationId,
+          actorUserId: t.userId,
+          action: updated.monthlySpendCapDisabledAt ? 'org.spend_limit.disabled' : 'org.spend_limit.updated',
+          target: { organizationId: t.organizationId },
+          metadata: {
+            monthlySpendCapUsd: updated.monthlySpendCapUsd === null ? null : Number(updated.monthlySpendCapUsd),
+            unlimited: Boolean(updated.monthlySpendCapDisabledAt),
+          },
+        },
+      });
+      return updated;
+    });
   }
 
   /**

@@ -6,6 +6,7 @@ import { Card, StatusDot, LinkButton, Chip, PageHead, Tile, Label } from '@/comp
 import { FirstRunEmptyState } from '@/components/first-run-empty-state';
 import { OrgSetupCard } from '@/components/org-setup-card';
 import { PauseRunsControl } from '@/components/pause-runs-control';
+import { SpendLimitBanner } from '@/components/spend-limit-banner';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 
 type OrgDetail = {
@@ -66,6 +67,8 @@ export default async function OrgHomePage({
       safe(() =>
         api<{
           monthlySpendCapUsd: number | null;
+          exceeded?: boolean;
+          message?: string | null;
           projectedMonthEndUsd: number;
           daysToCapExceedance: number | null;
           projectionExceedsCap: boolean;
@@ -185,6 +188,12 @@ export default async function OrgHomePage({
             {orgRes!.runsPauseReason ? ` — ${orgRes!.runsPauseReason}` : ''}. No runs will fire
             on any project until resumed.
           </p>
+        </div>
+      )}
+
+      {spendCap?.exceeded && (
+        <div className="mb-6">
+          <SpendLimitBanner slug={slug} spendLimit={spendCap} />
         </div>
       )}
 
@@ -364,7 +373,7 @@ export default async function OrgHomePage({
 
           {spendCap?.monthlySpendCapUsd != null && (
             <Card className="p-5">
-              <Label>Spend cap</Label>
+              <Label>Monthly spend limit</Label>
               <div className="mt-2 grid grid-cols-2 gap-3 text-[12.5px]">
                 <div>
                   <div className="text-muted">Projected month-end</div>
@@ -377,7 +386,7 @@ export default async function OrgHomePage({
                   </div>
                 </div>
                 <div>
-                  <div className="text-muted">Monthly cap</div>
+                  <div className="text-muted">Monthly limit</div>
                   <div className="mt-1 font-mono text-[18px] text-ink">
                     ${spendCap.monthlySpendCapUsd.toFixed(0)}
                   </div>
@@ -385,9 +394,9 @@ export default async function OrgHomePage({
               </div>
               {spendCap.projectionExceedsCap && (
                 <p className="mt-3 text-[12.5px] text-energy-deep">
-                  On track to exceed cap.
+                  On track to exceed the limit.
                   {spendCap.daysToCapExceedance != null && (
-                    <> Cap likely hit around day {spendCap.daysToCapExceedance}.</>
+                    <> Likely reached around day {spendCap.daysToCapExceedance}.</>
                   )}
                 </p>
               )}
@@ -397,7 +406,7 @@ export default async function OrgHomePage({
                 size="sm"
                 className="mt-3"
               >
-                Adjust cap
+                Adjust limit
               </LinkButton>
             </Card>
           )}

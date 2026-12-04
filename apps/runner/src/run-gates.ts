@@ -1,7 +1,14 @@
 import type { Logger } from 'pino';
-import { effectiveBaseBranch, withTenant } from '@mergecrew/db';
+import {
+  ORG_SPEND_LIMIT_REACHED,
+  effectiveBaseBranch,
+  orgSpendLimitStatus,
+  withTenant,
+  type OrgSpendLimitStatus,
+} from '@mergecrew/db';
 import {
   RUN_BUDGET_EXHAUSTED,
+  budgetTokens,
   reviewersStillPending,
   runOptionsOf,
   selectBudgetProfile,
@@ -339,26 +346,31 @@ export async function loadRunSpend(
       select: {
         inputTokens: true,
         outputTokens: true,
-        cacheReadTokens: true,
         cacheWriteTokens: true,
-        thinkingTokens: true,
         usdEstimate: true,
       },
     }),
   );
   return {
-    tokens: turns.reduce(
-      (sum, t) =>
-        sum +
-        t.inputTokens +
-        t.outputTokens +
-        (t.cacheReadTokens ?? 0) +
-        (t.cacheWriteTokens ?? 0) +
-        (t.thinkingTokens ?? 0),
-      0,
-    ),
+    // New tokens only (`budgetTokens`): cache reads of the re-sent
+    // conversation aren't counted again on every turn (#888).
+    tokens: turns.reduce((sum, t) => sum + budgetTokens(t), 0),
     usd: turns.reduce((sum, t) => sum + Number(t.usdEstimate), 0),
   };
+}
+
+/**
+ * The org's monthly spend limit and month-to-date spend (#888). Read at
+ * step entry and before every model call: other runs spend against the
+ * same limit, so it can't be fixed when the step starts.
+ */
+export async function loadOrgSpendLimit(organizationId: string): Promise<OrgSpendLimitStatus> {
+  return withTenant(organizationId, (tx) => orgSpendLimitStatus(tx, organizationId));
+}
+
+/** True for a stop reason from the org's monthly spend limit. */
+export function isOrgSpendLimitStop(reason: string | undefined): boolean {
+  return (reason ?? '').startsWith(ORG_SPEND_LIMIT_REACHED);
 }
 
 /**
@@ -392,8 +404,15 @@ export async function closeRunChangesetsForBudget(opts: {
   reason: string;
   eventlog: Eventlog;
   logger: Logger;
+  /** What stopped the run: its own cap (default) or the org's monthly spend limit. */
+  kind?: typeof RUN_BUDGET_EXHAUSTED | typeof ORG_SPEND_LIMIT_REACHED;
 }): Promise<number[]> {
   const { organizationId, projectId, runId, workflowRunId, vcs, reason, eventlog, logger } = opts;
+  const kind = opts.kind ?? RUN_BUDGET_EXHAUSTED;
+  const heading =
+    kind === ORG_SPEND_LIMIT_REACHED
+      ? 'run stopped: the organization reached its monthly spend limit.'
+      : 'run stopped at its budget cap.';
   const changesets = await withTenant(organizationId, (tx) =>
     tx.changeset.findMany({
       where: {
@@ -423,7 +442,7 @@ export async function closeRunChangesetsForBudget(opts: {
         await vcs
           .postReview(repoRef, cs.prNumber, {
             event: 'comment',
-            body: `**Mergecrew: run stopped at its budget cap.** ${reason}. Closing this PR; the branch stays for reference.`,
+            body: `**Mergecrew: ${heading}** ${reason}. Closing this PR; the branch stays for reference.`,
           })
           .catch(() => undefined);
         await vcs.closePullRequest(repoRef, cs.prNumber);
@@ -441,7 +460,7 @@ export async function closeRunChangesetsForBudget(opts: {
         where: { id: cs.id },
         data: {
           status: 'blocked',
-          blockedReason: { kind: RUN_BUDGET_EXHAUSTED, detail: reason, prClosed } as any,
+          blockedReason: { kind, detail: reason, prClosed } as any,
           updatedAt: new Date(),
         },
       }),
@@ -454,7 +473,7 @@ export async function closeRunChangesetsForBudget(opts: {
       changesetId: cs.id,
       type: 'CHANGESET_FLAGGED',
       actor: { kind: 'system' },
-      payload: { reason: RUN_BUDGET_EXHAUSTED, prNumber: cs.prNumber, prClosed },
+      payload: { reason: kind, prNumber: cs.prNumber, prClosed },
     });
   }
   return closed;

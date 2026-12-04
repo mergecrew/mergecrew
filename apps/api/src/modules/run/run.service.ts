@@ -22,7 +22,7 @@ import { EventlogService } from '../../common/eventlog.service.js';
 import { TelemetryService } from '../../common/telemetry.service.js';
 import { isTrustedOrgId } from '../../common/trusted-orgs.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
-import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
+import { effectiveBaseBranch, orgSpendLimitStatus, spendLimitReachedMessage, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { USAGE_SUM, startOfUtcMonth, sumSpendUsd, usageByRun } from '../../common/spend.js';
 import {
@@ -482,6 +482,12 @@ export class RunService {
     if (project.runsPausedAt) {
       return `runs paused for this project${project.runsPauseReason ? `: ${project.runsPauseReason}` : ''}`;
     }
+    // Org monthly spend limit (#888, $100 unless the org set its own or
+    // turned it off). The orchestrator re-checks when the run comes due.
+    const spendLimit = await this.prisma.withTenant(organizationId, (tx) =>
+      orgSpendLimitStatus(tx, organizationId),
+    );
+    if (spendLimit.reached) return spendLimitReachedMessage(spendLimit);
     // Per-org runner profile gate (V2.af / ADR-0008, V2.ag / #786).
     // The orchestrator also fails closed for unsupported kinds, but
     // rejecting at the API keeps the error close to the click and

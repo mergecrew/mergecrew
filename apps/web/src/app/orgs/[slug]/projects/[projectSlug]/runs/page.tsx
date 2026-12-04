@@ -3,6 +3,7 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, PageHead, Tile, LinkButton, Button } from '@/components/ui';
 import { relativeTime } from '@/lib/format';
+import { SpendLimitBanner, type SpendLimitState } from '@/components/spend-limit-banner';
 import { safeVcsUrl } from '@/lib/pr-links';
 import {
   OUTCOME_TONE_CLASS,
@@ -76,11 +77,12 @@ export default async function RunsListPage({
   const filters = parseRunFilters((await searchParams) ?? {});
   const session = await requireSession();
   const base = `/orgs/${slug}/projects/${projectSlug}/runs`;
-  const [list, efficiency] = await Promise.all([
+  const [list, efficiency, spendLimit] = await Promise.all([
     api<RunListResponse>(`/v1/orgs/${slug}/projects/${projectSlug}/runs?${runListApiQuery(filters, PAGE_SIZE)}`, {
       session,
     }).catch(() => ({ items: [] }) as RunListResponse),
     api<Efficiency>(`/v1/orgs/${slug}/projects/${projectSlug}/runs/efficiency?last=20`, { session }).catch(() => null),
+    api<SpendLimitState>(`/v1/orgs/${slug}/spend-cap`, { session }).catch(() => null),
   ]);
 
   const items = list.items ?? [];
@@ -105,6 +107,12 @@ export default async function RunsListPage({
         title="Runs"
         meta="Every time the agents worked on this project: what they were asked to do, how it ended, and what it cost."
       />
+
+      {spendLimit?.exceeded && (
+        <div className="mb-6">
+          <SpendLimitBanner slug={slug} spendLimit={spendLimit} />
+        </div>
+      )}
 
       {summary && (
         <section aria-label="Project totals" className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">

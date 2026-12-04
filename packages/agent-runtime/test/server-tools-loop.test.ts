@@ -92,4 +92,43 @@ describe('runAgentStep with server tools', () => {
     expect(turns).toHaveLength(1);
     expect(turns[0].usdEstimate).toBeCloseTo(WEB_SEARCH_USD_PER_REQUEST);
   });
+
+  it('stops before the model call when beforeModelCall returns a reason (org spend limit)', async () => {
+    const create = vi.fn(async () => structuredClone(FIXTURE));
+    const model = buildChatModel({ id: 'p', kind: 'anthropic', apiKey: 'sk-test', models: [] }, 'claude-sonnet-5-5');
+    (model as any).createClient = () => ({ messages: { create } });
+    const turns: any[] = [];
+    const outcome = await runAgentStep({
+      organizationId: 'org',
+      projectId: 'proj',
+      runId: 'run',
+      workflowRunId: 'wfr',
+      agentStepId: 'step',
+      agent: { kind: 'Planner', skills: [] } as any,
+      skills: { get: () => undefined } as any,
+      router: {
+        resolve: () => ({ providerId: 'p', modelId: 'claude-sonnet-5-5' }),
+        recordOutcome: () => {},
+        registryHandle: () => ({ get: () => ({ kind: 'anthropic' }), buildModel: () => model }),
+      } as any,
+      llmProfile: {} as any,
+      policy: {} as any,
+      eventlog: { emit: async () => {} } as any,
+      budget: new BudgetTracker(undefined),
+      buildSkillContext: () => ({}) as any,
+      abortSignal: new AbortController().signal,
+      capabilityFromAgent: () => 'general' as any,
+      initialInput: 'plan',
+      onGateRequired: async () => 'approved',
+      beforeModelCall: async () => 'org_spend_limit_reached: monthly spend limit reached',
+      recordModelTurn: async (t) => void turns.push(t),
+      recordToolCall: async () => {},
+    });
+    expect(outcome).toMatchObject({
+      kind: 'budget_exhausted',
+      reason: 'org_spend_limit_reached: monthly spend limit reached',
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(turns).toHaveLength(0);
+  });
 });

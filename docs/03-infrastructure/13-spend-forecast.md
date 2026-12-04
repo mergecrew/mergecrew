@@ -19,7 +19,7 @@ A few deliberate choices:
 
 Three surfaces report the forecast:
 
-### Org settings → Monthly LLM spend cap card
+### Org settings → Monthly spend limit card
 
 - Trailing 7-day avg / day
 - Projected month-end
@@ -38,17 +38,23 @@ The banner is informational, not blocking. It does *not* prevent runs from conti
 ```json
 {
   "monthlySpendCapUsd": 100,
+  "limitSource": "default",
+  "defaultMonthlySpendCapUsd": 100,
+  "customMonthlySpendCapUsd": null,
   "monthToDateUsd": 47.20,
   "trailing7DayAvgUsd": 4.10,
   "projectedMonthEndUsd": 117.50,
   "daysToCapExceedance": 25,
   "projectionExceedsCap": true,
   "remainingUsd": 52.80,
-  "exceeded": false
+  "exceeded": false,
+  "message": null,
+  "periodStart": "2026-12-01T00:00:00.000Z",
+  "resetsAt": "2027-01-01T00:00:00.000Z"
 }
 ```
 
-`daysToCapExceedance` is the projected day-of-month the cap would be hit. Null when there's no cap or no overrun is projected.
+`daysToCapExceedance` is the projected day-of-month the limit would be hit. Null when the limit is off or no overrun is projected. See [08-monthly-spend-cap.md](08-monthly-spend-cap.md) for the limit itself (on by default at $100/month).
 
 ## What to do when the banner fires
 
@@ -57,7 +63,7 @@ You're looking at the projection 1–3 weeks before the actual cap would hit. Op
 1. **Tune per-step budgets.** Most overruns come from one or two agents producing oversized turns. Edit `agents.<ref>.budget.usd` in `mergecrew.yaml` to ratchet down the worst offender.
 2. **Switch model.** If a sensitive workflow doesn't need Opus, shift its routing to Sonnet or a local model. The LLM profile editor under org settings makes this a one-click change.
 3. **Pause low-value projects.** If one project is eating most of the budget but is exploratory, archive it for the month and revisit in the next cycle.
-4. **Raise the cap.** Honest answer when usage is growing because the product is working. Update under Settings → Monthly LLM spend cap.
+4. **Raise the cap.** Honest answer when usage is growing because the product is working. Update under Settings → Monthly spend limit.
 
 What *not* to do: leave the banner up indefinitely. Either the projection is real (act on it) or your usage is mid-pivot and the projection is stale (it'll self-correct within ~7 days).
 
