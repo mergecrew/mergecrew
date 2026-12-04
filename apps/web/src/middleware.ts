@@ -3,8 +3,10 @@ import {
   JWT_OVERRIDE_COOKIE,
   MFA_PENDING_COOKIE,
   USER_OVERRIDE_COOKIE,
+  LEGACY_SESSION_COOKIES,
   clientIpFromHeaders,
 } from '@/lib/auth-cookies';
+import { crossSiteRequestProblem } from '@/lib/request-origin';
 
 const API_BASE = process.env.API_BASE_URL ?? 'http://localhost:4000';
 
@@ -23,6 +25,32 @@ const API_BASE = process.env.API_BASE_URL ?? 'http://localhost:4000';
  * outage doesn't sign everyone out.
  */
 export async function middleware(req: NextRequest) {
+  // State-changing requests that rely on the browser's cookies (the
+  // /api/v1 proxy, server actions, route handlers) must come from this
+  // site. See lib/request-origin.ts.
+  const crossSite = crossSiteRequestProblem(req.method, req.headers);
+  if (crossSite) {
+    return NextResponse.json({ error: { code: 'FORBIDDEN', message: crossSite } }, { status: 403 });
+  }
+
+  // Session cookies from before the `__Host-` names are never read again;
+  // drop them so they don't linger until they expire.
+  const legacy = LEGACY_SESSION_COOKIES.filter((name) => req.cookies.has(name));
+  if (legacy.length > 0) {
+    const res = await sweepStaleSession(req);
+    for (const name of legacy) {
+      res.cookies.set(name, '', {
+        path: '/',
+        maxAge: 0,
+        ...(name.startsWith('__') ? { secure: true } : {}),
+      });
+    }
+    return res;
+  }
+  return sweepStaleSession(req);
+}
+
+async function sweepStaleSession(req: NextRequest): Promise<NextResponse> {
   const jwt = req.cookies.get(JWT_OVERRIDE_COOKIE)?.value;
   if (!jwt) return NextResponse.next();
 

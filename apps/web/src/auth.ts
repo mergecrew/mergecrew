@@ -4,7 +4,11 @@ import Google from 'next-auth/providers/google';
 import { headers } from 'next/headers';
 import { resolveVerifiedEmail } from '@/lib/oauth-email';
 import { bffTrustToken } from '@/lib/secrets';
-import { clientIpFromHeaders } from '@/lib/auth-cookies';
+import {
+  HOST_PREFIX_COOKIES,
+  NEXTAUTH_SESSION_COOKIE,
+  clientIpFromHeaders,
+} from '@/lib/auth-cookies';
 
 const API_BASE = () => process.env.API_BASE_URL ?? 'http://localhost:4000';
 
@@ -28,6 +32,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     }),
   ],
   session: { strategy: 'jwt' },
+  // On https deployments the session cookie is `__Host-authjs.session-token`
+  // (Secure, Path=/, no Domain), so no other host can plant a session.
+  // lib/session.ts reads the same name.
+  ...(HOST_PREFIX_COOKIES
+    ? {
+        cookies: {
+          sessionToken: {
+            name: NEXTAUTH_SESSION_COOKIE,
+            options: { httpOnly: true, sameSite: 'lax' as const, path: '/', secure: true },
+          },
+        },
+      }
+    : {}),
   pages: { signIn: '/login', error: '/login' },
   callbacks: {
     /**

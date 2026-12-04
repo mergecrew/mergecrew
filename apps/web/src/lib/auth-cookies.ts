@@ -4,18 +4,59 @@
  * handlers, server actions, and the edge middleware.
  */
 
+type CookieEnv = { WEB_BASE_URL?: string; NODE_ENV?: string };
+
+/**
+ * Session cookie names for a deployment. On https deployments they carry
+ * the `__Host-` prefix: the browser then only accepts them with Secure,
+ * Path=/ and no Domain, so another host (a sibling subdomain, say) can't
+ * set or overwrite a session for this one. Plain-http trial stacks (where
+ * Secure cookies can't be set) keep the bare names.
+ *
+ * Switching a deployment to these names signs everyone out once: the old
+ * names are no longer read (see LEGACY_SESSION_COOKIES).
+ */
+export function sessionCookieNames(env: CookieEnv = process.env) {
+  const hostPrefix = shouldUseSecureCookies(null, env);
+  const name = (n: string) => (hostPrefix ? `__Host-${n}` : n);
+  return {
+    hostPrefix,
+    jwt: name('mergecrew_jwt'),
+    user: name('mergecrew_user'),
+    mfaPending: name('mergecrew_mfa_pending'),
+    magicLinkState: name('mergecrew_ml_state'),
+    /** Auth.js session cookie (OAuth sign-ins). */
+    nextAuthSession: hostPrefix ? '__Host-authjs.session-token' : 'authjs.session-token',
+    /** Names used before the `__Host-` prefix; swept, never read. */
+    legacy: hostPrefix
+      ? [
+          'mergecrew_jwt',
+          'mergecrew_user',
+          'mergecrew_mfa_pending',
+          'mergecrew_ml_state',
+          'authjs.session-token',
+          '__Secure-authjs.session-token',
+        ]
+      : [],
+  };
+}
+
+const NAMES = sessionCookieNames();
+
+/** True when the session cookies use `__Host-` names (https deployments). */
+export const HOST_PREFIX_COOKIES = NAMES.hostPrefix;
 /** API session JWT (httpOnly). Set by magic-link, MFA challenge/enrol. */
-export const JWT_OVERRIDE_COOKIE = 'mergecrew_jwt';
+export const JWT_OVERRIDE_COOKIE = NAMES.jwt;
 /** Signed-in profile (id/email/name) paired with `mergecrew_jwt`. */
-export const USER_OVERRIDE_COOKIE = 'mergecrew_user';
-/** Dev auto-login "I signed out" flag. */
+export const USER_OVERRIDE_COOKIE = NAMES.user;
+/** Dev auto-login "I signed out" flag (dev only, so never prefixed). */
 export const SIGNED_OUT_COOKIE = 'mergecrew_signed_out';
 /**
  * Pre-MFA state for magic-link sign-ins: the short-lived API token that
  * is only accepted by /v1/me/mfa/challenge, plus the profile to show on
  * the challenge page. Never a session on its own.
  */
-export const MFA_PENDING_COOKIE = 'mergecrew_mfa_pending';
+export const MFA_PENDING_COOKIE = NAMES.mfaPending;
 /**
  * Same-browser marker written when a magic link is requested. The link's
  * callback signs in directly only when the marker matches the link's
@@ -23,7 +64,11 @@ export const MFA_PENDING_COOKIE = 'mergecrew_mfa_pending';
  * link minted for someone else's account cannot silently sign this
  * browser in.
  */
-export const MAGIC_LINK_STATE_COOKIE = 'mergecrew_ml_state';
+export const MAGIC_LINK_STATE_COOKIE = NAMES.magicLinkState;
+/** Auth.js session cookie name (configured in src/auth.ts). */
+export const NEXTAUTH_SESSION_COOKIE = NAMES.nextAuthSession;
+/** Pre-`__Host-` session cookie names, cleared by the middleware. */
+export const LEGACY_SESSION_COOKIES: readonly string[] = NAMES.legacy;
 
 /** Mirrors the API JWT TTL (signOptions.expiresIn = '14d'). */
 export const SESSION_MAX_AGE_S = 60 * 60 * 24 * 14;
@@ -55,7 +100,14 @@ export interface CookieOpts {
 }
 
 export function cookieOpts(maxAge: number, secure: boolean): CookieOpts {
-  return { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge };
+  // `__Host-` names are only accepted with Secure.
+  return {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: secure || HOST_PREFIX_COOKIES,
+    maxAge,
+  };
 }
 
 /** Attributes that expire a cookie immediately. */
