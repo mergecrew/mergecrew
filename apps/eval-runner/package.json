@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@langchain/core": "^1.5.1",
+    "@mergecrew/agent-runtime": "workspace:*",
     "@mergecrew/db": "workspace:*",
     "@mergecrew/eval-fixtures": "workspace:*",
     "@mergecrew/llm": "workspace:*",

@@ -64,7 +64,7 @@ erDiagram
 **LLM and cost.**
 
 - `LlmProvider` holds a provider's kind, model list and encrypted credential. `LlmProfile` is an ordered preference list of `providerId/modelId`.
-- `LlmInvocation` is the spend ledger: one row per model call, with input, cache-read, cache-write and output tokens and the USD estimate. Spend limits, budgets and cost pages all sum this table.
+- `LlmInvocation` is the spend ledger: one row per model call, with input, cache-read, cache-write and output tokens and the USD estimate. Spend limits, budgets and cost pages all sum this table. Eval calls are recorded here too, with no project or run.
 - `ModelPriceTable` holds prices, versioned by `effectiveAt`. It is global, not per org.
 
 **Runners.**

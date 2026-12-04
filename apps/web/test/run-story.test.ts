@@ -308,6 +308,24 @@ describe('explainFailure', () => {
     ).toBe('The AI provider rejected a request.');
   });
 
+  it('tells an out-of-credit provider apart from a rate limit', () => {
+    const credit = 'The AI provider account is out of credit.';
+    expect(
+      explainFailure(
+        'provider_out_of_credit: openai insufficient_quota (HTTP 429): 429 You exceeded your current quota',
+      )?.title,
+    ).toBe(credit);
+    expect(
+      explainFailure(
+        '400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}',
+      )?.title,
+    ).toBe(credit);
+    expect(
+      explainFailure('rate_limit_retries_exhausted: the provider kept rate-limiting this step')
+        ?.title,
+    ).toBe('The AI provider kept rate-limiting the request, so the step stopped retrying.');
+  });
+
   it('keeps unknown reasons readable and returns null for none', () => {
     expect(explainFailure('something_odd')).toEqual({
       title: 'Failed: something odd',

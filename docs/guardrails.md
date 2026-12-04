@@ -22,7 +22,7 @@ The monthly spend limit caps what one organization spends on model calls in a ca
 
 **Where:** Org settings → Monthly spend limit. Admins can set a new amount, reset to the default, or turn the limit off (after confirming). Turning it back on restores your last amount. Changes apply at the next check, with no restart.
 
-**What counts:** the estimated cost of every model call the org's runs make. Cached input is counted at its cheaper cache rate. A model with no known price is counted at the provider's highest rate, never as free.
+**What counts:** the estimated cost of every model call the org's runs and [evals](evals.md) make. Cached input is counted at its cheaper cache rate. A model with no known price is counted at the provider's highest rate, never as free.
 
 **The month** is in UTC. The limit resets at 00:00 UTC on the 1st, whatever your org's timezone.
 

@@ -150,6 +150,25 @@ export function decodeBedrockCredential(
   };
 }
 
+/**
+ * Per-model capability declarations from a stored `capability_overrides`
+ * value, e.g. `{ "models": ["my-model"], "my-model": { "tools": true } }`.
+ * The `models` list and anything that isn't a capability object are left
+ * out. Undefined when there are none.
+ */
+export function modelCapabilityOverrides(
+  raw: unknown,
+): Record<string, ModelCapability> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, ModelCapability> = {};
+  for (const [modelId, cap] of Object.entries(raw as Record<string, unknown>)) {
+    if (modelId === 'models') continue;
+    if (cap && typeof cap === 'object' && !Array.isArray(cap))
+      out[modelId] = cap as ModelCapability;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export interface LlmProviderRowLike<B> {
   id: string;
   kind: string;
@@ -163,7 +182,9 @@ export interface LlmProviderRowLike<B> {
  * the API (test/probe), the runner and the eval runner so they all
  * decode credentials the same way — in particular so none of them
  * substitutes deployment-level AWS settings for a tenant's Bedrock
- * provider.
+ * provider. The model list (`capability_overrides.models`) and any
+ * per-model capability declarations come along, so the router sees the
+ * same models and capabilities the settings page shows.
  */
 export function providerConfigFromRow<B>(
   row: LlmProviderRowLike<B>,
@@ -176,7 +197,7 @@ export function providerConfigFromRow<B>(
     kind: row.kind as ProviderKind,
     endpoint: row.endpoint ?? undefined,
     models,
-    capabilityOverrides: (overrides ?? undefined) as Record<string, ModelCapability> | undefined,
+    capabilityOverrides: modelCapabilityOverrides(overrides),
   };
   const plaintext = row.credentialCiphertext ? decrypt(row.credentialCiphertext) : undefined;
   if (row.kind === 'bedrock') {
