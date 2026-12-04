@@ -42,6 +42,12 @@ function globToRegExp(glob: string): RegExp {
 
 export interface PolicyContext {
   agentDoNotTouch: string[];
+  /**
+   * When set, the only paths this agent may write (a DocWriter is limited
+   * to docs). A write or staged change elsewhere is refused like a
+   * do-not-touch path. From `agentKindWritablePaths` in @mergecrew/domain.
+   */
+  agentWritablePaths?: readonly string[];
   projectSensitivePatterns: string[];
   projectHardBlocked: string[];
   /**
@@ -190,6 +196,20 @@ export class PolicyEngine {
       for (const pat of [...DEFAULT_HARD_BLOCKED, ...this.ctx.projectHardBlocked]) {
         if (minimatch(p, pat, { dot: true })) {
           return { ok: false, reason: 'sensitive_path', detail: `${p} matches hard-block ${pat}`, hard: true };
+        }
+      }
+    }
+
+    const writable = this.ctx.agentWritablePaths;
+    if (writable && writable.length > 0) {
+      for (const p of written) {
+        if (!writable.some((pat) => minimatch(p, pat, { dot: true }))) {
+          return {
+            ok: false,
+            reason: 'sensitive_path',
+            detail: `${p} is outside the paths this agent may write (${writable.join(', ')})`,
+            refuse: true,
+          };
         }
       }
     }
