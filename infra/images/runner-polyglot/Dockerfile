@@ -8,7 +8,8 @@ ARG DEBIAN_TAG=bookworm-slim
 FROM debian:${DEBIAN_TAG}
 
 ARG MISE_VERSION=v2025.5.0
-ARG NODE_MAJOR=20
+ARG NODE_MAJOR=26
+ARG COREPACK_VERSION=0.36.0
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -27,11 +28,15 @@ RUN apt-get update \
         python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Node via NodeSource.
+# Node via NodeSource. Node 25+ no longer bundles corepack, so install it
+# from npm (dropping its pnpm/yarn shims in favour of the real CLIs below).
 RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \
+    && npm install -g "corepack@${COREPACK_VERSION}" \
+    && rm -f /usr/bin/pnpm /usr/bin/pnpx /usr/bin/yarn /usr/bin/yarnpkg \
     && npm install -g pnpm yarn \
+    && corepack --version \
     && node --version && pnpm --version
 
 # Python tooling (uv + poetry + linters) for the same out-of-the-box

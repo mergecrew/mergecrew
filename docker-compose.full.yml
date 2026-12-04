@@ -193,9 +193,8 @@ services:
     networks: [internal]
     depends_on:
       postgres: { condition: service_healthy }
-    # The hoisted-linker pnpm install drops the prisma binary into
-    # packages/db's own node_modules rather than at the root .bin
-    # (since `prisma` isn't in `.npmrc`'s public-hoist-pattern). The
+    # pnpm's isolated layout puts the prisma binary in packages/db's
+    # own node_modules/.bin rather than at the root .bin. The
     # Dockerfile sets WORKDIR to /app/apps/api, so go up to /app to
     # find packages/db.
     working_dir: /app

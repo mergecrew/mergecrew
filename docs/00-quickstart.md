@@ -18,7 +18,7 @@ The Today page surfaces five things: the day's run, pending approvals, open chan
 | Git | Clone the repo | most systems already have it |
 | `curl` | Sanity-check health endpoints (optional) | most systems already have it |
 
-No Node, no pnpm, no Postgres install. The container build pulls a working pnpm + Node 22.
+No Node, no pnpm, no Postgres install. The container build pulls a working pnpm + Node 26.
 
 If you're a *contributor* who wants to hack on the code with hot reload, follow `README.md`'s **Hacking on the code** section instead — that path uses `pnpm dev` against host-installed Node + Postgres in Docker.
 

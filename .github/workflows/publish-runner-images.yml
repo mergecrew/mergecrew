@@ -60,7 +60,7 @@ jobs:
       matrix:
         include:
           - stack: node
-            default_tag: '20'
+            default_tag: '26'
             max_size_mb: 250
           - stack: python
             default_tag: '3.12'

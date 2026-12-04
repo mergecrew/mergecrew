@@ -1,16 +1,19 @@
 # syntax=docker/dockerfile:1.7
-ARG NODE_VERSION=22-bookworm-slim
+ARG NODE_VERSION=26-bookworm-slim
 
 FROM node:${NODE_VERSION} AS base
-RUN corepack enable
 WORKDIR /repo
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
+COPY package.json ./
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
 COPY apps/web/package.json apps/web/
 COPY packages/ packages/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile
 
 FROM deps AS build
 COPY . .

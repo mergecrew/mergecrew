@@ -4,20 +4,23 @@
 # image carries the `docker` CLI so the agent can later use the docker
 # sandbox driver against a bind-mounted /var/run/docker.sock (recommended)
 # or against a remote docker host (DOCKER_HOST).
-ARG NODE_VERSION=22-bookworm
+ARG NODE_VERSION=26-bookworm
 
 FROM node:${NODE_VERSION} AS base
-RUN corepack enable
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates docker.io \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
+# Node 25+ no longer bundles corepack: install the pnpm pinned in
+# package.json#packageManager directly, once, for every stage below.
+COPY package.json ./
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
 COPY apps/runner-agent/package.json apps/runner-agent/
 COPY packages/ packages/
-RUN pnpm install --frozen-lockfile=false
+RUN pnpm install --frozen-lockfile
 
 FROM deps AS build
 COPY . .
