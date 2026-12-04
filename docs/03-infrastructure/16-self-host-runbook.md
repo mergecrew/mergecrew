@@ -22,7 +22,7 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 | Worker stuck, want to restart safely | [Restart a worker without losing in-flight runs](#safe-restart) |
 | Switch the runner to the docker sandbox driver | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker) |
 | Stand up a fresh deployment on an AWS EC2 (Amazon Linux 2023) box | [Deploy to AWS EC2](#deploy-ec2) |
-| Understand the host-root exposure when mounting `/var/run/docker.sock` | [Docker socket security](37-runner-docker-sock-security.md) |
+| Understand the Docker API proxy and what it enforces | [Docker socket security](37-runner-docker-sock-security.md) |
 
 ---
 
@@ -182,13 +182,8 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 If you're starting from a fresh box rather than retrofitting an existing deploy, follow the [Deploy to AWS EC2 (Amazon Linux 2023)](#deploy-ec2) recipe instead — it covers the same ground end-to-end including the trusted-org gate and the host-side workspace dir.
 
-1. **Confirm the supervisor can talk to a Docker socket.** Both `docker-compose.prod.yml` and `docker-compose.full.yml` now bind-mount `/var/run/docker.sock` into the `runner` service and the runner image ships the `docker` CLI plus a GID-aligning entrypoint (#828 / #829 / #830). If you're running the supervisor as a host process (not in compose), make sure the runner user is in the docker group.
-2. **Pre-create the workspace dir** on the host (one-time):
-   ```sh
-   sudo mkdir -p /var/mergecrew/work
-   sudo chown 1000:1000 /var/mergecrew/work
-   ```
-   Compose bind-mounts this at the same path inside the runner container so the sandbox `-v workspacePath:/workspace` source side is resolvable by the host daemon. Owner uid 1000 matches the `node` user that runs the supervisor.
+1. **Confirm the supervisor can reach the Docker API.** `docker-compose.prod.yml` runs a restricted Docker API proxy (`docker-proxy`) and points the runner at it with `DOCKER_HOST`; the runner never mounts `/var/run/docker.sock`. Set `DOCKER_GID` in `.env` to the socket's group (`stat -c %g /var/run/docker.sock`). See [Docker socket security](37-runner-docker-sock-security.md). If you're running the supervisor as a host process (not in compose), point `DOCKER_HOST` at a similar proxy rather than putting the runner user in the docker group.
+2. **Workspace and cache dirs.** Compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache` at the same paths inside the runner container so the sandbox `-v` source side is resolvable by the host daemon. The one-shot `prepare-volumes` service sets their ownership to uid 10003 (the runner and its sandboxes) on every `up`; nothing to do by hand.
 3. **Set the env.** `RUNNER_SANDBOX` can stay unset (docker is the default); remove any `RUNNER_SANDBOX=process`. Optional settings in `.env`:
 
    ```sh
@@ -196,19 +191,18 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
    RUNNER_DEFAULT_IMAGE=ghcr.io/mergecrew/runner-node:26
    RUNNER_OCI_RUNTIME=runsc           # gVisor; default 'runc' is fine for most
    RUNNER_DOCKER_BIN=podman           # for rootless/podman setups
-   RUNNER_DOCKER_GID=988              # override the entrypoint's socket-GID stat (rare)
    ```
 
 4. **Restart the supervisor.** Startup log now shows `sandbox driver: docker (per-run container isolation enabled)` and the unsandboxed banner is gone. The orphan-sandbox sweeper (#831) also runs once on this restart, removing any `mergecrew-*` containers left behind by the previous process.
 5. **Run a smoke step.** The first per-tenant build run pulls the stock image (or the `runner.image` from `mergecrew.yaml`). First-time cold pull adds ~10s; subsequent runs reuse the cached image.
 6. **Optional: switch to the slim runner image.** Once builds run in sandbox containers, the runner container no longer needs its compilers and Python. `RUNNER_IMAGE_VARIANT=slim` in `.env` makes `docker-compose.prod.yml` use the `runtime-slim` target (about 1.1 GB smaller). See [Runner supervisor image: full vs slim](22-runner-images.md#runner-supervisor-image-full-vs-slim). The slim runner refuses to start in process mode.
 
-> **Hardening.** Mounting `/var/run/docker.sock` into the supervisor gives that container root-equivalent access to the host. This is acceptable because the supervisor runs first-party code (no untrusted user code executes in-process), but read [Docker socket security](37-runner-docker-sock-security.md) for the threat model and opt-in mitigations (socket proxy, rootless docker, gVisor).
+> **Hardening.** Raw Docker socket access is root-equivalent on the host, which is why the runner only gets the restricted API proxy. Read [Docker socket security](37-runner-docker-sock-security.md) for what the proxy and the driver each enforce, and for further options (daemon authorization plugin, rootless docker, gVisor).
 
 **Verification.** Inside the running container during a build step:
 
 ```sh
-docker exec <container-id> id          # uid=1001 gid=1001
+docker exec <container-id> id          # uid=10003 gid=10003 with docker-compose.prod.yml (RUNNER_SANDBOX_UID)
 docker exec <container-id> printenv KMS_MASTER_KEY    # empty (env scrub, #561)
 docker exec <container-id> ip addr show               # --network none until Phase 4
 ```
@@ -351,11 +345,10 @@ sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 
 SELinux is **permissive** by default on AL2023, so the compose bind mounts work without `:z` / `:Z` flags.
 
-**3. Pre-create the workspace dir.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve:
+**3. Workspace dir and Docker socket group.** The supervisor and the host daemon must see the same path for sandbox `-v` flags to resolve; compose bind-mounts `/var/mergecrew/work` and `/var/mergecrew/cache`, and the one-shot `prepare-volumes` service gives them to uid 10003 (the runner and its sandboxes). Make sure no host account uses uids 10001–10004 (see [VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). The restricted Docker API proxy needs the socket's group id in `.env` (step 4):
 
 ```sh
-sudo mkdir -p /var/mergecrew/work
-sudo chown 1000:1000 /var/mergecrew/work    # uid 1000 = `node` inside the runner image
+stat -c %g /var/run/docker.sock    # → DOCKER_GID in .env
 ```
 
 **4. Clone + configure.**
@@ -368,7 +361,7 @@ cp .env.example .env
 #
 #   MERGECREW_OWNER_ORG_ID=<org uuid>      # set after creating your org; enables instance_builtin
 #   MERGECREW_TRUSTED_ORG_IDS=             # leave empty for single-tenant
-#   RUNNER_SANDBOX=docker
+#   DOCKER_GID=<gid of /var/run/docker.sock>  # docker-proxy; required by check-prod-env.sh
 #   KMS_MASTER_KEY=base64:<32 bytes>       # `openssl rand -base64 32`
 #   MERGECREW_INTERNAL_TOKEN=<32+ chars>   # `openssl rand -hex 32`
 #   GITHUB_APP_* …                         # see the GitHub App setup doc
@@ -396,7 +389,7 @@ Create the three database roles first with `infra/sql/native-bootstrap.sql` (hos
 |---|---|---|
 | All services healthy | `docker compose -f docker-compose.prod.yml ps` | every app row `healthy` (each has a `/healthz` healthcheck) |
 | No migrator creds at runtime | `docker inspect mergecrew-runner --format '{{range .Config.Env}}{{println .}}{{end}}' \| grep DATABASE_` | `DATABASE_URL` + `DATABASE_SYSTEM_URL` only |
-| DooD wiring works | `docker exec mergecrew-runner docker ps` | lists at least `mergecrew-runner` itself |
+| Docker API through the proxy | `docker exec mergecrew-runner docker ps` | lists the running containers; `docker exec mergecrew-runner docker inspect mergecrew-api` is refused |
 | Sandbox driver active | `docker logs mergecrew-runner \| grep -i sandbox` | `sandbox driver: docker (per-run container isolation enabled)` — **not** the multi-line `UNSANDBOXED RUNNER MODE` banner |
 | Orphan sweep ran | same logs | `orphan sweep complete` info entry (zero candidates on a fresh box) |
 | Per-step sandbox lands | trigger a run, then `docker ps` on the host | a `mergecrew-<runId>-<8 hex>` container appears for the duration of the step |
@@ -411,13 +404,13 @@ To onboard the BYO agent path for non-trusted orgs, see [`34-runner-agent.md`](3
 
 **8. Hardening.**
 
-The supervisor with a mounted `/var/run/docker.sock` is root-equivalent on the host **if it gets compromised**. For typical single-operator self-hosts, this is fine (the supervisor is first-party code, no untrusted code runs in-process). For multi-operator or regulated deployments, opt into one or more mitigations covered in [Docker socket security](37-runner-docker-sock-security.md):
+The runner never holds the Docker socket: it reaches a restricted API proxy, and every service runs with no capabilities, `no-new-privileges`, a read-only root filesystem and a dedicated uid ([VM deploy § 5](19-vm-deploy.md#5-docker-api-proxy-and-service-uids)). For multi-operator or regulated deployments, add one or more of the options in [Docker socket security](37-runner-docker-sock-security.md):
 
-- Front the socket with `tecnativa/docker-socket-proxy` (allowlist only the daemon endpoints the driver actually uses).
-- Run **rootless docker** on the host (socket-RCE only gets attacker-equivalent privileges, not root).
+- A daemon-side authorization plugin, so the daemon itself refuses privileged or host-namespace containers.
+- Run **rootless docker** on the host (daemon access then only grants that user's privileges, not root).
 - Set `RUNNER_OCI_RUNTIME=runsc` (gVisor) or `sysbox-runc` so per-step sandboxes are double-isolated.
 
-**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner service (#830).
+**Source.** EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828). `infra/docker/Dockerfile.runner` + `runner-entrypoint.sh` (#829), `docker-compose.prod.yml` runner and `docker-proxy` services.
 
 ---
 

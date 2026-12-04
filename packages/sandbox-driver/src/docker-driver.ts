@@ -16,9 +16,11 @@ import { assertTextuallyInside, safeReadWorkspaceFile, safeWriteWorkspaceFile } 
 import {
   classifyOrphan,
   parseInspectOutput,
+  SANDBOX_NAME_PREFIX,
   SANDBOX_RUN_LABEL,
   type InspectedContainer,
 } from './orphan-sweep.js';
+import { assertSafeRunArgs, assertValidImageRef } from './run-args-policy.js';
 
 /** Container IDs per `docker inspect` call in the orphan sweep. */
 const INSPECT_BATCH = 50;
@@ -55,6 +57,12 @@ export interface DockerDriverOpts {
    * RUNNER_DNS_RESOLVER.
    */
   dnsResolver?: string;
+  /**
+   * Host directories a sandbox bind mount may come from, in addition to
+   * the step's own workspace. Defaults to RUNNER_WORKSPACE_ROOT and
+   * RUNNER_CACHE_ROOT (or /var/mergecrew/cache) from the environment.
+   */
+  allowedMountRoots?: string[];
   logger?: {
     info: (m: string, meta?: any) => void;
     warn: (m: string, meta?: any) => void;
@@ -88,9 +96,15 @@ export class DockerDriver implements SandboxDriver {
   private readonly bin: string;
   private readonly egressNetwork: string | undefined;
   private readonly dnsResolver: string | undefined;
+  private readonly allowedMountRoots: string[];
   private readonly logger?: DockerDriverOpts['logger'];
+  /**
+   * Environment for the docker CLI: only what it needs to reach the
+   * daemon (or the API proxy), never the supervisor's own credentials.
+   */
+  private readonly cliEnv: Record<string, string>;
 
-  // Map containerId → host workspace path for fs-bridge ops.
+  // Map sandbox name → host workspace path for fs-bridge ops.
   private readonly workspaces = new Map<string, string>();
 
   constructor(opts: DockerDriverOpts = {}) {
@@ -99,7 +113,18 @@ export class DockerDriver implements SandboxDriver {
     this.bin = opts.dockerBin ?? 'docker';
     this.egressNetwork = opts.egressNetwork;
     this.dnsResolver = opts.dnsResolver;
+    this.allowedMountRoots =
+      opts.allowedMountRoots ??
+      [process.env.RUNNER_WORKSPACE_ROOT, process.env.RUNNER_CACHE_ROOT ?? '/var/mergecrew/cache'].filter(
+        (r): r is string => typeof r === 'string' && r.length > 0,
+      );
     this.logger = opts.logger;
+    this.cliEnv = dockerCliEnv(process.env);
+  }
+
+  /** execa options for every docker CLI call. */
+  private cli(extra: Record<string, unknown> = {}) {
+    return { reject: false, env: this.cliEnv, extendEnv: false, ...extra };
   }
 
   async start(opts: SandboxStartOpts): Promise<SandboxHandle> {
@@ -116,15 +141,23 @@ export class DockerDriver implements SandboxDriver {
     // container. See docs/03-infrastructure/22-runner-images.md.
     await chownWorkspaceForSandbox(opts.workspacePath, this.logger).catch(() => {});
     const image = opts.image ?? this.defaultImage;
+    assertValidImageRef(image);
+    // Every later call addresses the sandbox by this name (never by
+    // container id), so a Docker API proxy can limit exec / inspect /
+    // kill / remove to sandbox containers by name pattern.
     const name = `mergecrew-${opts.runId}-${randomUUID().slice(0, 8)}`;
     const args = this.buildRunArgs(name, image, opts);
+    assertSafeRunArgs(args, {
+      allowedMountRoots: [opts.workspacePath, ...this.allowedMountRoots],
+      allowedNetworks: this.egressNetwork ? ['none', this.egressNetwork] : ['none'],
+    });
 
     // Cold-start timer (#565 dogfood gate). The bake-report aggregates
     // these per-day to compare process vs docker driver latency
     // overhead. We measure `docker run` only — chown is bounded by
     // workspace size and gets its own warning when slow.
     const startedAt = Date.now();
-    const result = await execa(this.bin, args, { reject: false });
+    const result = await execa(this.bin, args, this.cli());
     const durationMs = Date.now() - startedAt;
     if (result.exitCode !== 0) {
       throw new Error(
@@ -132,7 +165,7 @@ export class DockerDriver implements SandboxDriver {
       );
     }
     const containerId = result.stdout.toString().trim();
-    this.workspaces.set(containerId, opts.workspacePath);
+    this.workspaces.set(name, opts.workspacePath);
     this.logger?.info('sandbox started', {
       event: 'sandbox.cold_start',
       driver: 'docker',
@@ -140,13 +173,14 @@ export class DockerDriver implements SandboxDriver {
       projectId: opts.projectId,
       organizationId: opts.organizationId,
       containerId,
+      name,
       image,
       ociRuntime: this.ociRuntime,
       durationMs,
     });
 
     return {
-      id: containerId,
+      id: name,
       driver: this.name,
       workspacePath: CONTAINER_WORKSPACE,
     };
@@ -180,7 +214,7 @@ export class DockerDriver implements SandboxDriver {
     args.push(handle.id, opts.cmd, ...opts.args);
 
     const result = await execa(this.bin, args, {
-      reject: false,
+      ...this.cli(),
       timeout: opts.timeoutMs ?? 0,
       signal: opts.signal,
       stdout: 'pipe',
@@ -213,8 +247,8 @@ export class DockerDriver implements SandboxDriver {
       try {
         const inspect = await execa(
           this.bin,
-          ['inspect', '--format', '{{.State.OOMKilled}}', handle.id],
-          { reject: false },
+          ['inspect', '--type', 'container', '--format', '{{.State.OOMKilled}}', handle.id],
+          this.cli(),
         );
         const raw = (typeof inspect.stdout === 'string' ? inspect.stdout : '').trim();
         if (raw === 'true') containerOomKilled = true;
@@ -255,11 +289,11 @@ export class DockerDriver implements SandboxDriver {
   }
 
   async kill(handle: SandboxHandle, _signal?: NodeJS.Signals): Promise<void> {
-    await execa(this.bin, ['kill', handle.id], { reject: false });
+    await execa(this.bin, ['kill', handle.id], this.cli());
   }
 
   async stop(handle: SandboxHandle): Promise<void> {
-    await execa(this.bin, ['rm', '-f', handle.id], { reject: false });
+    await execa(this.bin, ['rm', '-f', handle.id], this.cli());
     this.workspaces.delete(handle.id);
   }
 
@@ -270,9 +304,10 @@ export class DockerDriver implements SandboxDriver {
    * `mergecrew-*` containers and image-layer disk usage.
    *
    * Works on Docker CLI 20.10 and newer (and Podman): candidates come
-   * from `docker ps -aq` filtered by our label and finished states, and
-   * their state / finish time from `docker inspect`'s default JSON
-   * output — no `--format` fields that only some CLI versions know.
+   * from `docker ps -a --format '{{.Names}}'` filtered by our label and
+   * finished states, and their state / finish time from `docker
+   * inspect`'s default JSON output. Containers are addressed by name
+   * throughout, which the Docker API proxy requires.
    * Which containers qualify is decided by `classifyOrphan` (our name
    * prefix AND label, exited / dead / never-started, older than
    * `maxAgeMs`). Removal is a plain `docker rm` (no `-f`), so a
@@ -311,8 +346,9 @@ export class DockerDriver implements SandboxDriver {
       [
         'ps',
         '-a',
-        '-q',
         '--no-trunc',
+        '--format',
+        '{{.Names}}',
         '--filter',
         `label=${SANDBOX_RUN_LABEL}`,
         '--filter',
@@ -322,21 +358,26 @@ export class DockerDriver implements SandboxDriver {
         '--filter',
         'status=created',
       ],
-      { reject: false },
+      this.cli(),
     );
     if (listResult.exitCode !== 0) {
       failed('docker ps', listResult.stderr ?? (listResult as { message?: string }).message);
       return empty;
     }
-    const ids = [...new Set(String(listResult.stdout ?? '').split(/\s+/).filter(Boolean))];
+    const ids = [
+      ...new Set(
+        String(listResult.stdout ?? '')
+          .split(/\s+/)
+          .map((n) => n.replace(/^\//, ''))
+          .filter((n) => n.startsWith(SANDBOX_NAME_PREFIX)),
+      ),
+    ];
     if (ids.length === 0) return empty;
 
     const inspected: InspectedContainer[] = [];
     for (let i = 0; i < ids.length; i += INSPECT_BATCH) {
       const batch = ids.slice(i, i + INSPECT_BATCH);
-      const inspect = await execa(this.bin, ['inspect', '--type', 'container', ...batch], {
-        reject: false,
-      });
+      const inspect = await execa(this.bin, ['inspect', '--type', 'container', ...batch], this.cli());
       // A container removed between `ps` and `inspect` makes inspect exit
       // non-zero while still printing the others; use whatever parses.
       const parsed = parseInspectOutput(String(inspect.stdout ?? ''));
@@ -369,7 +410,7 @@ export class DockerDriver implements SandboxDriver {
     const toRemove = eligible.slice(0, maxRemovals);
     let removed = 0;
     for (const c of toRemove) {
-      const rm = await execa(this.bin, ['rm', c.id], { reject: false });
+      const rm = await execa(this.bin, ['rm', c.name], this.cli());
       if (rm.exitCode === 0) {
         removed += 1;
       } else {
@@ -477,4 +518,30 @@ export class DockerDriver implements SandboxDriver {
     assertTextuallyInside(host, relPath);
     return host;
   }
+}
+
+/** Variables the docker / podman CLI reads to find and talk to the daemon. */
+const DOCKER_CLI_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'DOCKER_HOST',
+  'DOCKER_CONTEXT',
+  'DOCKER_CONFIG',
+  'DOCKER_CERT_PATH',
+  'DOCKER_TLS_VERIFY',
+  'DOCKER_API_VERSION',
+  'XDG_RUNTIME_DIR',
+  'CONTAINER_HOST',
+  'CONTAINERS_CONF',
+];
+
+/** The docker CLI's environment: daemon connection settings only. */
+export function dockerCliEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of DOCKER_CLI_ENV_KEYS) {
+    const v = env[k];
+    if (typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return out;
 }

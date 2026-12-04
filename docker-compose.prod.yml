@@ -28,6 +28,26 @@
 # allowlist of every service that reads it, or it will not reach the
 # container. `docker compose -f docker-compose.prod.yml config` shows the
 # resolved environment per service.
+#
+# Container hardening
+# -------------------
+# Every service runs with no Linux capabilities, no-new-privileges and a
+# read-only root filesystem (writable paths are tmpfs or volumes), as a
+# dedicated numeric uid that no host account should use:
+#
+#   10001  api, orchestrator, worker-cron, migrate (group 10001 reads ./secrets)
+#   10002  web
+#   10003  runner, and the sandbox containers it starts (RUNNER_SANDBOX_UID)
+#   10004  redis
+#   65534  docker-proxy, plus the Docker socket's group (DOCKER_GID)
+#
+# `prepare-volumes` runs once before the stack starts and hands the data
+# directories to these uids, including after an upgrade from the old
+# `node` (1000) / `redis` (999) owners.
+#
+# The runner reaches the Docker API only through `docker-proxy`, on an
+# internal network nothing else joins. See
+# docs/03-infrastructure/37-runner-docker-sock-security.md.
 
 x-logging: &logging
   driver: json-file
@@ -85,6 +105,12 @@ x-env-email: &env-email
   RESEND_API_KEY:
   MERGECREW_EMAIL_FROM:
 
+# Baseline for every service (see "Container hardening" above).
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  read_only: true
+
 # Container healthchecks probe the in-process /healthz endpoints with the
 # image's own node binary (the slim images ship no curl/wget).
 x-healthcheck: &healthcheck
@@ -113,6 +139,10 @@ services:
       - ${REDIS_MAXMEMORY:-256mb}
       - --maxmemory-policy
       - noeviction
+    <<: *hardening
+    user: '10004:10004'
+    tmpfs:
+      - /tmp:size=16m
     volumes:
       - redis_data:/data
     networks: [internal]
@@ -126,6 +156,102 @@ services:
         limits:
           cpus: '${REDIS_CPU_LIMIT:-0.5}'
           memory: ${REDIS_MEM_LIMIT:-512m}
+    depends_on:
+      prepare-volumes: { condition: service_completed_successfully }
+
+  # One-shot, before anything else starts: gives the data directories to
+  # the service uids (see "Container hardening") and makes ./secrets
+  # readable by group 10001 only (root:10001, 0750 / 0440). Only touches
+  # files whose owner differs, so later runs are quick. Runs as root with
+  # just the capabilities chown / chmod need, no network, then exits.
+  prepare-volumes:
+    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:-latest}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
+    logging: *logging
+    <<: *hardening
+    user: '0:0'
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH]
+    network_mode: none
+    restart: 'no'
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -eu
+        own() {
+          [ -d "$$1" ] || return 0
+          find "$$1" -xdev \( ! -user "$$2" -o ! -group "$$3" \) -exec chown -h "$$2:$$3" {} +
+        }
+        own /v/redis 10004 10004
+        own /v/transcripts 10003 10003
+        own /v/work 10003 10003
+        own /v/cache 10003 10003
+        if [ -d /v/secrets ]; then
+          chown -R -h 0:10001 /v/secrets
+          find /v/secrets -type d -exec chmod 0750 {} +
+          find /v/secrets -type f -exec chmod 0440 {} +
+        fi
+    volumes:
+      - redis_data:/v/redis
+      - transcripts:/v/transcripts
+      - /var/mergecrew/work:/v/work
+      - /var/mergecrew/cache:/v/cache
+      - ./secrets:/v/secrets
+
+  # Restricted Docker API for the runner (the only client). The runner
+  # never mounts /var/run/docker.sock; it sets DOCKER_HOST to this proxy.
+  # wollomatic/socket-proxy, pinned by digest. What it enforces:
+  #   - only the method + path pairs below (anything else: 403 / 405).
+  #     Exec, inspect, kill and remove are limited to sandbox containers
+  #     by name (mergecrew-<run uuid>-<8 hex>), so the runner cannot exec
+  #     into or inspect the other services;
+  #   - bind-mount sources in a container create must be under
+  #     /var/mergecrew/work or /var/mergecrew/cache.
+  # It does not inspect other container-create fields (privileged mode,
+  # capabilities, host namespaces, devices); the runner's sandbox driver
+  # refuses those before calling the API (packages/sandbox-driver/src/
+  # run-args-policy.ts). No image build, volume, network, swarm, system
+  # or plugin endpoints.
+  # DOCKER_GID: group id of /var/run/docker.sock on the host
+  # (`stat -c %g /var/run/docker.sock`); scripts/check-prod-env.sh checks it.
+  docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    container_name: mergecrew-docker-proxy
+    restart: unless-stopped
+    logging: *logging
+    <<: *hardening
+    user: '65534:65534'
+    group_add: ['${DOCKER_GID:?set DOCKER_GID in .env to the group id of /var/run/docker.sock (stat -c %g /var/run/docker.sock)}']
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=runner
+      - -allowhealthcheck
+      - -watchdoginterval=30
+      - -stoponwatchdog
+      - -shutdowngracetime=5
+      - -allowbindmountfrom=/var/mergecrew/work,/var/mergecrew/cache
+      - -allowHEAD=(/v1\.[0-9]+)?/_ping
+      - -allowGET=(/v1\.[0-9]+)?/(_ping|version)
+      - -allowGET=(/v1\.[0-9]+)?/containers/json
+      - -allowGET=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/json
+      - -allowGET=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/json
+      - -allowPOST=(/v1\.[0-9]+)?/containers/create
+      - -allowPOST=(/v1\.[0-9]+)?/containers/[0-9a-f]{64}/start
+      - -allowPOST=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}/(start|kill|exec)
+      - -allowPOST=(/v1\.[0-9]+)?/exec/[0-9a-f]{64}/(start|resize)
+      - -allowPOST=(/v1\.[0-9]+)?/images/create
+      - -allowDELETE=(/v1\.[0-9]+)?/containers/mergecrew-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    healthcheck:
+      test: ['CMD', '/healthcheck']
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 64m
 
   migrate:
     build:
@@ -134,6 +260,10 @@ services:
     image: ghcr.io/mergecrew/api:${MERGECREW_TAG:-latest}
     profiles: [migrate]
     logging: *logging
+    <<: *hardening
+    user: '10001:10001'
+    tmpfs:
+      - /tmp:size=256m
     # The only service that receives the migrator credentials (#895).
     # prisma.config.ts prefers DATABASE_MIGRATE_URL; DATABASE_URL is
     # overridden with the same value as a second safeguard so the CLI
@@ -144,6 +274,8 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       DATABASE_MIGRATE_URL: ${DATABASE_MIGRATE_URL:-}
       DATABASE_URL: ${DATABASE_MIGRATE_URL:-}
+      HOME: /tmp
+      CHECKPOINT_DISABLE: '1'
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     networks: [internal]
@@ -189,6 +321,8 @@ services:
     container_name: mergecrew-api
     restart: unless-stopped
     logging: *logging
+    <<: *hardening
+    user: '10001:10001'
     environment:
       <<: [*env-backend, *env-github-app, *env-email, *env-trust]
       GITHUB_APP_WEBHOOK_SECRET:
@@ -216,6 +350,9 @@ services:
       - '127.0.0.1:${API_HOST_PORT:-4000}:4000'
     volumes:
       - ./secrets:/app/secrets:ro
+      # Disk-backed /tmp: lifecycle PRs and project smoke tests clone
+      # repositories into the temp dir.
+      - api_tmp:/tmp
     healthcheck:
       <<: *healthcheck
       test:
@@ -226,6 +363,7 @@ services:
           "fetch('http://127.0.0.1:4000/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]
     depends_on:
+      prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
     deploy:
       resources:
@@ -241,6 +379,10 @@ services:
     container_name: mergecrew-orchestrator
     restart: unless-stopped
     logging: *logging
+    <<: *hardening
+    user: '10001:10001'
+    tmpfs:
+      - /tmp:size=64m
     environment:
       <<: [*env-backend, *env-github-app, *env-email, *env-trust]
       JWT_SECRET:
@@ -267,6 +409,7 @@ services:
           "fetch('http://127.0.0.1:9090/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]
     depends_on:
+      prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
     deploy:
       resources:
@@ -295,6 +438,14 @@ services:
     container_name: mergecrew-runner
     restart: unless-stopped
     logging: *logging
+    <<: *hardening
+    # Sandbox containers run as the same uid (RUNNER_SANDBOX_UID below):
+    # the runner can't chown the workspace to another uid without root.
+    # Group 10001 only to read ./secrets (the GitHub App key).
+    user: '10003:10003'
+    group_add: ['10001']
+    tmpfs:
+      - /tmp:size=256m,mode=1777
     # The runner needs DATABASE_URL (withTenant step bookkeeping) and
     # DATABASE_SYSTEM_URL (runner-profile lookups, ephemeral agent
     # tokens). Never the migrator URL.
@@ -305,6 +456,12 @@ services:
       # container's `-v workspacePath:/workspace`, and that source is
       # resolved by the **host** daemon. EPIC #828.
       RUNNER_WORKSPACE_ROOT: /var/mergecrew/work
+      RUNNER_CACHE_ROOT: /var/mergecrew/cache
+      # Docker API through the restricted proxy, never the raw socket.
+      DOCKER_HOST: tcp://docker-proxy:2375
+      RUNNER_SANDBOX_UID: '10003'
+      RUNNER_SANDBOX_GID: '10003'
+      HOME: /tmp
       API_BASE_URL:
       MERGECREW_API_BASE_URL:
       MERGECREW_INTERNAL_TOKEN:
@@ -336,13 +493,9 @@ services:
       # container's cgroup, so these bound what one project can reserve.
       RUNNER_SANDBOX_MAX_CPU:
       RUNNER_SANDBOX_MAX_MEMORY:
-      RUNNER_CACHE_ROOT:
       RUNNER_DEFAULT_IMAGE:
       RUNNER_OCI_RUNTIME:
       RUNNER_DOCKER_BIN:
-      RUNNER_DOCKER_GID:
-      RUNNER_SANDBOX_UID:
-      RUNNER_SANDBOX_GID:
       RUNNER_EGRESS_NETWORK:
       RUNNER_DNS_RESOLVER:
       RUNNER_HEARTBEAT_INTERVAL_MS:
@@ -357,24 +510,19 @@ services:
       RUNNER_FARGATE_DEFAULT_IMAGE:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    networks: [internal]
+    networks: [internal, docker-api]
     volumes:
       - ./secrets:/app/secrets:ro
-      # Persisted transcripts (TRANSCRIPT_LOCAL_DIR in .env). The image
-      # pre-creates this path chowned to the `node` user, so the volume
-      # initializes with the right ownership on first mount.
+      # Persisted transcripts (TRANSCRIPT_LOCAL_DIR in .env), owned by
+      # 10003 (prepare-volumes).
       - transcripts:/var/mergecrew/transcripts
-      # Docker-out-of-docker wiring (EPIC #828). Required for the
-      # docker sandbox driver (the default). The runner-entrypoint.sh
-      # resolves the host docker group's GID at boot.
-      - /var/run/docker.sock:/var/run/docker.sock
-      # Host workspace path. MUST exist with uid:gid 1000:1000 (the
-      # `node` user) before `docker compose up` — see
-      # docs/03-infrastructure/16-self-host-runbook.md § "Deploy to
-      # EC2". The path is the SAME on host and inside the container
-      # so the runner's workspacePath strings are resolvable by the
-      # host daemon when it processes sandbox `-v` flags.
+      # Host workspace and cache paths, owned by 10003
+      # (prepare-volumes). The paths are the SAME on host and inside the
+      # container so the runner's workspace / cache paths are resolvable
+      # by the host daemon when it processes sandbox `-v` flags; the
+      # Docker API proxy only accepts bind mounts from these two trees.
       - /var/mergecrew/work:/var/mergecrew/work
+      - /var/mergecrew/cache:/var/mergecrew/cache
     healthcheck:
       <<: *healthcheck
       test:
@@ -385,7 +533,9 @@ services:
           "fetch('http://127.0.0.1:9091/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]
     depends_on:
+      prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+      docker-proxy: { condition: service_healthy }
     deploy:
       resources:
         limits:
@@ -400,6 +550,8 @@ services:
     container_name: mergecrew-worker-cron
     restart: unless-stopped
     logging: *logging
+    <<: *hardening
+    user: '10001:10001'
     # Nightly evals run in-process (@mergecrew/eval-runner), hence the
     # KMS key (BYOK provider decryption; Bedrock credentials are stored
     # per provider, not taken from the environment).
@@ -413,6 +565,9 @@ services:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     networks: [internal]
+    volumes:
+      # Disk-backed /tmp: nightly evals check out fixture workspaces.
+      - worker_cron_tmp:/tmp
     healthcheck:
       <<: *healthcheck
       test:
@@ -423,6 +578,7 @@ services:
           "fetch('http://127.0.0.1:9092/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]
     depends_on:
+      prepare-volumes: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
     deploy:
       resources:
@@ -438,6 +594,12 @@ services:
     container_name: mergecrew-web
     restart: unless-stopped
     logging: *logging
+    <<: *hardening
+    user: '10002:10002'
+    tmpfs:
+      - /tmp:size=64m
+      # Next.js image-optimisation and fetch cache.
+      - /app/apps/web/.next/cache:size=256m,uid=10002,gid=10002,mode=0700
     # Internet-facing: session + OAuth settings and the BFF trust token
     # only. No database, KMS, GitHub App private key, AWS or deploy
     # tokens.
@@ -512,6 +674,9 @@ services:
 
 networks:
   internal:
+  # Runner <-> docker-proxy only. `internal` = no route outside the host.
+  docker-api:
+    internal: true
   # Optional per-project egress network (#834). External so the
   # operator provisions it via scripts/provision-egress-network.sh
   # which also installs the matching nftables ruleset. The
@@ -530,3 +695,5 @@ networks:
 volumes:
   redis_data:
   transcripts:
+  api_tmp:
+  worker_cron_tmp:

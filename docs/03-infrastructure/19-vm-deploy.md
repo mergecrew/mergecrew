@@ -41,7 +41,8 @@ cd /srv/mergecrew
 cp .env.example .env
 $EDITOR .env  # fill in the three DATABASE_* URLs, KMS_MASTER_KEY, GitHub App secrets, etc.
 chmod 600 .env
-./scripts/check-prod-env.sh   # validates the DB role split, SKILL_SIGNING_KEY and the compose config
+echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env   # docker-proxy, see step 5
+./scripts/check-prod-env.sh   # validates the DB role split, SKILL_SIGNING_KEY, the sandbox driver, DOCKER_GID and the compose config
 ```
 
 The first deploy runs prisma migrations. You don't need to run them by hand.
@@ -130,6 +131,53 @@ Deployments created before this layout ran system queries as the migrator, and e
    ```
 
 7. Optional: rotate the `mergecrew_migrator` password (`\password mergecrew_migrator`, then update `.env`). Until now it was visible to every container.
+
+### 5. Docker API proxy and service uids
+
+`docker-compose.prod.yml` hardens every container and keeps the Docker socket away from the runner:
+
+- **Docker API.** The runner reaches Docker only through the `docker-proxy` service (`wollomatic/socket-proxy`, pinned by digest), on an internal network that only the runner joins. See [Docker socket security](37-runner-docker-sock-security.md) for what the proxy allows. The proxy runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
+- **Container baseline.** Every service runs with:
+  - `cap_drop: [ALL]`;
+  - `no-new-privileges`;
+  - a read-only root filesystem. Writable paths are tmpfs or named volumes.
+- **Service uids.** Services run as dedicated uids that no host account should use:
+
+  | uid | Services |
+  |---|---|
+  | 10001 | api, orchestrator, worker-cron, migrate |
+  | 10002 | web |
+  | 10003 | runner and its sandbox containers |
+  | 10004 | redis |
+- **`prepare-volumes`.** A one-shot service that runs before the others. It hands the data directories to these uids:
+  - `redis_data`;
+  - `transcripts`;
+  - `/var/mergecrew/work`;
+  - `/var/mergecrew/cache`.
+
+  It also sets `./secrets` to `root:10001`, `0750` for directories and `0440` for files. After that, reading the GitHub App key on the host needs `sudo`.
+
+Upgrading an existing VM:
+
+1. Make sure no host account uses uid or gid 10001–10004 (`getent passwd 10001 10002 10003 10004`, same with `getent group`).
+2. Add the Docker socket's group id to `.env`:
+
+   ```sh
+   echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
+   ```
+
+3. Remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` from `.env`. Compose now sets the sandbox uid to the runner's own uid (10003), and the runner no longer mounts the socket.
+4. Run `./scripts/check-prod-env.sh`, then deploy as usual. The first start of `prepare-volumes` re-owns the existing workspace tree and Redis data, which takes a few seconds on a large tree. `/var/mergecrew/cache` is created if it doesn't exist yet.
+5. Verify:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml ps                       # docker-proxy healthy, prepare-volumes exited 0
+   docker inspect mergecrew-runner --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}'
+   # 10003:10003 true [ALL]
+   docker inspect mergecrew-runner --format '{{range .Mounts}}{{println .Source}}{{end}}' | grep -c docker.sock   # 0
+   docker exec mergecrew-runner docker ps                              # works through the proxy
+   docker exec mergecrew-runner docker inspect mergecrew-api 2>&1 | tail -1   # refused by the proxy
+   ```
 
 ## Deploying
 

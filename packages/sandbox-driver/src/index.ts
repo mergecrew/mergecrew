@@ -19,9 +19,17 @@ export {
   CONTAINER_WORKSPACE,
   SANDBOX_UID,
   SANDBOX_GID,
+  dockerCliEnv,
   type DockerDriverOpts,
 } from './docker-driver.js';
 export { chownWorkspaceForSandbox, type ChownLogger } from './workspace-prep.js';
+export {
+  SandboxPolicyError,
+  assertSafeRunArgs,
+  assertValidImageRef,
+  isValidImageRef,
+  type RunArgsPolicy,
+} from './run-args-policy.js';
 export {
   WorkspacePathError,
   SAFE_FS_PINNED_FDS,

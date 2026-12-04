@@ -51,7 +51,9 @@ describe('DockerDriver', () => {
       image: 'ghcr.io/mergecrew/runner-node:20',
       resources: { cpu: 2, memoryMb: 1024, pids: 256, timeoutMs: 60_000 },
     });
-    expect(handle.id).toBe('abc123');
+    // Sandboxes are addressed by name, not container id (Docker API proxy).
+    expect(handle.id).toMatch(/^mergecrew-run-1-[0-9a-f]{8}$/);
+    expect(execaCalls[0]!.args.slice(0, 4)).toEqual(['run', '-d', '--name', handle.id]);
     expect(handle.driver).toBe('docker');
     expect(handle.workspacePath).toBe(CONTAINER_WORKSPACE);
 
@@ -184,7 +186,7 @@ describe('DockerDriver', () => {
     expect(args[0]).toBe('exec');
     expect(args).toContain('--workdir');
     expect(args[args.indexOf('--workdir') + 1]).toBe(`${CONTAINER_WORKSPACE}/sub`);
-    expect(args).toContain('cid');
+    expect(args).toContain(handle.id);
     expect(args).toContain('echo');
     expect(args).toContain('hello');
   });
@@ -221,7 +223,7 @@ describe('DockerDriver', () => {
     execaCalls.length = 0;
     execaResponses.push({ exitCode: 0, stdout: '' });
     await driver.kill(handle);
-    expect(execaCalls[0]!).toEqual({ cmd: 'docker', args: ['kill', 'cid'] });
+    expect(execaCalls[0]!).toEqual({ cmd: 'docker', args: ['kill', handle.id] });
   });
 
   it('stop() invokes docker rm -f and forgets the workspace mapping', async () => {
@@ -235,7 +237,7 @@ describe('DockerDriver', () => {
     execaCalls.length = 0;
     execaResponses.push({ exitCode: 0, stdout: '' });
     await driver.stop(handle);
-    expect(execaCalls[0]!).toEqual({ cmd: 'docker', args: ['rm', '-f', 'cid'] });
+    expect(execaCalls[0]!).toEqual({ cmd: 'docker', args: ['rm', '-f', handle.id] });
 
     // After stop(), the file-bridge map is cleared, so subsequent file ops
     // fail rather than silently reading from a stale path.
@@ -368,6 +370,67 @@ describe('DockerDriver', () => {
     expect(events.find((e) => e.meta?.event === 'sandbox.oom_suspected')).toBeUndefined();
   });
 
+  it('start() refuses an image reference that looks like a flag', async () => {
+    await expect(
+      driver.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace, image: '--privileged' }),
+    ).rejects.toThrow(/invalid image reference/);
+    expect(execaCalls).toHaveLength(0);
+  });
+
+  it('start() refuses cache mounts outside the sandbox roots', async () => {
+    const d = new DockerDriver({ allowedMountRoots: ['/var/mergecrew/cache'] });
+    await expect(
+      d.start({
+        runId: 'r',
+        projectId: 'p',
+        organizationId: 'o',
+        workspacePath: workspace,
+        cacheMounts: [{ hostPath: '/', containerPath: '/host' }],
+      }),
+    ).rejects.toThrow(/outside the sandbox roots/);
+    await expect(
+      d.start({
+        runId: 'r',
+        projectId: 'p',
+        organizationId: 'o',
+        workspacePath: workspace,
+        cacheMounts: [{ hostPath: '/var/mergecrew/cache/../../etc', containerPath: '/c' }],
+      }),
+    ).rejects.toThrow(/normalised/);
+    expect(execaCalls).toHaveLength(0);
+  });
+
+  it('start() allows cache mounts under the cache root', async () => {
+    const d = new DockerDriver({ allowedMountRoots: ['/var/mergecrew/cache'] });
+    execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
+    await d.start({
+      runId: 'r',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: workspace,
+      cacheMounts: [{ hostPath: '/var/mergecrew/cache/o/p/npm', containerPath: '/home/mergecrew/.npm' }],
+    });
+    expect(execaCalls[0]!.args).toContain('/var/mergecrew/cache/o/p/npm:/home/mergecrew/.npm:rw');
+  });
+
+  it('runs the docker CLI with daemon settings only, never the supervisor env', async () => {
+    const { execa } = await import('execa');
+    const prev = { ...process.env };
+    process.env.DOCKER_HOST = 'tcp://docker-proxy:2375';
+    process.env.KMS_MASTER_KEY = 'base64:secret';
+    try {
+      const d = new DockerDriver();
+      execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
+      await d.start({ runId: 'r', projectId: 'p', organizationId: 'o', workspacePath: workspace });
+      const opts = (execa as any).mock.calls.at(-1)[2];
+      expect(opts.extendEnv).toBe(false);
+      expect(opts.env.DOCKER_HOST).toBe('tcp://docker-proxy:2375');
+      expect(opts.env.KMS_MASTER_KEY).toBeUndefined();
+    } finally {
+      process.env = prev;
+    }
+  });
+
   // ---------------------------------------------------------------
   // Orphan sweeper (#831). Verifies the supervisor-startup cleanup
   // pass that removes mergecrew-* containers left behind by a
@@ -421,28 +484,30 @@ describe('DockerDriver', () => {
               }
             : c,
         );
-        scriptSweep(render(containers), containers.map((c) => c.id), [0, 0, 0]);
+        scriptSweep(render(containers), containers.map((c) => c.name), [0, 0, 0]);
 
         const result = await driver.purgeOrphans({ now });
 
         expect(result).toEqual({ candidates: 3, removed: 3, skippedRecent: 2 });
+        // Inspected by name; names without our prefix are never inspected.
+        const inspect = execaCalls.find((c) => c.args[0] === 'inspect')!;
+        expect(inspect.args).not.toContain('someone-else');
         const rmCalls = execaCalls.filter((c) => c.args[0] === 'rm');
-        // Plain `docker rm <id>` — no -f, so a container restarted in the
+        // Plain `docker rm <name>` — no -f, so a container restarted in the
         // meantime makes rm fail instead of being killed.
         expect(rmCalls.map((c) => c.args)).toEqual([
-          ['rm', hex(1)],
-          ['rm', hex(3)],
-          ['rm', hex(7)],
+          ['rm', 'mergecrew-run-1-aaaa1111'],
+          ['rm', 'mergecrew-run-3-cccc3333'],
+          ['rm', 'mergecrew-run-7-eeee7777'],
         ]);
       });
     }
 
-    it('lists with flags every Docker CLI since 20.10 supports (no --format template)', async () => {
+    it('lists names with flags every Docker CLI since 20.10 supports', async () => {
       execaResponses.push({ exitCode: 0, stdout: '' });
       await driver.purgeOrphans({ now });
       const ps = execaCalls[0]!;
-      expect(ps.args.slice(0, 4)).toEqual(['ps', '-a', '-q', '--no-trunc']);
-      expect(ps.args).not.toContain('--format');
+      expect(ps.args.slice(0, 5)).toEqual(['ps', '-a', '--no-trunc', '--format', '{{.Names}}']);
       expect(ps.args.join(' ')).not.toMatch(/FinishedAt/);
       expect(ps.args).toEqual(
         expect.arrayContaining(['label=mergecrew.runId', 'status=exited', 'status=dead', 'status=created']),
@@ -450,8 +515,8 @@ describe('DockerDriver', () => {
       expect(ps.args).not.toContain('status=running');
     });
 
-    it('inspects candidates by full ID, as containers, in batches', async () => {
-      const ids = Array.from({ length: 120 }, (_, i) => hex(1000 + i));
+    it('inspects candidates by name, as containers, in batches', async () => {
+      const ids = Array.from({ length: 120 }, (_, i) => `mergecrew-run-${i}-${hex(i).slice(0, 8)}`);
       execaResponses.push({ exitCode: 0, stdout: ids.join('\n') });
       execaResponses.push({ exitCode: 0, stdout: '[]' });
       execaResponses.push({ exitCode: 0, stdout: '[]' });
@@ -465,12 +530,12 @@ describe('DockerDriver', () => {
     });
 
     it('uses partial inspect output when a container vanished between ps and inspect', async () => {
-      const gone = hex(99);
+      const gone = 'mergecrew-run-99-gone0000';
       const c: FixtureContainer = {
         id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'exited',
         created: '2026-06-01T09:00:00Z', finishedAt: '2026-06-01T10:00:00Z', labels: LABELS,
       };
-      execaResponses.push({ exitCode: 0, stdout: `${hex(1)}\n${gone}` });
+      execaResponses.push({ exitCode: 0, stdout: `mergecrew-run-1-aaaa1111\n${gone}` });
       execaResponses.push({ exitCode: 1, stdout: inspect2010([c]), stderr: `Error: No such container: ${gone}` });
       execaResponses.push({ exitCode: 0, stdout: '' });
 
@@ -484,7 +549,7 @@ describe('DockerDriver', () => {
         id: hex(i + 1), name: `mergecrew-run-${i}-aaaaaaaa`, status: 'exited',
         created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS,
       }));
-      scriptSweep(inspectCurrent(containers), containers.map((c) => c.id), [0, 0, 0]);
+      scriptSweep(inspectCurrent(containers), containers.map((c) => c.name), [0, 0, 0]);
 
       const result = await driver.purgeOrphans({ now, maxRemovals: 3 });
 
@@ -500,7 +565,7 @@ describe('DockerDriver', () => {
         { id: hex(1), name: 'mergecrew-run-a-aaaa1111', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
         { id: hex(2), name: 'mergecrew-run-b-bbbb2222', status: 'exited', created: '2026-06-01T06:00:00Z', finishedAt: '2026-06-01T07:00:00Z', labels: LABELS },
       ];
-      scriptSweep(inspect2010(containers), containers.map((c) => c.id), [1, 0]);
+      scriptSweep(inspect2010(containers), containers.map((c) => c.name), [1, 0]);
 
       const result = await d.purgeOrphans({ now });
 
@@ -519,7 +584,7 @@ describe('DockerDriver', () => {
         id: hex(1), name: 'mergecrew-run-1-aaaa1111', status: 'exited',
         created: 'garbage', finishedAt: ZERO_TIME, labels: LABELS,
       };
-      scriptSweep(inspect2010([c]), [c.id]);
+      scriptSweep(inspect2010([c]), [c.name]);
 
       const result = await d.purgeOrphans({ now });
 
@@ -559,7 +624,7 @@ describe('DockerDriver', () => {
     it('warns clearly when `docker inspect` output is not JSON', async () => {
       const warn = vi.fn();
       const d = new DockerDriver({ logger: { info: () => {}, warn, error: () => {} } });
-      execaResponses.push({ exitCode: 0, stdout: hex(1) });
+      execaResponses.push({ exitCode: 0, stdout: 'mergecrew-run-1-aaaa1111' });
       execaResponses.push({ exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect' });
       const result = await d.purgeOrphans({ now });
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });

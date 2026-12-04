@@ -12,6 +12,7 @@
 # kubernetes or fargate. RUNNER_SANDBOX=process is for local development
 # and is refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
 # MERGECREW_DEV_AUTO_LOGIN must be off.
+# DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
 
@@ -103,6 +104,21 @@ if [ "$(env_value MERGECREW_DEV_AUTO_LOGIN)" = "true" ]; then
 fi
 if [ "$(env_value MERGECREW_DEMO_MODE)" = "1" ]; then
   echo "WARNING: MERGECREW_DEMO_MODE=1: runs return canned output and the demo project accepts writes. Set it to 0 unless this is a demo instance." >&2
+fi
+
+# The runner reaches Docker only through the docker-proxy service, which
+# runs as nobody plus the socket's group.
+docker_gid="$(env_value DOCKER_GID)"
+sock_gid=""
+if [ -S /var/run/docker.sock ]; then
+  sock_gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || stat -f '%g' /var/run/docker.sock 2>/dev/null || true)"
+fi
+if [ -z "$docker_gid" ]; then
+  err "DOCKER_GID is not set. The docker-proxy service needs the group id of /var/run/docker.sock: echo \"DOCKER_GID=${sock_gid:-\$(stat -c %g /var/run/docker.sock)}\" >> .env"
+elif ! printf '%s' "$docker_gid" | grep -Eq '^[0-9]+$'; then
+  err "DOCKER_GID must be a numeric group id, got '$docker_gid'."
+elif [ -n "$sock_gid" ] && [ "$sock_gid" != "$docker_gid" ]; then
+  err "DOCKER_GID=$docker_gid but /var/run/docker.sock belongs to group $sock_gid. Set DOCKER_GID=$sock_gid in .env."
 fi
 
 if [ -n "$system_url" ] && [ -n "$migrate_url" ]; then
