@@ -237,6 +237,8 @@ env.describe('HeartbeatSweeper', () => {
     expect(step?.status).toBe('failed');
     expect(step?.failureReason).toMatch(/runner_dead/);
     expect(step?.heartbeatAt).toBeNull();
+    // The last dispatch is over: its runner can no longer change the step.
+    expect(step?.credentialGeneration).toBe(1);
   });
 
   it('leaves a fresh-heartbeat step alone', async () => {

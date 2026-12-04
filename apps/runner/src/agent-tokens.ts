@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { withSystem, withTenant } from '@mergecrew/db';
+import {
+  StepSupersededError,
+  updateStepIfCurrent,
+  withSystem,
+  withTenant,
+  type StepDispatch,
+} from '@mergecrew/db';
 
 /**
  * Per-step runner-agent credentials (V2.ag / ADR-0004). Used by both the
@@ -120,31 +126,31 @@ export async function revokeStepAgent(agentId: string, now: Date = new Date()): 
  * The API dispatches an op for a step only when the caller presents the
  * token whose sha256 is on the step row, besides the shared internal
  * bearer. Lives as long as a per-step agent token; cleared when the step
- * ends (`clearDispatchToken`).
+ * ends (`clearDispatchToken`). Both only touch the step while `dispatch`
+ * is its current dispatch: a runner whose step was dispatched again
+ * can't replace or clear the new dispatch's token.
  */
 export async function registerDispatchToken(
   organizationId: string,
-  stepId: string,
+  dispatch: StepDispatch,
   now: Date = new Date(),
 ): Promise<string> {
   const token = randomBytes(32).toString('base64url');
-  await withTenant(organizationId, (tx) =>
-    tx.agentStep.update({
-      where: { id: stepId },
-      data: {
-        dispatchTokenHash: sha256(token),
-        dispatchTokenExpiresAt: new Date(now.getTime() + remoteStepMaxMs() + STEP_TOKEN_MARGIN_MS),
-      },
+  const current = await withTenant(organizationId, (tx) =>
+    updateStepIfCurrent(tx, dispatch, {
+      dispatchTokenHash: sha256(token),
+      dispatchTokenExpiresAt: new Date(now.getTime() + remoteStepMaxMs() + STEP_TOKEN_MARGIN_MS),
     }),
   );
+  if (!current) throw new StepSupersededError(dispatch.stepId, dispatch.generation);
   return token;
 }
 
-export async function clearDispatchToken(organizationId: string, stepId: string): Promise<void> {
+export async function clearDispatchToken(
+  organizationId: string,
+  dispatch: StepDispatch,
+): Promise<void> {
   await withTenant(organizationId, (tx) =>
-    tx.agentStep.updateMany({
-      where: { id: stepId },
-      data: { dispatchTokenHash: null, dispatchTokenExpiresAt: null },
-    }),
+    updateStepIfCurrent(tx, dispatch, { dispatchTokenHash: null, dispatchTokenExpiresAt: null }),
   );
 }

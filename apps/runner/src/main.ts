@@ -11,7 +11,13 @@ import {
   RUN_CANCEL_CHANNEL,
   type RunCancelMessage,
 } from '@mergecrew/eventlog';
-import { withTenant } from '@mergecrew/db';
+import {
+  StepSupersededError,
+  dispatchGeneration,
+  updateStepIfCurrent,
+  withTenant,
+  type StepDispatch,
+} from '@mergecrew/db';
 import { runStep } from './step.js';
 import { CancellationCoordinator } from './cancellation.js';
 import { startProbeServer } from './probe-server.js';
@@ -225,10 +231,36 @@ type RunnerStepJob = {
    * sandbox-op dispatch to a BYO agent.
    */
   stepCredential?: string;
+  /**
+   * The step's `credential_generation` for this dispatch. Every write the
+   * runner makes about the step is conditional on it still being current
+   * (see @mergecrew/db step-dispatch), so once the step is dispatched
+   * again this runner can no longer change it. Older jobs carry it in
+   * `stepCredential` only (`dispatchGeneration`).
+   */
+  credentialGeneration?: number;
 };
 
 async function handleStepJob(data: RunnerStepJob) {
+  try {
+    return await handleStepJobInner(data);
+  } catch (err) {
+    // The step was dispatched again while this job ran: the new dispatch
+    // owns it, so this job ends quietly (no reply, no failure write).
+    if (err instanceof StepSupersededError) {
+      logger.warn(
+        { stepId: data.stepId, generation: err.generation },
+        'step dispatched again; this job stopped without changing the step',
+      );
+      return { kind: 'superseded' as const };
+    }
+    throw err;
+  }
+}
+
+async function handleStepJobInner(data: RunnerStepJob) {
   const executor = data.executor ?? 'local';
+  const dispatch: StepDispatch = { stepId: data.stepId, generation: dispatchGeneration(data) };
   const isRemoteAgent =
     executor === 'agent' || executor === 'fargate-byo' || executor === 'github-actions';
   let driver: SandboxDriver | undefined;
@@ -250,12 +282,13 @@ async function handleStepJob(data: RunnerStepJob) {
   }
   try {
     if (isRemoteAgent) {
-      const dispatchToken = await registerDispatchToken(data.organizationId, data.stepId);
+      const dispatchToken = await registerDispatchToken(data.organizationId, dispatch);
       driver = buildAgentDriverForStep(data.stepId, dispatchToken, data.stepCredential);
     }
     if (!driver) throw new Error(`unknown executor: ${executor}`);
     const outcome = await runStep({
       ...data,
+      credentialGeneration: dispatch.generation,
       credentialClient,
       // From runStep's perspective all three remote-agent paths are
       // identical (it talks to HttpSandboxDriver). The supervisor
@@ -271,7 +304,11 @@ async function handleStepJob(data: RunnerStepJob) {
         : cancellation,
       driver,
     });
-    await replyQueue.add('reply', { ...data, outcome }, { removeOnComplete: 1000 });
+    await replyQueue.add(
+      'reply',
+      { ...data, credentialGeneration: dispatch.generation, outcome },
+      { removeOnComplete: 1000 },
+    );
     return outcome;
   } finally {
     if (isRemoteAgent) {
@@ -289,7 +326,7 @@ async function handleStepJob(data: RunnerStepJob) {
         });
     }
     if (isRemoteAgent) {
-      await clearDispatchToken(data.organizationId, data.stepId).catch((err: unknown) => {
+      await clearDispatchToken(data.organizationId, dispatch).catch((err: unknown) => {
         logger.warn(
           { stepId: data.stepId, err: err instanceof Error ? err.message : err },
           'dispatch token clear failed; it still expires with the step budget',
@@ -546,18 +583,23 @@ worker.on('failed', (job, err) => {
   // that's already abandoned, and surface the error to operators via
   // the agent_steps row. Best-effort — DB outage during shutdown is OK,
   // the sweeper will eventually pick up.
-  const data = job?.data as { organizationId?: string; stepId?: string } | undefined;
+  // Only while this job's dispatch is still the step's current one: a
+  // job whose step was dispatched again must not fail the new dispatch.
+  const data = job?.data as RunnerStepJob | undefined;
   if (data?.organizationId && data.stepId) {
+    const dispatch: StepDispatch = { stepId: data.stepId, generation: dispatchGeneration(data) };
     withTenant(data.organizationId, (tx) =>
-      tx.agentStep.updateMany({
-        where: { id: data.stepId, status: 'running' },
-        data: {
+      updateStepIfCurrent(
+        tx,
+        dispatch,
+        {
           status: 'failed',
           finishedAt: new Date(),
           heartbeatAt: null,
           failureReason: `runner_threw: ${String(err?.message ?? err).slice(0, 500)}`,
         },
-      }),
+        'running',
+      ),
     ).catch((dbErr: any) =>
       logger.warn({ stepId: data.stepId, dbErr: dbErr?.message ?? dbErr }, 'failed to mark step as failed'),
     );

@@ -125,6 +125,7 @@ export {
   STEP_CREDENTIAL_MAX_TTL_MS,
   StepCredentialError,
   issueStepCredential,
+  issueStepDispatch,
   maxStepCredentialTtlMs,
   mintStepCredential,
   signStepCredential,
@@ -134,3 +135,11 @@ export {
   verifyStepCredential,
   type StepCredentialClaims,
 } from './step-credential.js';
+export {
+  StepSupersededError,
+  dispatchGeneration,
+  lockStepIfCurrent,
+  stepCredentialGeneration,
+  updateStepIfCurrent,
+  type StepDispatch,
+} from './step-dispatch.js';

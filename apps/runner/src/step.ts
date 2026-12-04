@@ -7,9 +7,12 @@ import {
   effectiveBaseBranch,
   installationAuthorizerForOrg,
   isInstallationBoundToOrg,
+  StepSupersededError,
+  dispatchGeneration,
   spendLimitStopReason,
   withTenant,
 } from '@mergecrew/db';
+import { stepWriter, type StepUpdate } from './step-writer.js';
 import {
   AutoPromoteRule,
   applyBudgetProfile,
@@ -219,6 +222,13 @@ interface StepArgs {
    * fetch of the step's secrets). Built from `stepCredential` otherwise.
    */
   credentialClient?: StepCredentialClient;
+  /**
+   * The step's `credential_generation` for this dispatch (see
+   * @mergecrew/db step-dispatch). Every write about the step is
+   * conditional on it; once the step is dispatched again they change
+   * nothing and the step stops. Read from `stepCredential` when unset.
+   */
+  credentialGeneration?: number;
 }
 
 /**
@@ -261,6 +271,20 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const { organizationId, projectId, runId, workflowRunId, stepId, agentRef, eventlog, logger, cancellation, driver } = args;
   const executor = args.executor ?? 'local';
 
+  // This job's dispatch of the step. Every write about the step goes
+  // through `step` (step-writer.ts), which only changes it while this
+  // dispatch is the step's current one. Once the step has been
+  // dispatched again (heartbeat re-dispatch, resume), the writes are
+  // dropped, the agent loop is aborted, and the step ends with
+  // StepSupersededError instead of a reply: the new dispatch owns the
+  // step's status, output, totals and transcript.
+  const step = stepWriter({
+    organizationId,
+    dispatch: { stepId, generation: args.credentialGeneration ?? dispatchGeneration(args) },
+    logger,
+  });
+  const writeStep = (data: StepUpdate) => step.write(data);
+
   // Defense in depth: a step might have been queued before the user
   // cancelled the run. Don't waste an LLM call on it. The orchestrator
   // also checks at dispatch, but a queued job that was already in flight
@@ -269,12 +293,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
   );
   if (runRow?.status === 'cancelled') {
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { status: 'cancelled', finishedAt: new Date(), heartbeatAt: null },
-      }),
-    );
+    await writeStep({ status: 'cancelled', finishedAt: new Date(), heartbeatAt: null });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -288,32 +307,29 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     return { kind: 'cancelled' };
   }
 
-  await withTenant(organizationId, (tx) =>
-    tx.agentStep.update({
-      where: { id: stepId },
-      data: {
-        status: 'running',
-        startedAt: new Date(),
-        heartbeatAt: new Date(),
-        attempt: { increment: 1 },
-      },
-    }),
-  );
+  const started = await writeStep({
+    status: 'running',
+    startedAt: new Date(),
+    heartbeatAt: new Date(),
+    attempt: { increment: 1 },
+  });
+  if (!started) throw new StepSupersededError(stepId, step.dispatch.generation);
 
   // Liveness heartbeat (V1.4 dead-runner recovery, #10). The orchestrator's
   // sweeper re-dispatches steps whose heartbeat goes stale on the assumption
   // the runner died. We tick every 15s by default — well under the sweeper's
   // 90s staleness threshold so a brief DB hiccup doesn't trigger recovery.
   const heartbeatIntervalMs = Number(process.env.RUNNER_HEARTBEAT_INTERVAL_MS ?? 15_000);
+  // A heartbeat that matches no row means the step was dispatched again:
+  // `writeStep` aborts the agent loop and the timer stops.
   const heartbeatTimer = setInterval(() => {
-    withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { heartbeatAt: new Date() },
-      }),
-    ).catch((err: any) =>
-      logger.warn({ stepId, err: err?.message ?? err }, 'heartbeat write failed'),
-    );
+    writeStep({ heartbeatAt: new Date() })
+      .then((current) => {
+        if (!current) clearInterval(heartbeatTimer);
+      })
+      .catch((err: any) =>
+        logger.warn({ stepId, err: err?.message ?? err }, 'heartbeat write failed'),
+      );
   }, heartbeatIntervalMs);
   // Don't keep the process alive just for the heartbeat.
   if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
@@ -620,17 +636,12 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       bootstrap.reason === 'clone_failed'
         ? `clone_failed: ${bootstrap.message.slice(0, 500)}`
         : bootstrap.reason;
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: {
-          status: 'failed',
-          failureReason,
-          finishedAt: new Date(),
-          heartbeatAt: null,
-        },
-      }),
-    );
+    await writeStep({
+      status: 'failed',
+      failureReason,
+      finishedAt: new Date(),
+      heartbeatAt: null,
+    });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -669,6 +680,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         agentDef,
         decision,
         eventlog,
+        credentialGeneration: step.dispatch.generation,
       });
     }
   }
@@ -1025,6 +1037,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // pubsub message aborts this step mid-flight. The agent runtime already
   // returns `{ kind: 'cancelled' }` when the signal fires.
   const unregisterCancellation = cancellation?.register(runId, abortController);
+  step.onSuperseded(() =>
+    abortController.abort(new Error('step dispatched again; this dispatch was stopped')),
+  );
 
   const buildSkillContext: (extra: { skillName: string; toolUseId: string }) => SkillExecutionContext = (extra) => ({
     organizationId,
@@ -1234,8 +1249,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       return limit.reached ? spendLimitStopReason(limit) : null;
     },
     onGateRequired: async (decision, args2) => {
-      const ar = await withTenant(organizationId, (tx) =>
-        tx.approvalRequest.create({
+      // Only the step's current dispatch may pause the run on a gate.
+      const ar = await step.whileCurrent(async (tx) => {
+        const created = await tx.approvalRequest.create({
           data: {
             organizationId,
             projectId,
@@ -1244,19 +1260,19 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             details: { skill: args2.skillName, input: args2.input, detail: decision.detail } as any,
             requiredRole: 'operator',
           },
-        }),
-      );
-      await withTenant(organizationId, (tx) =>
-        tx.runPause.create({
+        });
+        await tx.runPause.create({
           data: {
             organizationId,
             dailyRunId: runId,
             stepId,
             kind: 'gate',
-            approvalRequestId: ar.id,
+            approvalRequestId: created.id,
           },
-        }),
-      );
+        });
+        return created;
+      });
+      if (!ar) throw new StepSupersededError(stepId, step.dispatch.generation);
       await eventlog.emit({
         organizationId,
         projectId,
@@ -1276,24 +1292,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     recordModelTurn: async (turn) => {
       const usd = turn.usdEstimate;
       const seq = await nextSequence('model', stepId);
-      await withTenant(organizationId, (tx) =>
-        tx.modelTurn.create({
-          data: {
-            organizationId,
-            agentStepId: stepId,
-            sequence: seq,
-            providerId: turn.providerId,
-            modelId: turn.modelId,
-            inputTokens: turn.usage.inputTokens,
-            outputTokens: turn.usage.outputTokens,
-            cacheReadTokens: turn.usage.cacheReadTokens ?? 0,
-            cacheWriteTokens: turn.usage.cacheWriteTokens ?? 0,
-            thinkingTokens: turn.usage.thinkingTokens ?? null,
-            latencyMs: turn.latencyMs,
-            usdEstimate: usd,
-          },
-        }),
-      );
+      // The org's spend ledger records every model call, whichever
+      // dispatch made it (spend limits and budgets count real spend).
       await withTenant(organizationId, (tx) =>
         tx.llmInvocation.create({
           data: {
@@ -1313,8 +1313,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           },
         }),
       );
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
+      // The step's own turns and totals: current dispatch only.
+      await step.whileCurrent(async (tx) => {
+        await tx.agentStep.update({
           where: { id: stepId },
           data: {
             // The whole prompt (uncached + cache read + cache write), so
@@ -1324,12 +1325,30 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             totalOutputTokens: { increment: turn.usage.outputTokens },
             totalUsdEstimate: { increment: usd },
           },
-        }),
-      );
+        });
+        await tx.modelTurn.create({
+          data: {
+            organizationId,
+            agentStepId: stepId,
+            sequence: seq,
+            providerId: turn.providerId,
+            modelId: turn.modelId,
+            inputTokens: turn.usage.inputTokens,
+            outputTokens: turn.usage.outputTokens,
+            cacheReadTokens: turn.usage.cacheReadTokens ?? 0,
+            cacheWriteTokens: turn.usage.cacheWriteTokens ?? 0,
+            thinkingTokens: turn.usage.thinkingTokens ?? null,
+            latencyMs: turn.latencyMs,
+            usdEstimate: usd,
+          },
+        });
+      });
     },
     recordToolCall: async (call) => {
-      await withTenant(organizationId, (tx) =>
-        tx.toolCall.create({
+      // The step's tool-call log, and what follows from it: current
+      // dispatch only.
+      const logged = await step.whileCurrent(async (tx) => {
+        await tx.toolCall.create({
           data: {
             organizationId,
             agentStepId: stepId,
@@ -1342,8 +1361,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             finishedAt: call.finishedAt,
             sideEffectClass: call.sideEffectClass,
           },
-        }),
-      );
+        });
+        return true;
+      });
+      if (!logged) return;
       // Materialize a Changeset row when an agent successfully commits.
       // Subsequent commits on the same branch update the existing row.
       if (call.skillName === 'repo.git.commit' && !call.isError) {
@@ -1372,6 +1393,14 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         });
       }
     },
+  });
+
+  // The step was dispatched again while the agent ran: stop before
+  // anything acts on this dispatch's result (outputs, PRs, deploys).
+  await step.assertCurrent().catch((err) => {
+    stopHeartbeat();
+    unregisterCancellation?.();
+    throw err;
   });
 
   // The org's monthly spend limit was reached mid-step (#888). The
@@ -1478,12 +1507,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       parsed?.reasoning ??
       `reviewer output did not match the expected verdict shape; raw output below:\n\n${outcome.output.slice(0, 2000)}`;
     const requestedChanges = parsed?.requestedChanges ?? [];
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { verdict, reasoning, requestedChanges } as any },
-      }),
-    );
+    await writeStep({ output: { verdict, reasoning, requestedChanges } as any });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -1628,12 +1652,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     const markdown = outcome.output.trim();
     if (isPlannerDiscovery) {
       const directions = parsePlannerDirections(markdown);
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: { output: { mode: 'discovery', directions, markdown } as any },
-        }),
-      );
+      await writeStep({ output: { mode: 'discovery', directions, markdown } as any });
       await eventlog.emit({
         organizationId,
         projectId,
@@ -1646,12 +1665,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       });
     } else {
       const planMarkdown = markdown;
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: { output: { planMarkdown } as any },
-        }),
-      );
+      await writeStep({ output: { planMarkdown } as any });
       await eventlog.emit({
         organizationId,
         projectId,
@@ -1683,12 +1697,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       typeof initialInput === 'object' && initialInput !== null
         ? (initialInput as { intent?: { id?: string } }).intent?.id
         : undefined;
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { spec, markdown, sourceIntentId } as any },
-      }),
-    );
+    await writeStep({ output: { spec, markdown, sourceIntentId } as any });
     if (spec) {
       await eventlog.emit({
         organizationId,
@@ -1747,12 +1756,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       parsed?.summary ??
       `qa output did not match the expected verdict shape; raw output below:\n\n${outcome.output.slice(0, 2000)}`;
     const failureExcerpts = parsed?.failureExcerpts ?? [];
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { verdict, summary, failureExcerpts } as any },
-      }),
-    );
+    await writeStep({ output: { verdict, summary, failureExcerpts } as any });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -1780,12 +1784,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     const verdict: 'looks_correct' | 'visual_regression' = parsed?.verdict ?? 'looks_correct';
     const screenshotUrl = parsed?.screenshotUrl ?? '';
     const findings = parsed?.findings ?? (parsed ? [] : ['vision not available']);
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { verdict, screenshotUrl, findings } as any },
-      }),
-    );
+    await writeStep({ output: { verdict, screenshotUrl, findings } as any });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -1813,12 +1812,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     const statusCode = parsed?.statusCode ?? 0;
     const latencyMs = parsed?.latencyMs ?? 0;
     const findings = parsed?.findings ?? (parsed ? [] : ['no dev deploy']);
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { verdict, statusCode, latencyMs, findings } as any },
-      }),
-    );
+    await writeStep({ output: { verdict, statusCode, latencyMs, findings } as any });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -1884,18 +1878,13 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         intentIds.push(row.id);
       }
     }
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: {
-          output: {
-            errorsScanned,
-            intentsQueued: intentIds.length,
-            intentIds,
-          } as any,
-        },
-      }),
-    );
+    await writeStep({
+      output: {
+        errorsScanned,
+        intentsQueued: intentIds.length,
+        intentIds,
+      } as any,
+    });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -1928,12 +1917,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     const verdict: 'docs_updated' | 'no_op' = parsed?.verdict ?? 'no_op';
     const filesChanged = parsed?.filesChanged ?? [];
     const summary = parsed?.summary ?? '';
-    await withTenant(organizationId, (tx) =>
-      tx.agentStep.update({
-        where: { id: stepId },
-        data: { output: { verdict, filesChanged, summary } as any },
-      }),
-    );
+    await writeStep({ output: { verdict, filesChanged, summary } as any });
     await eventlog.emit({
       organizationId,
       projectId,
@@ -2044,20 +2028,15 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       }),
     );
     if (dep) {
-      await withTenant(organizationId, (tx) =>
-        tx.agentStep.update({
-          where: { id: stepId },
-          data: {
-            output: {
-              deployment: {
-                adapterId: dep.deployTarget.adapterId,
-                url: dep.url,
-                status: dep.status,
-              },
-            } as any,
+      await writeStep({
+        output: {
+          deployment: {
+            adapterId: dep.deployTarget.adapterId,
+            url: dep.url,
+            status: dep.status,
           },
-        }),
-      );
+        } as any,
+      });
     }
   }
 
@@ -2070,7 +2049,11 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     const store = transcriptStoreFromEnv();
     if (store) {
       try {
-        const url = await store.put(`runs/${runId}/steps/${stepId}.json`, {
+        // One object per dispatch, so a runner whose step was dispatched
+        // again can't overwrite the current dispatch's transcript; the
+        // row points at the current one.
+        const key = `runs/${runId}/steps/${stepId}-${step.dispatch.generation}.json`;
+        const url = await store.put(key, {
           organizationId,
           projectId,
           runId,
@@ -2086,12 +2069,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           },
           messages: outcome.transcript,
         });
-        await withTenant(organizationId, (tx) =>
-          tx.agentStep.update({
-            where: { id: stepId },
-            data: { transcriptUrl: url },
-          }),
-        );
+        await writeStep({ transcriptUrl: url });
       } catch (err: any) {
         logger.warn(
           { stepId, err: err?.message ?? err },

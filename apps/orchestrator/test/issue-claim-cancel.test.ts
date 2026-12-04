@@ -165,6 +165,8 @@ env.describe('system cancel for an issue that is not available', () => {
       runId: s.runId,
       workflowRunId: wfr,
       stepId: step.id,
+      // The runner echoes its job's dispatch generation in the reply.
+      credentialGeneration: step.credentialGeneration,
       outcome: { kind: 'cancelled' },
     });
     expect((await prisma.dailyRun.findUnique({ where: { id: s.runId } }))?.status).toBe('cancelled');

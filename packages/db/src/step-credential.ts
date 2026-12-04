@@ -214,12 +214,37 @@ export function mintStepCredential(
 }
 
 /**
- * Issue the credential for a new dispatch of a step: bump the step's
- * `credential_generation`, which makes every credential issued for an
- * earlier dispatch unusable at once, and sign the new generation. Call
- * inside `withTenant(organizationId, …)`. Returns `undefined` when no key
- * is configured (the generation is bumped anyway).
+ * Start a new dispatch of a step: bump the step's `credential_generation`,
+ * which makes every credential issued for an earlier dispatch unusable
+ * and every write an earlier dispatch's runner makes about the step a
+ * no-op (step-dispatch.ts), and sign the new generation. Call inside
+ * `withTenant(organizationId, …)`. Put both values on the runner job.
+ * `stepCredential` is `undefined` when no key is configured (the
+ * generation is bumped anyway).
  */
+export async function issueStepDispatch(
+  tx: Pick<Tx, 'agentStep'>,
+  args: {
+    stepId: string;
+    organizationId: string;
+    projectId: string;
+    executor: 'local' | 'remote';
+  },
+  env: NodeJS.ProcessEnv = process.env,
+  now: number = Date.now(),
+): Promise<{ stepCredential: string | undefined; credentialGeneration: number }> {
+  const row = await tx.agentStep.update({
+    where: { id: args.stepId },
+    data: { credentialGeneration: { increment: 1 } },
+    select: { credentialGeneration: true },
+  });
+  return {
+    stepCredential: mintStepCredential({ ...args, generation: row.credentialGeneration }, env, now),
+    credentialGeneration: row.credentialGeneration,
+  };
+}
+
+/** `issueStepDispatch`, returning the credential only. */
 export async function issueStepCredential(
   tx: Pick<Tx, 'agentStep'>,
   args: {
@@ -231,10 +256,5 @@ export async function issueStepCredential(
   env: NodeJS.ProcessEnv = process.env,
   now: number = Date.now(),
 ): Promise<string | undefined> {
-  const row = await tx.agentStep.update({
-    where: { id: args.stepId },
-    data: { credentialGeneration: { increment: 1 } },
-    select: { credentialGeneration: true },
-  });
-  return mintStepCredential({ ...args, generation: row.credentialGeneration }, env, now);
+  return (await issueStepDispatch(tx, args, env, now)).stepCredential;
 }

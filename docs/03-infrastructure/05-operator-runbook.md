@@ -34,7 +34,7 @@ What to do when something looks wrong in a self-hosted Mergecrew. Each entry is 
 
 **Recovery.**
 1. Check `agent_steps.heartbeat_at` for the stuck step — anything older than `ORCHESTRATOR_HEARTBEAT_STALE_AFTER_MS` (default 90s) is past the threshold.
-2. Look in orchestrator logs for `sweeper: re-dispatched stale step` / `sweeper: still in per-attempt backoff window, skipping re-dispatch` to see where the sweeper is in its backoff schedule.
+2. Look in orchestrator logs for `sweeper: re-dispatched stale step` / `sweeper: still in per-attempt backoff window, skipping re-dispatch` to see where the sweeper is in its backoff schedule. If the earlier runner was only slow, not dead, it stops on its own: the runner logs `step dispatched again; this runner stops writing to it`, and any reply it still sends is logged by the orchestrator as `step reply ignored: the step was dispatched again since`. Neither changes the step the new dispatch is running.
 3. If the step has already been re-dispatched 3 times (the `maxAttempts` default), the orchestrator marks it `failed` with reason `runner_dead`. Operator intervention is then to: cancel the run from the UI, find why the runner died (often `RUNNER_MEM_LIMIT` set too tight, see `docker-compose.prod.yml`), bump the limit, and let the next scheduled run retry.
 
 **Source.** `apps/orchestrator/src/heartbeat-sweeper.ts`. The thresholds are `ORCHESTRATOR_HEARTBEAT_SWEEPER_INTERVAL_MS`, `ORCHESTRATOR_HEARTBEAT_STALE_AFTER_MS`, `ORCHESTRATOR_HEARTBEAT_MAX_ATTEMPTS`.
