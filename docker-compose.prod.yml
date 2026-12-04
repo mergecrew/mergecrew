@@ -185,7 +185,7 @@ services:
   # files whose owner differs, so later runs are quick. Runs as root with
   # just the capabilities chown / chmod need, no network, then exits.
   prepare-volumes:
-    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:-latest}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
+    image: ghcr.io/mergecrew/runner:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}${RUNNER_IMAGE_VARIANT:+-}${RUNNER_IMAGE_VARIANT:-}
     logging: *logging
     <<: *hardening
     user: '0:0'
