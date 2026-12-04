@@ -47,6 +47,7 @@ interface PollOpsResponse {
 
 const MAX_CONSECUTIVE_IDLES = 5;
 const SANDBOX_OP_POLL_TIMEOUT_SEC = 30;
+const BUSY_BACKOFF_MS = 2_000;
 
 export interface SandboxOpsLoopDeps {
   cfg: AgentConfig;
@@ -70,6 +71,7 @@ export async function runSandboxOpsLoop(deps: SandboxOpsLoopDeps): Promise<void>
   try {
     while (!isStopped() && idles < MAX_CONSECUTIVE_IDLES) {
       const popped = await pollNextOp(cfg, token, stepId, logger);
+      if (popped === 'busy') continue;
       if (!popped) {
         idles++;
         continue;
@@ -197,7 +199,7 @@ async function pollNextOp(
   token: string,
   stepId: string,
   logger: Logger,
-): Promise<OpEnvelope | null> {
+): Promise<OpEnvelope | null | 'busy'> {
   const url = new URL('/v1/runner-agent/sandbox-ops-poll', cfg.apiUrl).toString();
   const res = await fetch(url, {
     method: 'POST',
@@ -214,8 +216,15 @@ async function pollNextOp(
     // outer runPollerForToken loop bails for this token only.
     throw new Error('sandbox-ops-poll: 401 unauthorized');
   }
+  if (res.status === 429) {
+    // The org is at its long-poll limit on the API. Wait and retry
+    // without counting this as an idle round.
+    await new Promise((resolve) => setTimeout(resolve, BUSY_BACKOFF_MS));
+    return 'busy';
+  }
   if (!res.ok) {
     logger.warn({ status: res.status, stepId }, 'agent: sandbox-ops-poll unexpected status');
+    await new Promise((resolve) => setTimeout(resolve, BUSY_BACKOFF_MS));
     return null;
   }
   const body = (await res.json()) as PollOpsResponse;

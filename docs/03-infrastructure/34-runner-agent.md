@@ -87,6 +87,7 @@ Sizing: `--concurrency` is **per token**, so total in-flight = `concurrency × t
 
 - **Outbound HTTPS only.** The agent makes no inbound connections. Allow `${MERGECREW_API_URL}` egress; no port forwarding needed.
 - **Idle long-poll budget: 30 s.** Set the load balancer / proxy `idle_timeout` to ≥ 35 s on the API side.
+- **Long-poll limit per org.** Each long-poll (`/poll`, `/sandbox-ops-poll`) holds its own Redis connection on the API, never the shared one. An org can have up to `RUNNER_AGENT_MAX_LONG_POLLS_PER_ORG` (default 16) open at once per API instance; past that the API answers `429` and the agent backs off and retries.
 - **Docker socket bind** is recommended for the `docker` driver. Otherwise set `DOCKER_HOST` to a remote daemon.
 
 ## Protocol (for #782 implementors + debugging)

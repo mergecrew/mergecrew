@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, NotFoundException, RequestTimeoutException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
+import { blockingOrTooMany, longPollScope } from './runner-agent.service.js';
 
 /**
  * Per-step sandbox-op mediator (V2.ag / ADR-0009 step 2).
@@ -14,7 +15,10 @@ import { QueueService } from '../../common/queue.service.js';
  * `runner-agent:sandbox-results:<stepId>:<opId>`.
  *
  * Raw Redis lists — same rationale as the agent queue in #766
- * (long-poll BRPOP, no BullMQ active/completed bookkeeping).
+ * (long-poll BRPOP, no BullMQ active/completed bookkeeping). Every BRPOP
+ * runs on a dedicated connection from `withBlockingConnection`: on the
+ * shared connection the agent's result LPUSH would queue behind the
+ * dispatch's own BRPOP and only land after it timed out.
  */
 
 export function opsKey(stepId: string): string {
@@ -62,17 +66,20 @@ export class SandboxOpsService {
    */
   async dispatch(stepId: string, op: string, args: unknown): Promise<ResultEnvelope> {
     const opId = randomUUID();
-    const redis = this.queues.connectionHandle();
     const envelope: OpEnvelope = { opId, op, args };
 
     // LPUSH onto the ops queue (RPUSH would also work; LPUSH+BRPOP is
     // the conventional FIFO pairing for ioredis).
-    await redis.lpush(opsKey(stepId), JSON.stringify(envelope));
+    await this.queues.connectionHandle().lpush(opsKey(stepId), JSON.stringify(envelope));
 
     // BRPOP the per-(step, op) result list. Timeout is clamped to a
     // sane upper bound — long enough for a 10-minute build, short
     // enough that a stuck request can't hold a connection forever.
-    const popped = await redis.brpop(resultKey(stepId, opId), MAX_OP_WAIT_SEC);
+    const popped = await blockingOrTooMany(() =>
+      this.queues.withBlockingConnection(`dispatch:${stepId}`, (redis) =>
+        redis.brpop(resultKey(stepId, opId), MAX_OP_WAIT_SEC),
+      ),
+    );
     if (!popped) {
       throw new RequestTimeoutException({
         code: 'SANDBOX_OP_TIMEOUT',
@@ -89,11 +96,20 @@ export class SandboxOpsService {
 
   /**
    * Agent-initiated poll. Blocks up to `timeoutSec` (capped at 30s
-   * for the same proxy-idle reason as the job-poll endpoint).
+   * for the same proxy-idle reason as the job-poll endpoint). Counts
+   * against the org's long-poll limit, like the job poll.
    */
-  async pollNextOp(stepId: string, timeoutSec: number): Promise<OpEnvelope | null> {
-    const redis = this.queues.connectionHandle();
-    const popped = await redis.brpop(opsKey(stepId), Math.min(30, Math.max(1, timeoutSec)));
+  async pollNextOp(
+    organizationId: string,
+    stepId: string,
+    timeoutSec: number,
+  ): Promise<OpEnvelope | null> {
+    const wait = Math.min(30, Math.max(1, Number(timeoutSec) || 30));
+    const popped = await blockingOrTooMany(() =>
+      this.queues.withBlockingConnection(longPollScope(organizationId), (redis) =>
+        redis.brpop(opsKey(stepId), wait),
+      ),
+    );
     if (!popped) return null;
     const [, raw] = popped;
     try {
