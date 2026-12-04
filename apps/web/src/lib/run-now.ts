@@ -90,57 +90,114 @@ export function runNowFormError(form: RunNowForm, opts: RunNowOptions): string |
 
 export type RunNowEstimate = {
   runs: number;
-  /** The whole-run USD cap each run gets, or null when no run-level cap applies. */
+  /**
+   * The whole-run USD cap each run gets when it is the same for every
+   * run; the highest one when they differ. Null when no run has a cap.
+   */
   perRunUsd: number | null;
-  /** Most the start can spend: runs × per-run cap. Null without a cap. */
+  /** Most the start can spend: the sum of the runs' caps. Null when any run has none. */
   totalUsd: number | null;
-  /** What sets the per-run cap. */
-  source: 'cap' | 'profile' | null;
+  /**
+   * What sets the per-run cap: the hard cap typed in the dialog, the
+   * budget profile picked in the dialog, the lifecycle's `default`
+   * profile, a task's own `[tag]` profile; `profiles` when the runs'
+   * profiles differ, `mixed` when the hard cap sets some runs' caps and
+   * profiles set the others. Null when no run has a cap.
+   */
+  source: 'cap' | 'profile' | 'default-profile' | 'task-tag' | 'profiles' | 'mixed' | null;
+  /** Some runs have a cap and some don't (no total bound). */
+  partial?: boolean;
+  /** The runs' caps differ; `perRunUsd` is the highest. */
+  varies?: boolean;
 };
+
+type RunCap = { usd: number | null; source: Exclude<RunNowEstimate['source'], 'profiles' | 'mixed' | null> | null };
+
+/** The tasks the form would start, in order (the next N queued, or the picked ones). */
+function targetedTasks(form: RunNowForm, opts: RunNowOptions): RunNowOptions['queued'] {
+  if (form.mode === 'pick') return opts.queued.filter((q) => form.picked.includes(q.id));
+  return opts.queued.slice(0, Math.min(Math.max(1, form.next), opts.queued.length));
+}
+
+/**
+ * One run's cap: the lower of the hard cap and its budget profile's
+ * `run.usd`. The profile is the one picked in the dialog, else the one
+ * the task's `[tag]` names, else the lifecycle's `default` profile (the
+ * same order the runner uses).
+ */
+function runCap(form: RunNowForm, opts: RunNowOptions, budgetTag: string | null, cap: number | null): RunCap {
+  const byName = (name: string | null) => (name ? opts.budgetProfiles.find((p) => p.name === name) : undefined);
+  let profile = byName(form.budgetProfile || null);
+  let profileSource: RunCap['source'] = 'profile';
+  if (!form.budgetProfile) {
+    const tagged = byName(budgetTag ? budgetTag.toLowerCase() : null);
+    profile = tagged ?? byName('default');
+    profileSource = tagged ? 'task-tag' : 'default-profile';
+  }
+  const profileUsd = profile?.runUsd ?? null;
+  if (cap !== null && (profileUsd === null || cap <= profileUsd)) return { usd: cap, source: 'cap' };
+  if (profileUsd !== null) return { usd: profileUsd, source: profileSource };
+  return { usd: null, source: null };
+}
 
 /**
  * The spend bound shown before starting. Each run's whole-run cap is the
- * lower of the hard cap and the chosen profile's `run.usd`; the start
- * can spend at most that times the number of runs (plus at most the
- * model call in flight when a run reaches its cap). Without a hard cap
- * or a profile with a run cap there's no run-level bound: each agent's
- * own budget applies, and the profile a task's [tag] picks is only known
- * when the run starts.
+ * lower of the hard cap and its budget profile's `run.usd`; the start
+ * can spend at most the sum of those (plus at most the model call in
+ * flight when a run reaches its cap). A run with neither has no
+ * run-level bound: each agent's own budget applies.
  */
 export function runNowEstimate(form: RunNowForm, opts: RunNowOptions): RunNowEstimate {
   const runs = runCount(form, opts.queued.length);
   const cap = parseUsd(form.usdCap);
-  const profileUsd = form.budgetProfile
-    ? (opts.budgetProfiles.find((p) => p.name === form.budgetProfile)?.runUsd ?? null)
-    : null;
-  let perRunUsd: number | null = null;
-  let source: RunNowEstimate['source'] = null;
-  if (cap !== null && (profileUsd === null || cap <= profileUsd)) {
-    perRunUsd = cap;
-    source = 'cap';
-  } else if (profileUsd !== null) {
-    perRunUsd = profileUsd;
-    source = 'profile';
-  }
-  return { runs, perRunUsd, totalUsd: perRunUsd === null ? null : perRunUsd * runs, source };
+  const tasks = targetedTasks(form, opts);
+  // No task queued: an instruction becomes one untagged task.
+  const tags = tasks.length > 0 ? tasks.map((t) => t.budgetTag) : runs > 0 ? [null] : [];
+  const caps = tags.map((tag) => runCap(form, opts, tag, cap));
+  const capped = caps.filter((c) => c.usd !== null);
+  if (capped.length === 0) return { runs, perRunUsd: null, totalUsd: null, source: null };
+  const amounts = capped.map((c) => c.usd!);
+  const sources = new Set(capped.map((c) => c.source));
+  const same = amounts.every((a) => a === amounts[0]);
+  const partial = capped.length < caps.length;
+  return {
+    runs,
+    perRunUsd: same ? amounts[0]! : Math.max(...amounts),
+    totalUsd: partial ? null : amounts.reduce((a, b) => a + b, 0),
+    source: sources.size === 1 ? [...sources][0]! : sources.has('cap') ? 'mixed' : 'profiles',
+    ...(partial ? { partial: true } : {}),
+    ...(same ? {} : { varies: true }),
+  };
 }
 
 function usd(n: number): string {
   return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/** One line for the dialog: "2 runs, one after another · capped at $1.50 each, $3.00 at most". */
+const SOURCE_TEXT: Record<Exclude<RunNowEstimate['source'], null>, string> = {
+  cap: 'your cap',
+  profile: 'the budget profile',
+  'default-profile': "the lifecycle's default budget profile",
+  'task-tag': "the task's budget profile",
+  profiles: "each task's budget profile",
+  mixed: "your cap or each task's budget profile",
+};
+
+/** One line for the dialog: "2 runs, one after another · each stops at $1.50 (your cap), $3.00 at most". */
 export function runNowEstimateText(e: RunNowEstimate, planOnly: boolean): string {
   if (e.runs === 0) return 'Nothing to run yet.';
   const runs = e.runs === 1 ? '1 run' : `${e.runs} runs, one after another`;
   const kind = planOnly ? ' (plan only)' : '';
-  if (e.perRunUsd === null || e.totalUsd === null) {
+  if (e.perRunUsd === null || e.source === null) {
     return `${runs}${kind} · no run cap: each agent's own budget applies. Set a USD cap to bound the spend.`;
   }
-  const from = e.source === 'cap' ? 'your cap' : 'the budget profile';
-  return e.runs === 1
-    ? `${runs}${kind} · stops at ${usd(e.perRunUsd)} (${from}).`
-    : `${runs}${kind} · each stops at ${usd(e.perRunUsd)} (${from}), ${usd(e.totalUsd)} at most in total.`;
+  const from = SOURCE_TEXT[e.source];
+  if (e.partial || e.totalUsd === null) {
+    return `${runs}${kind} · some runs stop at up to ${usd(e.perRunUsd)} (${from}); the others have no run cap. Set a USD cap to bound the spend.`;
+  }
+  if (e.runs === 1) return `${runs}${kind} · stops at ${usd(e.perRunUsd)} (${from}).`;
+  const each = e.varies ? `each stops at its run cap (up to ${usd(e.perRunUsd)})` : `each stops at ${usd(e.perRunUsd)}`;
+  return `${runs}${kind} · ${each} (${from}), ${usd(e.totalUsd)} at most in total.`;
 }
 
 /**

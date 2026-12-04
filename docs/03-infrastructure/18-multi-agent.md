@@ -127,9 +127,19 @@ budgetProfiles:
       # reviewer: { budget: { usd: 0.5 }, runBudget: { usd: 1 } }
 ```
 
+**New projects start with a $10 cap per run.** The default lifecycle template (the one a new project's lifecycle is created from) defines:
+
+```yaml
+budgetProfiles:
+  default:
+    run: { usd: 10 }
+```
+
+so every run of an untagged task stops at $10. Lifecycles that already exist keep what they have: a stored lifecycle is never rewritten, and projects created from an org's own default template get that template as it is. To let some tasks spend more, raise `default.run.usd` or add a profile with a higher run cap and tag those tasks with it. A hard cap set in the Run now dialog can only lower a run's cap, never raise it.
+
 **How a task picks a profile:** start the intent body with the profile name in square brackets, e.g. `[research] Compare the three queue libraries`. The tag rides in the body, so it works the same wherever intents come from (the web inbox, `POST /v1/orgs/:slug/projects/:projectSlug/intent-inbox` with `{ "body": "[research] …" }`, a script) with no new field to plumb through. The tag stays in the body the planner reads. Matching is case-insensitive. No tag, or a tag that names no profile, uses `default` when the lifecycle defines one; otherwise the run has no profile and behaves exactly as before. Profile names are lowercase letters, digits, `-` and `_`.
 
-**When it is decided:** at the run's first step, from the intent the run picks up (the oldest queued intent). The runner records it on `daily_runs.metadata.budgetProfile` (`{ name, source: intent-tag | default, unknownTag?, intentId, run }`) and emits `BUDGET_PROFILE_APPLIED`; every later step of the run uses the same profile. The run page shows `budget profile research (run cap $4.00)` in its header.
+**When it is decided:** at the run's first step, from the intent the run picks up (the oldest queued intent). The runner records it on `daily_runs.metadata.budgetProfile` (`{ name, source: intent-tag | default, unknownTag?, intentId, run }`) and emits `BUDGET_PROFILE_APPLIED`; every later step of the run uses the same profile. The run page shows the profile, its run cap and where it came from in its header: `budget profile research (run cap $4.00, from the task's [research] tag)`, `budget profile default (run cap $10.00, lifecycle default)` or `… picked at Run now`. The Run now dialog's spend estimate names the source the same way (your cap, the budget profile picked in the dialog, the task's `[tag]` profile, or the lifecycle's default profile), and its profile list shows the default profile's run cap.
 
 **Agent overrides** replace that agent's `budget` / `runBudget` for this run only, per dimension: a field the profile doesn't set keeps the agent's own value. Agents the profile doesn't name keep their budgets.
 

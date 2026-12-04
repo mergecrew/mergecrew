@@ -147,7 +147,8 @@ agents:
       changedPaths: ["apps/*/src/auth/**"]
   # …
 budgetProfiles:                      # per-task budgets; a task picks one
-  default: {}                        # with a leading tag: "[research] …"
+  default:                           # with a leading tag: "[research] …"
+    run: { usd: 10 }                 # new projects' template: $10 per run
   research:
     run: { usd: 4 }
     agents:
