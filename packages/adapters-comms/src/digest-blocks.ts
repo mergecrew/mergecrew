@@ -103,7 +103,7 @@ export function buildDigestBlocks(args: {
       elements: [
         {
           type: 'mrkdwn',
-          text: `${changesets.length} changeset${changesets.length === 1 ? '' : 's'} ready for review`,
+          text: `${changesets.length} changeset${changesets.length === 1 ? '' : 's'} ready for review. Approve and Defer record your decision; changes ship when someone runs Build release in Mergecrew.`,
         },
       ],
     },
@@ -134,19 +134,14 @@ export function buildDigestBlocks(args: {
       type: 'actions',
       block_id: `digest:${cs.id}`,
       elements: [
+        // Both buttons record a decision only; Build release in Mergecrew
+        // ships. No Rollback: the digest lists changes that haven't shipped.
         {
           type: 'button',
-          text: { type: 'plain_text', text: 'Promote', emoji: false },
+          text: { type: 'plain_text', text: 'Approve', emoji: false },
           style: 'primary',
           action_id: `digest:promote:${cs.id}`,
           value: `digest:promote:${cs.id}`,
-        },
-        {
-          type: 'button',
-          text: { type: 'plain_text', text: 'Rollback', emoji: false },
-          style: 'danger',
-          action_id: `digest:rollback:${cs.id}`,
-          value: `digest:rollback:${cs.id}`,
         },
         {
           type: 'button',

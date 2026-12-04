@@ -5,7 +5,7 @@ This page describes where Mergecrew is heading. Specific tasks, bugs and their o
 ## Direction
 
 - **A smoother first run.** Setup that only counts a step done when it really works, clearer errors when the GitHub App or a model provider is misconfigured, and stack detection beyond JavaScript projects.
-- **Guardrails that act, not just record.** Inbox decisions that merge or close the pull request, a real Shipped status and rollback for changes released with Build release, alerts as spend nears the monthly limit, and anomaly thresholds you can tune per project.
+- **Guardrails that act, not just record.** Inbox decisions that merge or close the pull request, alerts as spend nears the monthly limit, and anomaly thresholds you can tune per project.
 - **Evals that test the agents.** Score planner and reviewer fixtures properly, and run fixtures through the real agent loop and tools, not a single model call.
 - **More places to work.** Code hosts beyond GitHub, more ways to run agent steps on your own infrastructure, and projects that span more than one repository.
 - **Editing the team visually.** A drag-and-drop lifecycle editor next to the YAML, and your own skills defined by a schema.

@@ -166,7 +166,7 @@ Every project needs a dev deploy target, such as a GitHub Actions workflow or Ve
 
 ## The digest and the human gate
 
-**Digests.** The Digests page lists each day's changesets with their PR, tests and cost. Its Promote, Rollback and Defer buttons record your decision on a change; they don't ship or revert anything. At the end of the org's working hours, Mergecrew can also send the digest by email or Slack, if your instance has them set up. The email version starts with anything unusual, such as a cost spike or a blocked change.
+**Digests.** The Digests page lists each day's changesets with their PR, tests and cost. Its buttons don't ship anything themselves: **Promote** takes you to Ready to promote on the project page, **Roll back** (admins, on shipped changes) opens a revert pull request, the same as on the changeset page, and **Defer** only records your decision. At the end of the org's working hours, Mergecrew can also send the digest by email or Slack, if your instance has them set up. The email version starts with anything unusual, such as a cost spike or a blocked change.
 
 **Ready to promote.** Once you've picked a promotion strategy, the project page lists changesets that are merged and deployed to dev but not yet in production. For each one, choose:
 
@@ -174,9 +174,9 @@ Every project needs a dev deploy target, such as a GitHub Actions workflow or Ve
 - **Defer** to keep it on dev for the next cycle.
 - **Drop** to open a revert pull request on your base branch.
 
-Then click **Build release**. Mergecrew cherry-picks the approved changes, in merge order, onto a new release branch. It then triggers your production pipeline in the way you picked under Project settings → Promotion strategy: push and let CI deploy, run a workflow, or push a tag. A project with one environment can choose single environment, and Build release then just marks the changes reviewed.
+Then click **Build release**. Mergecrew cherry-picks the approved changes, in merge order, onto a new release branch. It then triggers your production pipeline in the way you picked under Project settings → Promotion strategy: push and let CI deploy, run a workflow, or push a tag. A project with one environment can choose single environment, and Build release then just marks the changes reviewed. When the run completes, the changes it included show as **Shipped** and leave the list, and admins can **Roll back** any of them. A run that hits a cherry-pick conflict or fails to trigger your pipeline leaves them in the list.
 
-**Production is always a person's call.** Agents can't deploy to production: the agent loop refuses the production deploy tool outright. The only path to production is Build release, by an operator or above. Setting `production_promote` in `mergecrew.yaml` doesn't change this.
+**Production is always a person's call.** Agents can't deploy to production: the agent loop refuses the production deploy tool outright. The only path to production is Build release, by an operator or above. Setting `production_promote` in `mergecrew.yaml` doesn't change this: it's saved but not applied. The same goes for `when` and `gate` on workflow transitions; runs don't evaluate them yet.
 
 ## Watching it work
 

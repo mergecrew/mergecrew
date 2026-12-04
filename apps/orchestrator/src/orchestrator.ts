@@ -112,7 +112,6 @@ export class Orchestrator {
   private orgCapWaitQueue: Queue;
   private workspaceCleanupQueue: Queue;
 
-  private dispatchQueue: Queue;
   private runDueQueue: Queue;
 
   constructor(private deps: OrchestratorDeps) {
@@ -121,7 +120,6 @@ export class Orchestrator {
     this.wake = new Queue('orchestrator.rate-limit.resume', { connection: deps.connection });
     this.digestSlack = new Queue('digest.slack', { connection: deps.connection });
     this.digestEmail = new Queue('digest.email', { connection: deps.connection });
-    this.dispatchQueue = new Queue('orchestrator.dispatch', { connection: deps.connection });
     this.orgCapWaitQueue = new Queue('orchestrator.org-cap-wait', { connection: deps.connection });
     this.workspaceCleanupQueue = new Queue('runner.workspace-cleanup', { connection: deps.connection });
   }
@@ -2031,28 +2029,21 @@ export class Orchestrator {
 
   // ─── 6. Dispatch (manual operations) ────────────────────────────────────
 
+  /**
+   * Nothing ships from this queue. Promotion is Build release in the
+   * API (it marks changesets promoted and emits CHANGESET_PROMOTED),
+   * rollback is the API's rollback path (it emits
+   * CHANGESET_ROLLED_BACK), and digest buttons only record decisions.
+   * Older API and Slack builds enqueued `promote`, `rollback` and
+   * `group_promote` jobs here after emitting their own events, so a job
+   * still in the queue is logged and dropped rather than emitting a
+   * second event.
+   */
   async handleDispatch(name: string, data: any): Promise<void> {
-    if (name === 'promote') {
-      await this.deps.eventlog.emit({
-        organizationId: data.organizationId,
-        projectId: data.projectId ?? '',
-        changesetId: data.changesetId,
-        type: 'CHANGESET_PROMOTED',
-        actor: { kind: 'user', id: data.userId },
-        payload: { changesetId: data.changesetId },
-      });
-      // The dev->prod adapter call lives in the runner via a synthetic step.
-    }
-    if (name === 'rollback') {
-      await this.deps.eventlog.emit({
-        organizationId: data.organizationId,
-        projectId: data.projectId ?? '',
-        changesetId: data.changesetId,
-        type: 'CHANGESET_ROLLED_BACK',
-        actor: { kind: 'user', id: data.userId },
-        payload: { changesetId: data.changesetId },
-      });
-    }
+    this.deps.logger.info(
+      { name, changesetId: data?.changesetId ?? null },
+      'dispatch: nothing to do; promotion and rollback run in the API',
+    );
   }
 
   async handleWebhook(name: string, data: any): Promise<void> {
@@ -2061,7 +2052,6 @@ export class Orchestrator {
       await handleSlackInteractivity(data?.event, {
         logger: this.deps.logger,
         eventlog: this.deps.eventlog,
-        dispatchQueue: this.dispatchQueue,
       });
       return;
     }

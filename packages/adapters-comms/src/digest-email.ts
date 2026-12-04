@@ -1,8 +1,8 @@
 /**
  * HTML email rendering for the end-of-working-hours digest. Plain
- * inline-styled markup so it survives any mail client. Deep links go
- * to the web app's /digest page where promote/rollback/defer can be
- * resolved with full org context.
+ * inline-styled markup so it survives any mail client. Each row links
+ * to its card on the web app's /digest page; shipping is Build release
+ * on the project page, never a link in an email.
  */
 
 import type { DigestAnomaly, DigestChangeset, DigestProject } from './digest-blocks.js';
@@ -90,9 +90,7 @@ function renderRow(cs: DigestChangeset, digestUrl: string): string {
       ${why ? `<div style="font-size:13px;color:#374151;margin-top:6px;line-height:1.5;">${escapeHtml(why)}</div>` : ''}
       <div style="font-size:12px;color:#6b7280;margin-top:8px;">${meta.join(' · ')}</div>
       <div style="margin-top:10px;">
-        <a href="${escapeAttr(anchor)}?action=promote" style="display:inline-block;padding:6px 12px;background:#16a34a;color:#fff;border-radius:6px;text-decoration:none;font-size:12px;">Promote</a>
-        <a href="${escapeAttr(anchor)}?action=rollback" style="display:inline-block;padding:6px 12px;background:#dc2626;color:#fff;border-radius:6px;text-decoration:none;font-size:12px;margin-left:6px;">Rollback</a>
-        <a href="${escapeAttr(anchor)}?action=defer" style="display:inline-block;padding:6px 12px;background:#e5e7eb;color:#111827;border-radius:6px;text-decoration:none;font-size:12px;margin-left:6px;">Defer</a>
+        <a href="${escapeAttr(anchor)}" style="display:inline-block;padding:6px 12px;background:#e5e7eb;color:#111827;border-radius:6px;text-decoration:none;font-size:12px;">Review in Mergecrew</a>
       </div>
     </td>
   </tr>`;
