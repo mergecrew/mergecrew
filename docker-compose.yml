@@ -39,12 +39,12 @@ services:
 
   # Pinned by tag + digest (#893). LocalStack's 2026.x images need a
   # LOCALSTACK_AUTH_TOKEN even for the community services, so this stays
-  # on the last 3.x release, which runs S3 + KMS without an account. To
+  # on 4.14.0, a release that still runs S3 + KMS without an account. To
   # bump: pick a release tag, resolve its index digest with
   # `docker buildx imagetools inspect localstack/localstack:<tag>`, and
   # update both parts.
   localstack:
-    image: localstack/localstack:3.8.1@sha256:b279c01f4cfb8f985a482e4014cabc1e2697b9d7a6c8c8db2e40f4d9f93687c7
+    image: localstack/localstack:4.14.0@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a
     container_name: mergecrew-localstack
     environment:
       SERVICES: s3,kms

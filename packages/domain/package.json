@@ -22,7 +22,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "picomatch": "^4.0.2",
+    "picomatch": "^4.0.7",
     "yaml": "^2.9.0",
     "zod": "^4.6.6"
   },

@@ -14,21 +14,21 @@
     "@mergecrew/config-yaml": "workspace:*",
     "@mergecrew/domain": "workspace:*",
     "clsx": "^2.1.1",
-    "cron-parser": "^5.5.0",
-    "driver.js": "^1.3.1",
+    "cron-parser": "^5.10.7",
+    "driver.js": "^1.14.0",
     "lucide-react": "^0.452.0",
     "next": "^16.4.6",
     "next-auth": "5.0.0-beta.32",
     "qrcode": "^1.5.4",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/qrcode": "^1.5.5",
-    "@types/react": "^19.2.15",
-    "@types/react-dom": "^19.2.3",
-    "autoprefixer": "^10.4.20",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.0",
     "postcss": "^8.5.34",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.6.2"

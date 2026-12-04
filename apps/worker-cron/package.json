@@ -18,7 +18,7 @@
     "@mergecrew/telemetry": "workspace:*",
     "@prisma/client": "^7.10.1",
     "bullmq": "^5.77.1",
-    "cron-parser": "^5.5.0",
+    "cron-parser": "^5.10.7",
     "ioredis": "^5.4.1",
     "pino": "^10.3.1",
     "pino-pretty": "^11.3.0"

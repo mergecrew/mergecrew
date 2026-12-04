@@ -71,6 +71,8 @@ export default [
         __filename: 'readonly',
       },
     },
+    // `require` is how a CommonJS file imports.
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   // Web app: React hooks + Next.js rules (replaces the removed `next lint`).
   {
