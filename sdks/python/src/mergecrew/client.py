@@ -18,8 +18,6 @@ from typing import Any
 
 import httpx
 
-DEFAULT_BASE_URL = "https://api.mergecrew.dev"
-
 
 class MergecrewError(RuntimeError):
     """Raised when the API returns a non-2xx response."""
@@ -34,7 +32,10 @@ class Mergecrew:
     """Synchronous Mergecrew API client.
 
     Example:
-        >>> mc = Mergecrew(api_key=os.environ["MERGECREW_API_KEY"])
+        >>> mc = Mergecrew(
+        ...     api_key=os.environ["MERGECREW_API_KEY"],
+        ...     base_url="https://mergecrew.example.com",
+        ... )
         >>> projects = mc.list_projects("demo")
         >>> mc.create_run("demo", "acme")
     """
@@ -42,12 +43,14 @@ class Mergecrew:
     def __init__(
         self,
         api_key: str,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: str,
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("api_key is required")
+        if not base_url:
+            raise ValueError("base_url is required: your Mergecrew API URL")
         self._client = httpx.Client(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},

@@ -6,11 +6,18 @@ End-to-end-typed wrapper around the OpenAPI snapshot the API publishes at every 
 
 ## Install
 
+The SDK isn't published to npm. Build it from source and install the local package:
+
 ```sh
-npm i @mergecrew/sdk
-# or
-pnpm add @mergecrew/sdk
+git clone https://github.com/mergecrew/mergecrew.git
+cd mergecrew
+pnpm install
+pnpm --filter @mergecrew/sdk build
+cd /path/to/your-project
+npm i /path/to/mergecrew/packages/sdk-ts
 ```
+
+Inside this monorepo, depend on it as `"@mergecrew/sdk": "workspace:*"`.
 
 ## Quick start
 
@@ -19,6 +26,7 @@ import { createMergecrew } from '@mergecrew/sdk';
 
 const mc = createMergecrew({
   apiKey: process.env.MERGECREW_API_KEY!, // mc_live_… from the org settings
+  baseUrl: process.env.MERGECREW_API_URL!, // e.g. http://localhost:4000
 });
 
 // List projects in an org.
@@ -37,13 +45,11 @@ await mc.POST('/v1/orgs/{slug}/projects/{projectSlug}/runs', {
 
 ## Configuration
 
-| Option | Required | Default |
-|---|---|---|
-| `apiKey` | yes | — |
-| `baseUrl` | no | `https://api.mergecrew.dev` |
-| `clientOptions` | no | forwarded to `openapi-fetch` (custom `fetch`, etc.) |
-
-For self-hosted Mergecrew deployments, set `baseUrl` to the API host of your install.
+| Option          | Required | Default                                             |
+| --------------- | -------- | --------------------------------------------------- |
+| `apiKey`        | yes      | —                                                   |
+| `baseUrl`       | yes      | — (your Mergecrew API URL)                          |
+| `clientOptions` | no       | forwarded to `openapi-fetch` (custom `fetch`, etc.) |
 
 ## Authentication
 
