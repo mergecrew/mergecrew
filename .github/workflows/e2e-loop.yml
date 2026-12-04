@@ -3,12 +3,13 @@ name: E2E loop
 # Full-loop end-to-end test (#191): spawns a DailyRun against a deployed
 # environment, polls until terminal, asserts on workflow + step counts.
 #
-# Skipped on forks and branches without secrets configured. The job's
-# first step short-circuits when MERGECREW_E2E_API_URL is empty so PRs
-# from contributors who don't have access to the secrets see a clean
-# "skipped" status rather than a failure.
+# Runs on the upstream repository only; on forks the job is skipped. When
+# the secrets below are missing the job FAILS with an error naming them
+# (#903): a scheduled run that silently skipped used to report success,
+# so a broken or unconfigured loop looked green. Set the secrets, or
+# disable this workflow, to make the failure go away.
 #
-# Required org / repo secrets to enable:
+# Required org / repo secrets:
 #   MERGECREW_E2E_API_URL       — base URL of the deployed API
 #   MERGECREW_E2E_API_KEY       — `mc_live_…` operator-role API key
 #   MERGECREW_E2E_ORG_SLUG      — target organization slug
@@ -30,34 +31,35 @@ permissions:
 
 jobs:
   e2e:
+    if: github.repository_owner == 'mergecrew'
     runs-on: ${{ vars.RUNNER_DEFAULT || 'ubuntu-latest' }}
     steps:
-      - name: Detect missing secrets
-        id: gate
+      - name: Check the e2e secrets are configured
         env:
           API_URL: ${{ secrets.MERGECREW_E2E_API_URL }}
+          API_KEY: ${{ secrets.MERGECREW_E2E_API_KEY }}
+          ORG_SLUG: ${{ secrets.MERGECREW_E2E_ORG_SLUG }}
+          PROJECT_SLUG: ${{ secrets.MERGECREW_E2E_PROJECT_SLUG }}
         run: |
-          if [ -z "$API_URL" ]; then
-            echo "::notice::MERGECREW_E2E_API_URL not set — skipping the full-loop e2e."
-            echo "skip=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=0" >> "$GITHUB_OUTPUT"
+          missing=""
+          [ -n "$API_URL" ] || missing="$missing MERGECREW_E2E_API_URL"
+          [ -n "$API_KEY" ] || missing="$missing MERGECREW_E2E_API_KEY"
+          [ -n "$ORG_SLUG" ] || missing="$missing MERGECREW_E2E_ORG_SLUG"
+          [ -n "$PROJECT_SLUG" ] || missing="$missing MERGECREW_E2E_PROJECT_SLUG"
+          if [ -n "$missing" ]; then
+            echo "::error title=E2E loop not configured::Missing secrets:$missing. The full-loop e2e did not run. Set them (see CONTRIBUTING.md) or disable this workflow."
+            exit 1
           fi
-      - if: steps.gate.outputs.skip != '1'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.gate.outputs.skip != '1'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - if: steps.gate.outputs.skip != '1'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: 'pnpm'
-      - if: steps.gate.outputs.skip != '1'
-        run: pnpm install --frozen-lockfile=false
-      - if: steps.gate.outputs.skip != '1'
-        name: Run e2e
+      - run: pnpm install --frozen-lockfile=false
+      - name: Run e2e
         env:
           MERGECREW_API_URL: ${{ secrets.MERGECREW_E2E_API_URL }}
           MERGECREW_API_KEY: ${{ secrets.MERGECREW_E2E_API_KEY }}

@@ -102,7 +102,7 @@ describe('ProcessDriver env scrub', () => {
     const d = new ProcessDriver({
       logger: {
         info: () => {},
-        warn: (msg, meta) => calls.push({ msg, meta }),
+        warn: (meta, msg) => calls.push({ msg, meta }),
         error: () => {},
       },
     });

@@ -126,12 +126,12 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 **Likely cause.** Common, in order:
 1. Model not pulled. The `with-ollama` compose profile (#315) runs `ollama-pull` once; if it failed silently the model is missing.
 2. First request after restart — Ollama lazy-loads weights into RAM. The first inference can take 30-90s.
-3. Host doesn't have enough RAM. `llama3.2:3b` needs ~3GB; if the OS swaps, requests time out.
+3. Host doesn't have enough RAM. `qwen3:4b` needs ~4GB; if the OS swaps, requests time out.
 
 **Recovery.**
-1. `docker compose exec ollama ollama list` — confirms the model is present. If not, `docker compose run --rm ollama-pull` or manually `docker compose exec ollama ollama pull llama3.2:3b`.
+1. `docker compose exec ollama ollama list` — confirms the model is present. If not, `docker compose run --rm ollama-pull` or manually `docker compose exec ollama ollama pull qwen3:4b`.
 2. Bump the agent's `timeoutMs` in `mergecrew.yaml` if the model is slow on your hardware.
-3. Switch to a smaller model: edit the LLM profile's preference order in **Settings → LLM profiles** to use a 1B or 1.5B param model.
+3. Switch to a smaller model: edit the LLM profile's preference order in **Settings → LLM profiles** to use a smaller tool-capable model (for example `qwen3:1.7b`). Planner, coder and reviewer steps need tool use, so pick a model the catalog marks as tool-capable.
 
 **Source.** `packages/llm/src/models.ts` (Ollama client), `docker-compose.full.yml` (profile config).
 

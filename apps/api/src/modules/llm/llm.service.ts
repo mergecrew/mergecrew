@@ -9,6 +9,7 @@ import {
   capabilitiesFor,
   encodeBedrockCredential,
   providerConfigFromRow,
+  DEFAULT_OLLAMA_MODEL,
 } from '@mergecrew/llm';
 import { assertSafeUrl, describeEgressError, SafeFetchError, UnsafeEgressError } from '@mergecrew/net';
 import type { ModelCapability } from '@mergecrew/domain';
@@ -24,7 +25,7 @@ export function defaultProbeModel(kind: string): string | undefined {
   if (kind === 'anthropic') return 'claude-haiku-5-5';
   if (kind === 'openai') return 'gpt-6-luna';
   if (kind === 'bedrock') return 'global.anthropic.claude-haiku-5-5';
-  if (kind === 'ollama') return 'qwen3:4b';
+  if (kind === 'ollama') return DEFAULT_OLLAMA_MODEL;
   return undefined;
 }
 

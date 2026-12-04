@@ -7,16 +7,13 @@ import type {
   SandboxDriver,
   SandboxHandle,
   SandboxStartOpts,
+  SandboxLogger,
 } from './types.js';
 import { buildScrubbedEnv, classifySensitiveKey } from './env.js';
 import { assertTextuallyInside, safeReadWorkspaceFile, safeWriteWorkspaceFile } from './safe-fs.js';
 
 export interface ProcessDriverOpts {
-  logger?: {
-    info: (msg: string, meta?: any) => void;
-    warn: (msg: string, meta?: any) => void;
-    error: (msg: string, meta?: any) => void;
-  };
+  logger?: SandboxLogger;
 }
 
 /**
@@ -63,8 +60,8 @@ export class ProcessDriver implements SandboxDriver {
         const prefix = classifySensitiveKey(key);
         if (prefix) {
           this.logger.warn(
-            'sandbox env contains a sensitive prefix — verify this is project-scoped, not supervisor-scope',
             { key, prefix, sandbox: handle.id },
+            'sandbox env contains a sensitive prefix — verify this is project-scoped, not supervisor-scope',
           );
         }
       }

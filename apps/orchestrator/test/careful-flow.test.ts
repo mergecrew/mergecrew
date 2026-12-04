@@ -18,19 +18,22 @@
  *     to RUN_COMPLETED rather than spinning forever
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `careful-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 
 interface RecordedEvent {
   type: string;
@@ -44,11 +47,11 @@ const eventlog = {
   },
 } as unknown as Eventlog;
 
-const orchestrator = new Orchestrator({
+const orchestrator = env.when(() => new Orchestrator({
   connection: conn,
   eventlog,
   logger: pino({ level: 'silent' }),
-});
+}));
 
 interface Seed {
   organizationId: string;
@@ -158,6 +161,7 @@ async function cleanupOrg(organizationId: string) {
 const seeds: Seed[] = [];
 
 beforeAll(async () => {
+  if (!env.ready) return;
   // V2.af queue rename (ADR-0005). Purge both names — legacy kept by the
   // bridge worker for one release.
   for (const name of ['runner.step.instance', 'runner.step'] as const) {
@@ -168,6 +172,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) {
     await cleanupOrg(s.organizationId).catch(() => {});
   }
@@ -175,7 +180,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('careful flow: planner → coder → reviewer → __end__ (happy path)', () => {
+env.describe('careful flow: planner → coder → reviewer → __end__ (happy path)', () => {
   it('chains through the three agents in order and ends on approve', async () => {
     const seed = await seedCarefulRun('happy');
     seeds.push(seed);
@@ -224,7 +229,7 @@ describe('careful flow: planner → coder → reviewer → __end__ (happy path)'
   });
 });
 
-describe('careful flow: reviewer loop-back exhaustion (#349)', () => {
+env.describe('careful flow: reviewer loop-back exhaustion (#349)', () => {
   it('caps the reviewer→coder loop at REVIEW_LOOP_CAP rounds and emits REVIEW_LOOP_EXHAUSTED', async () => {
     const seed = await seedCarefulRun('exhausted');
     seeds.push(seed);

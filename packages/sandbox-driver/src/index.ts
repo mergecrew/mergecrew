@@ -4,6 +4,7 @@ export type {
   SandboxCacheMount,
   SandboxDriver,
   SandboxHandle,
+  SandboxLogger,
   SandboxResources,
   SandboxStartOpts,
 } from './types.js';

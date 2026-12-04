@@ -1,12 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { SANDBOX_UID, SANDBOX_GID } from './docker-driver-constants.js';
+import type { SandboxLogger } from './types.js';
 
-export interface ChownLogger {
-  info?: (msg: string, meta?: any) => void;
-  warn?: (msg: string, meta?: any) => void;
-  error?: (msg: string, meta?: any) => void;
-}
+export type ChownLogger = Partial<Pick<SandboxLogger, 'info' | 'warn' | 'error'>>;
 
 /**
  * Recursively chown the workspace to the sandbox uid/gid (1001:1001).
@@ -33,13 +30,13 @@ export async function chownWorkspaceForSandbox(
   const gid = Number(SANDBOX_GID);
   try {
     await chownTree(workspacePath, uid, gid);
-    logger?.info?.('sandbox workspace ownership set', { workspacePath, uid, gid });
+    logger?.info?.({ workspacePath, uid, gid }, 'sandbox workspace ownership set');
   } catch (err: any) {
     const code = err?.code as string | undefined;
     if (code === 'EPERM' || code === 'EACCES') {
       logger?.warn?.(
-        'cannot chown workspace to sandbox uid — supervisor lacks CAP_CHOWN. Sandbox writes may EACCES. See docs/03-infrastructure/22-runner-images.md.',
         { workspacePath, code },
+        'cannot chown workspace to sandbox uid — supervisor lacks CAP_CHOWN. Sandbox writes may EACCES. See docs/03-infrastructure/22-runner-images.md.',
       );
       return;
     }

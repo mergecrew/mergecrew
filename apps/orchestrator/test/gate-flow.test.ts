@@ -18,27 +18,30 @@
  *     and pushes the step back onto the runner queue.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue, QueueEvents } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `orch-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 const eventlogStub = {
   emit: async () => undefined,
 } as unknown as Eventlog;
-const orchestrator = new Orchestrator({
+const orchestrator = env.when(() => new Orchestrator({
   connection: conn,
   eventlog: eventlogStub,
   logger: pino({ level: 'silent' }),
-});
+}));
 
 interface Seed {
   organizationId: string;
@@ -137,6 +140,7 @@ async function cleanupOrg(organizationId: string) {
 const seeds: Seed[] = [];
 
 beforeAll(async () => {
+  if (!env.ready) return;
   // Clear out the runner queue so this test's enqueues are observable.
   // V2.af renamed `runner.step` to `runner.step.instance` (ADR-0005);
   // legacy queue purged for free since CI shares the redis instance
@@ -150,6 +154,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) {
     await cleanupOrg(s.organizationId).catch(() => {});
   }
@@ -157,7 +162,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('onStepReply gate_pending', () => {
+env.describe('onStepReply gate_pending', () => {
   it('flips run + step to paused_gate and does not advance the workflow', async () => {
     const seed = await seedRun('gp-1');
     seeds.push(seed);
@@ -195,7 +200,7 @@ describe('onStepReply gate_pending', () => {
   });
 });
 
-describe('resumeGate(approve)', () => {
+env.describe('resumeGate(approve)', () => {
   it('only resumes the run tied to the approval — sibling paused_gate runs stay paused', async () => {
     const a = await seedRun('rg-a');
     const b = await seedRun('rg-b');

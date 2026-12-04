@@ -33,7 +33,7 @@ docker compose -f docker-compose.full.yml --profile with-ollama up
 What this does:
 
 1. Brings up Postgres (with pgvector), Redis, MinIO (S3-compatible).
-2. Brings up Ollama and pulls `llama3.2:3b` (~2GB; one-time, ~5 min on a typical home connection).
+2. Brings up Ollama and pulls `qwen3:4b` (~2.5GB, supports tool use; one-time, ~5 min on a typical home connection).
 3. Builds and starts every mergecrew service: api, orchestrator, runner, worker-cron, web.
 4. Runs Prisma migrations and seeds a `demo` org + `demo@mergecrew.local` user + a read-only `demo-saas` project on the **careful** multi-agent profile, plus one **pre-baked completed run** so the UI has something to render.
 

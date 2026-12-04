@@ -278,7 +278,7 @@ describe('DockerDriver', () => {
     const events: { msg: string; meta: any }[] = [];
     const d = new DockerDriver({
       logger: {
-        info: (msg, meta) => events.push({ msg, meta }),
+        info: (meta, msg) => events.push({ msg, meta }),
         warn: () => undefined,
         error: () => undefined,
       },
@@ -298,8 +298,8 @@ describe('DockerDriver', () => {
     const events: { level: 'warn' | 'info'; msg: string; meta: any }[] = [];
     const d = new DockerDriver({
       logger: {
-        info: (msg, meta) => events.push({ level: 'info', msg, meta }),
-        warn: (msg, meta) => events.push({ level: 'warn', msg, meta }),
+        info: (meta, msg) => events.push({ level: 'info', msg, meta }),
+        warn: (meta, msg) => events.push({ level: 'warn', msg, meta }),
         error: () => undefined,
       },
     });
@@ -328,7 +328,7 @@ describe('DockerDriver', () => {
     const d = new DockerDriver({
       logger: {
         info: () => undefined,
-        warn: (_msg, meta) => events.push({ meta }),
+        warn: (meta) => events.push({ meta }),
         error: () => undefined,
       },
     });
@@ -352,7 +352,7 @@ describe('DockerDriver', () => {
     const d = new DockerDriver({
       logger: {
         info: () => undefined,
-        warn: (_msg, meta) => events.push({ meta }),
+        warn: (meta) => events.push({ meta }),
         error: () => undefined,
       },
     });
@@ -507,8 +507,8 @@ describe('DockerDriver', () => {
       expect(result.candidates).toBe(2);
       expect(result.removed).toBe(1);
       expect(warn).toHaveBeenCalledWith(
-        'orphan sweep: docker rm failed',
         expect.objectContaining({ name: 'mergecrew-run-a-aaaa1111' }),
+        'orphan sweep: docker rm failed',
       );
     });
 
@@ -526,8 +526,8 @@ describe('DockerDriver', () => {
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
       expect(execaCalls.filter((x) => x.args[0] === 'rm')).toHaveLength(0);
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('could not be read'),
         expect.objectContaining({ event: 'runner.orphan_sweep_unknown_age', count: 1 }),
+        expect.stringContaining('could not be read'),
       );
     });
 
@@ -551,8 +551,8 @@ describe('DockerDriver', () => {
       const result = await d.purgeOrphans({ now });
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
       expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(/docker ps failed; finished sandbox containers were NOT cleaned up/),
         expect.objectContaining({ event: 'runner.orphan_sweep_failed', step: 'docker ps' }),
+        expect.stringMatching(/docker ps failed; finished sandbox containers were NOT cleaned up/),
       );
     });
 
@@ -565,8 +565,8 @@ describe('DockerDriver', () => {
       expect(result).toEqual({ candidates: 0, removed: 0, skippedRecent: 0 });
       expect(execaCalls.filter((x) => x.args[0] === 'rm')).toHaveLength(0);
       expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(/docker inspect failed/),
         expect.objectContaining({ event: 'runner.orphan_sweep_failed', step: 'docker inspect' }),
+        expect.stringMatching(/docker inspect failed/),
       );
     });
   });

@@ -20,9 +20,12 @@
  * explicit + protecting against silent divergence.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { randomUUID } from 'node:crypto';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_STEP = `step-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -33,8 +36,8 @@ const TEST_STEP = `step-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 // concurrent BRPOP-on-ops-key (and vice versa), leaving the test
 // timing out at 5s every run. ioredis docs are explicit about this:
 // blocking commands need a dedicated connection.
-const supConn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
-const agentConn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const supConn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
+const agentConn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 
 // Must match apps/api/src/modules/runner-agent/sandbox-ops.service.ts
 // and apps/runner-agent/src/sandbox-ops-executor.ts. If either drifts,
@@ -89,16 +92,18 @@ async function agentPostResult(
 }
 
 beforeAll(async () => {
+  if (!env.ready) return;
   // Clean any leftover state from prior runs against this Redis.
   const keys = await supConn.keys('runner-agent:sandbox-*');
   if (keys.length) await supConn.del(...keys);
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   await Promise.all([supConn.quit(), agentConn.quit()]);
 });
 
-describe('sandbox-ops protocol (V2.ag step 5)', () => {
+env.describe('sandbox-ops protocol (V2.ag step 5)', () => {
   it('round-trips one op: supervisor dispatch → agent poll → agent result → supervisor receives', async () => {
     // Kick off the supervisor's dispatch + the agent's processing in
     // parallel. The supervisor BRPOPs the result list; the agent

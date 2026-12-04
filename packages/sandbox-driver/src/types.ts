@@ -124,3 +124,20 @@ export interface SandboxDriver {
    */
   stop(handle: SandboxHandle): Promise<void>;
 }
+
+/**
+ * Logger the drivers write to. Same call shape as the runner's structured
+ * logger (pino): a fields object first, then the message, so the runner
+ * can pass its logger straight in and the fields (stderr, exit codes,
+ * container ids) end up in the log line (#900).
+ */
+export interface SandboxLogger {
+  info: (fields: Record<string, unknown>, msg: string) => void;
+  warn: (fields: Record<string, unknown>, msg: string) => void;
+  error: (fields: Record<string, unknown>, msg: string) => void;
+  /**
+   * Optional metric hook (the Fargate driver reports cold-start time).
+   * Operators can wire it to CloudWatch / OTel / Prometheus.
+   */
+  metric?: (name: string, value: number, tags?: Record<string, string>) => void;
+}

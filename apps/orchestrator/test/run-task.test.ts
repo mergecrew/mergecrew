@@ -6,21 +6,24 @@
  * tasks stay untitled.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const TEST_PREFIX = `run-task-test-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
 const eventlog = { emit: async () => {} } as unknown as Eventlog;
-const orchestrator = new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) });
+const orchestrator = env.when(() => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) }));
 
 interface Seed {
   organizationId: string;
@@ -77,6 +80,7 @@ async function pendingRun(s: Seed, data: Record<string, unknown> = {}) {
 const seeds: Seed[] = [];
 
 beforeAll(async () => {
+  if (!env.ready) return;
   for (const name of ['runner.step.instance', 'runner.step'] as const) {
     const q = new Queue(name, { connection: conn });
     await q.obliterate({ force: true }).catch(() => {});
@@ -85,6 +89,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const s of seeds) {
     const organizationId = s.organizationId;
     await prisma.agentStep.deleteMany({ where: { organizationId } }).catch(() => {});
@@ -100,7 +105,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('handleRunDue: the run task', () => {
+env.describe('handleRunDue: the run task', () => {
   it('saves the oldest queued task on a manual run whose planner will claim it', async () => {
     const s = await seedProject('manual', 'careful');
     seeds.push(s);

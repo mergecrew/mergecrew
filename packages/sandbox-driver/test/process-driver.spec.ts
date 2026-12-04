@@ -176,7 +176,7 @@ describe('buildSandboxDriver', () => {
 
   it('logs a warning when running in process mode and a logger is supplied', () => {
     const calls: string[] = [];
-    const logger = { info: () => {}, warn: (msg: string) => { calls.push(msg); }, error: () => {} };
+    const logger = { info: () => {}, warn: (_fields: Record<string, unknown>, msg: string) => { calls.push(msg); }, error: () => {} };
     buildSandboxDriver({ logger });
     expect(calls.length).toBe(1);
     expect(calls[0]).toMatch(/UNSANDBOXED/);

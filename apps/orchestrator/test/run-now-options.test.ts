@@ -10,7 +10,7 @@
  *     skipped without spending anything.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import pino from 'pino';
@@ -18,13 +18,16 @@ import { buildClientForUrl } from '@mergecrew/db';
 import { RUN_BUDGET_EXHAUSTED } from '@mergecrew/domain';
 import { Orchestrator } from '../src/orchestrator.js';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { integrationEnv } from './integration-env.js';
+
+const env = integrationEnv({ db: true, redis: true });
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const PREFIX = `run-now-options-${Date.now()}`;
 
 const prisma = buildClientForUrl(process.env.DATABASE_URL ?? '');
-const conn = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
-const runDue = new Queue('run.due', { connection: conn });
+const conn = env.when(() => new IORedis(REDIS_URL, { maxRetriesPerRequest: null }));
+const runDue = env.when(() => new Queue('run.due', { connection: conn }));
 
 const recorded: Array<{ type: string; dailyRunId?: string; payload?: Record<string, unknown> }> = [];
 const eventlog = {
@@ -33,7 +36,7 @@ const eventlog = {
   },
 } as unknown as Eventlog;
 
-const orchestrator = new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) });
+const orchestrator = env.when(() => new Orchestrator({ connection: conn, eventlog, logger: pino({ level: 'silent' }) }));
 
 const AGENTS = {
   planner: { kind: 'Planner' },
@@ -134,6 +137,7 @@ const runStatus = async (id: string) => (await prisma.dailyRun.findUnique({ wher
 const batchJob = (runId: string) => runDue.getJob(`batch-run-${runId}`);
 
 beforeAll(async () => {
+  if (!env.ready) return;
   for (const name of ['runner.step.instance', 'runner.step'] as const) {
     const q = new Queue(name, { connection: conn });
     await q.obliterate({ force: true }).catch(() => {});
@@ -142,6 +146,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!env.ready) return;
   for (const id of orgIds) {
     await prisma.intentInboxItem.deleteMany({ where: { organizationId: id } }).catch(() => {});
     await prisma.llmInvocation.deleteMany({ where: { organizationId: id } }).catch(() => {});
@@ -159,7 +164,7 @@ afterAll(async () => {
   await conn.quit();
 });
 
-describe('hard run cap', () => {
+env.describe('hard run cap', () => {
   it('fails the run with "budget cap reached" and stops dispatching', async () => {
     const s = await seed('cap', {
       workflows: [
@@ -189,7 +194,7 @@ describe('hard run cap', () => {
   });
 });
 
-describe('plan-only', () => {
+env.describe('plan-only', () => {
   it('ends a workflow lifecycle after the planning workflow and requeues the task', async () => {
     const s = await seed('plan-fast', {
       workflows: [
@@ -237,7 +242,7 @@ describe('plan-only', () => {
   });
 });
 
-describe('batches', () => {
+env.describe('batches', () => {
   it('starts the next run when one ends, and only one at a time', async () => {
     const batch = { id: `b-${Date.now()}`, total: 3 };
     const s = await seed('batch', {
@@ -329,7 +334,7 @@ describe('batches', () => {
   });
 });
 
-describe('org monthly spend limit (#888)', () => {
+env.describe('org monthly spend limit (#888)', () => {
   async function spend(s: Seed, usd: number) {
     const provider = await prisma.llmProvider.create({
       data: { organizationId: s.organizationId, kind: 'anthropic', label: 'test' },
