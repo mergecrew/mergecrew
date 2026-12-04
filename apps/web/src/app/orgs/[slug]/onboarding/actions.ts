@@ -48,6 +48,8 @@ export async function addLlmProviderAction(formData: FormData): Promise<ActionRe
       body: JSON.stringify({
         kind,
         label: kind === 'ollama' ? 'Ollama' : `${kind} (added via wizard)`,
+        // Probe with a one-token call; a key that fails is not saved (#871).
+        validate: true,
         ...(kind === 'bedrock'
           ? { awsAccessKeyId, awsSecretAccessKey, awsRegion }
           : kind === 'ollama'
@@ -57,7 +59,7 @@ export async function addLlmProviderAction(formData: FormData): Promise<ActionRe
       session,
     });
   } catch (e) {
-    return actionFailure(e, "Couldn't save the provider. Try again in a moment.");
+    return actionFailure(e, "Couldn't check or save the provider. Try again in a moment.");
   }
   revalidatePath(`/orgs/${slug}/onboarding`);
   return { ok: true };

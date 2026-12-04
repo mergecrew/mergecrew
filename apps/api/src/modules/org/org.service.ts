@@ -75,6 +75,30 @@ export interface LandingTarget {
   reason: 'last_visit' | 'recent_activity' | 'first_org' | 'no_orgs';
 }
 
+export type OnboardingStepKey =
+  | 'llm_provider'
+  | 'runner_profile'
+  | 'first_project'
+  | 'connected_repo'
+  | 'deploy_target'
+  | 'promotion_strategy';
+
+export interface OnboardingStep {
+  key: OnboardingStepKey;
+  label: string;
+  status: 'complete' | 'pending';
+  actionUrl: string;
+  /** Why a configured-but-pending step isn't done yet (LLM, runner). */
+  blocker?: { code: string; message: string } | null;
+}
+
+export interface OnboardingState {
+  steps: OnboardingStep[];
+  complete: boolean;
+  /** The project the project steps evaluate and the wizard edits (oldest non-demo). */
+  project: { slug: string; name: string } | null;
+}
+
 function orgSlugTaken(slug: string): ConflictError {
   return new ConflictError(`The organization slug "${slug}" is already taken. Pick another slug.`, {
     field: 'slug',
@@ -978,7 +1002,11 @@ export class OrgService {
    * doesn't mark per-project steps complete.
    *
    * Steps:
-   *   - llm_provider:       any LlmProvider on the org
+   *   - llm_provider:       a provider exists and run readiness has no
+   *                         LLM blocker (a usable key, a routable model)
+   *   - runner_profile:     run readiness has no runner blocker (a
+   *                         self-hosted runner has checked in, or the
+   *                         built-in runner is allowed)
    *   - first_project:      any non-demo Project on the org
    *   - connected_repo:     the first non-demo project has a ConnectedRepo
    *   - deploy_target:      that same project has a dev DeployTarget
@@ -990,54 +1018,42 @@ export class OrgService {
    * checked chrome. Users who want to customize do so from Settings →
    * Lifecycle where the template switcher lives.
    */
-  async onboarding(orgSlug: string): Promise<{
-    steps: Array<{
-      key:
-        | 'llm_provider'
-        | 'runner_profile'
-        | 'first_project'
-        | 'connected_repo'
-        | 'deploy_target'
-        | 'promotion_strategy';
-      label: string;
-      status: 'complete' | 'pending';
-      actionUrl: string;
-    }>;
-    complete: boolean;
-  }> {
+  async onboarding(orgSlug: string): Promise<OnboardingState> {
     const t = this.tenant.require();
     const data = await this.prisma.withTenant(t.organizationId, async (tx) => {
       const llm = await tx.llmProvider.count({ where: { organizationId: t.organizationId } });
-      // Runner profile lives in the system schema (cross-tenant table
-      // with RLS). Anything other than 'none' counts as "configured" —
-      // the operator picked a substrate. Per-kind connection state
-      // (agent online, fargate role validated, etc.) is intentionally
-      // not part of this gate yet — keep the checklist row simple and
-      // let operators land on /settings/runner to finish.
-      const runnerProfile = await tx.runnerProfile.findUnique({
-        where: { organizationId: t.organizationId },
-        select: { kind: true },
-      });
-      const runnerConfigured =
-        runnerProfile && runnerProfile.kind !== 'none' ? true : false;
       // Order projects by createdAt asc, then pick the first non-demo.
       // The seeded demo (#437) ships either pre-wired (MERGECREW_DEMO_MODE)
       // or read-only (per-org createOrg seed); leaving it in would mark
-      // steps complete and hide the wizard.
+      // steps complete and hide the wizard. The wizard edits this same
+      // project: it's returned as `project` (#872).
       const projects = await tx.project.findMany({
         where: { organizationId: t.organizationId, deletedAt: null, demo: false },
         orderBy: { createdAt: 'asc' },
         select: {
           id: true,
           slug: true,
+          name: true,
           connectedRepo: { select: { id: true } },
           deployTargets: { select: { kind: true }, where: { kind: 'dev' } },
           promotionStrategy: { select: { kind: true } },
         },
         take: 1,
       });
-      return { llm, runnerConfigured, project: projects[0] ?? null };
+      return { llm, project: projects[0] ?? null };
     });
+    // The LLM and runner steps complete only when runs could actually use
+    // them (#871): the same readiness check Run now and the scheduler use.
+    // A provider without a usable key or a routable model, a runner
+    // profile that isn't set, or a self-hosted runner that has never
+    // checked in all keep their step pending, with the reason.
+    const readiness = await orgRunReadiness(this.prisma, t.organizationId);
+    const firstBlocker = (area: string) => readiness?.blockers.find((b) => b.area === area) ?? null;
+    const llmBlocker = firstBlocker('llm');
+    const runnerBlocker = firstBlocker('runner');
+    const hasProvider = data.llm > 0;
+    const blockerOf = (b: { code: string; message: string } | null) =>
+      b ? { code: b.code, message: b.message } : null;
 
     const projectPath = data.project ? `/orgs/${orgSlug}/projects/${data.project.slug}` : null;
     // Every step's destination is a page outside the wizard. Tag each
@@ -1054,13 +1070,15 @@ export class OrgService {
       {
         key: 'llm_provider' as const,
         label: 'Add an LLM provider',
-        status: data.llm > 0 ? ('complete' as const) : ('pending' as const),
+        status: hasProvider && !llmBlocker ? ('complete' as const) : ('pending' as const),
+        blocker: hasProvider ? blockerOf(llmBlocker) : null,
         actionUrl: `/orgs/${orgSlug}/settings?${returnTo}#llm`,
       },
       {
         key: 'runner_profile' as const,
-        label: 'Configure a runner profile',
-        status: data.runnerConfigured ? ('complete' as const) : ('pending' as const),
+        label: 'Connect a runner',
+        status: readiness && !runnerBlocker ? ('complete' as const) : ('pending' as const),
+        blocker: blockerOf(runnerBlocker),
         actionUrl: `/orgs/${orgSlug}/settings/runner?${returnTo}`,
       },
       {
@@ -1099,6 +1117,10 @@ export class OrgService {
         actionUrl: projectSettingsUrl,
       },
     ];
-    return { steps, complete: steps.every((s) => s.status === 'complete') };
+    return {
+      steps,
+      complete: steps.every((s) => s.status === 'complete'),
+      project: data.project ? { slug: data.project.slug, name: data.project.name } : null,
+    };
   }
 }

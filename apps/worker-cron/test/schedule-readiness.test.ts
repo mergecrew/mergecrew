@@ -139,7 +139,7 @@ describe('scheduleSkipLog', () => {
         status: 'setup_incomplete',
         blockers: ['runner_profile_missing', 'llm_provider_missing'],
       },
-      msg: 'skipping run.due: project not ready (configure a runner profile from Settings → Runner profile before starting runs)',
+      msg: 'skipping run.due: project not ready (no runner is connected — connect your own runner from Settings → Runner profile)',
     });
     expect(scheduleSkipLog(PROJECT, null).fields).toEqual({
       projectId: PROJECT,

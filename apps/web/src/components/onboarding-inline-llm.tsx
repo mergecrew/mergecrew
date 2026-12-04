@@ -181,7 +181,7 @@ export function InlineLlmStep({
           disabled={!canSubmit || pending}
           className="rounded-md bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:hover:bg-sky-600"
         >
-          {pending ? 'Saving…' : 'Save provider'}
+          {pending ? 'Checking the key…' : 'Check and save'}
         </button>
       </div>
     </form>

@@ -149,6 +149,12 @@ export class LlmService {
       apiKey?: string;
       endpoint?: string;
       capabilityOverrides?: Record<string, unknown>;
+      /**
+       * Probe the provider with a one-token test call before keeping it
+       * (#871). On failure nothing is saved and a 400 explains why, so a
+       * bad key can't make the provider look configured.
+       */
+      validate?: boolean;
     } & AwsCredentialInput,
   ) {
     const t = this.tenant.require();
@@ -217,12 +223,13 @@ export class LlmService {
     // org has zero profiles — once a profile exists (auto or hand-rolled),
     // the admin owns it.
     const providerModels = ((overrides as { models?: unknown } | null)?.models ?? []) as string[];
+    let seededProfileId: string | null = null;
     if (providerModels.length > 0) {
       const existingProfileCount = await this.prisma.withTenant(t.organizationId, (tx) =>
         tx.llmProfile.count({ where: { organizationId: t.organizationId } }),
       );
       if (existingProfileCount === 0) {
-        await this.prisma.withTenant(t.organizationId, (tx) =>
+        const profile = await this.prisma.withTenant(t.organizationId, (tx) =>
           tx.llmProfile.create({
             data: {
               organizationId: t.organizationId,
@@ -232,6 +239,31 @@ export class LlmService {
             },
           }),
         );
+        seededProfileId = profile.id;
+      }
+    }
+
+    if (input.validate) {
+      const probe =
+        input.kind === 'ollama' && providerModels.length === 0
+          ? { ok: false as const, error: 'No models were found at that endpoint. Pull a model on the Ollama server first.' }
+          : await this.testProvider(created.id, {
+              // The kind's cheap model when it's declared: a one-token call.
+              modelId: providerModels.find((m) => m === defaultProbeModel(input.kind)),
+            });
+      if (!probe.ok) {
+        // Undo the create (and the default profile it seeded) so the org
+        // isn't left with a provider that looks configured but can't run.
+        await this.prisma.withTenant(t.organizationId, async (tx) => {
+          if (seededProfileId) {
+            await tx.llmProfile.deleteMany({ where: { id: seededProfileId, organizationId: t.organizationId } });
+          }
+          await tx.llmProvider.deleteMany({ where: { id: created.id, organizationId: t.organizationId } });
+        });
+        throw new ValidationError(`The provider didn't accept a test call: ${probe.error}`, {
+          field: 'credentials',
+          reason: probe.error,
+        });
       }
     }
 

@@ -239,14 +239,14 @@ export function evaluateRunReadiness(f: RunReadinessFacts): RunReadiness {
       'runner_profile_missing',
       'runner',
       'org',
-      'configure a runner profile from Settings → Runner profile before starting runs',
+      'no runner is connected — connect your own runner from Settings → Runner profile',
     );
   } else if (kind === 'instance_builtin' && !f.runner.trustedForBuiltin) {
     add(
       'runner_not_trusted',
       'runner',
       'org',
-      'this org is not trusted for the built-in runner — configure a runner profile from Settings → Runner profile',
+      'the built-in runner isn’t available to this organization — connect your own runner from Settings → Runner profile',
     );
   } else if (!RUNNABLE_RUNNER_KINDS.has(kind)) {
     add(

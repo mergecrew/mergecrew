@@ -195,12 +195,9 @@ export default async function RunnerProfilePage({
     <main className="mx-auto max-w-3xl space-y-4 p-6">
       <header>
         <h1 className="text-xl font-semibold">Runner profile</h1>
-        <p className="text-sm text-zinc-500">
-          Which execution substrate runs this org&apos;s steps. Required for{' '}
-          <Link href={`/orgs/${slug}`} className="text-accent underline-offset-[3px] hover:underline">
-            any run
-          </Link>{' '}
-          to start.
+        <p className="text-sm text-muted">
+          Where this organization&apos;s agent steps run. No run can start until a runner is
+          connected; most teams run their own, a single container on any machine with Docker.
         </p>
       </header>
 
@@ -209,7 +206,7 @@ export default async function RunnerProfilePage({
           {profile.kind === 'none'
             ? 'You came here from the setup wizard. Pick a runner below and save — you\'ll be taken back to the next step.'
             : profile.kind === 'agent'
-              ? 'Runner profile saved. Enrol an agent from Agent tokens, then continue setup.'
+              ? 'Runner profile saved. Issue a token on Agent tokens and start your runner; setup continues once it checks in.'
               : 'Runner profile saved. Continue with the next setup step.'}
         </ContinueSetupBanner>
       )}
@@ -217,11 +214,9 @@ export default async function RunnerProfilePage({
       <Card>
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-medium">Current profile</h2>
-          <span className="text-xs text-zinc-500">
-            {profile.isTrustedForInstanceBuiltin
-              ? 'Trusted for instance-builtin'
-              : 'Not trusted for instance-builtin'}
-          </span>
+          {profile.isTrustedForInstanceBuiltin && (
+            <span className="text-xs text-muted">Built-in runner available</span>
+          )}
         </div>
         <p className="mt-2 text-sm">
           <strong>{KIND_LABEL[profile.kind]}</strong> — {KIND_DESC[profile.kind]}

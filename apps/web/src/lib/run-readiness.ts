@@ -119,12 +119,13 @@ export function blockerHref(code: string, orgSlug: string, projectSlug?: string)
   switch (code) {
     case 'runs_paused_org':
       return org;
+    // The runner profile page carries the self-hosted runner guide.
     case 'runner_profile_missing':
     case 'runner_not_trusted':
     case 'runner_profile_unsupported':
-      return `${org}/settings#runner-profile`;
+      return `${org}/settings/runner`;
     case 'runner_not_checked_in':
-      return `${org}/settings#runner-agents`;
+      return `${org}/settings/runner-agents`;
     case 'llm_provider_missing':
     case 'llm_provider_unusable':
       return `${org}/settings#providers`;

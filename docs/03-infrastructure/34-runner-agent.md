@@ -1,95 +1,159 @@
-# BYO runner agent
+# Self-hosted runner (runner agent)
 
-The `mergecrew/runner-agent` container is the **bring-your-own** execution layer for orgs whose `runner_profile.kind = 'agent'`. The deployment never runs that org's containers on its own VM; the agent runs on the org's machine (laptop, EC2 box, EKS pod, anywhere with outbound HTTPS) and pulls jobs over a long-poll protocol.
+Mergecrew's agents edit code, run your tests and open pull requests inside a sandbox. On a hosted Mergecrew, **new organizations bring their own runner**: a single container, `ghcr.io/mergecrew/runner-agent`, that you run on any machine with Docker and outbound HTTPS (a laptop, a VM in any cloud, a home server, an existing CI box). Until a runner is connected, runs can't start; the setup wizard and the project status say so.
 
-Architectural rationale lives in [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0003](../adrs/0003-runner-agent-long-poll.md) (transport), [ADR-0004](../adrs/0004-runner-agent-token-storage.md) (token storage), and [ADR-0005](../adrs/0005-per-profile-queues.md) (queue topology).
+The runner pulls work from Mergecrew over HTTPS. Mergecrew never opens a connection to your machine, and your code is checked out and built there, not on Mergecrew's machines.
 
-## Status (V2.af)
+Other places to run steps, chosen on the same **Runner profile** page:
 
-The **protocol scaffolding** ships in #766 — long-poll, heartbeat, events, outcome — end-to-end and visible in the run timeline.
+- **AWS Fargate in your account**: see [35-runner-fargate-byo.md](35-runner-fargate-byo.md).
+- **GitHub Actions in your repo**: see [36-runner-github-actions.md](36-runner-github-actions.md).
+- **Built-in runner**: only for organizations a self-hosted deployment has enabled it for. See [16-self-host-runbook.md § Trust an org](16-self-host-runbook.md#trusted-orgs).
 
-**Agent-side executor (V2.ag step 3, ADR-0009 Architecture A):** the agent is now the remote `SandboxDriver` for the step. When `/poll` returns a job, the agent switches to long-polling `/sandbox-ops-poll`, executes each op (`start`, `exec`, `readFile`, `writeFile`, `kill`, `stop`) against a local `ProcessDriver` or `DockerDriver`, and POSTs results back. The supervisor runs `runStep` deployment-side; the agent's job is to be its sandbox.
+Design background: [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0003](../adrs/0003-runner-agent-long-poll.md) (transport), [ADR-0004](../adrs/0004-runner-agent-token-storage.md) (token storage), [ADR-0005](../adrs/0005-per-profile-queues.md) (queues) and [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.md) (the runner as the step's sandbox).
 
-**Supervisor wiring (V2.ag step 4):** when `runner_profile.kind = 'agent'`, the orchestrator dispatches to BOTH the supervisor's `runner.step.instance` queue (with `executor: 'agent'` payload marker) AND the agent's per-org claim list. The supervisor reads the marker, constructs `HttpSandboxDriver(baseUrl=API, authToken=MERGECREW_INTERNAL_TOKEN, stepId)`, and threads it through `runStep`. Workspace bootstrap branches on the marker too: agent-profile uses `bootstrapWorkspaceViaDriver` which runs `git clone` inside the agent's sandbox via `driver.exec` (using a 1-hour installation token minted by the supervisor's GitHub App credentials). The supervisor's host workspace is never populated for agent-profile steps. After `runStep` returns, the supervisor pushes a `step-done` sentinel to the per-step ops list so the agent exits its loop without burning the idle heuristic.
+## Requirements
 
-**E2E (V2.ag step 5):** the loop above hasn't been exercised against a real agent + supervisor + Docker pair end-to-end yet — that's the next slice.
+- Docker on a 64-bit Linux or macOS host. The image is published for **linux/amd64** and **linux/arm64** (Intel/AMD servers, Apple silicon, Graviton, Raspberry Pi 4/5 with a 64-bit OS).
+- Outbound HTTPS to your Mergecrew URL. No inbound ports.
+- Size it like a CI machine for your repo: enough CPU, memory and disk for a checkout, its dependencies and its tests, per concurrent run.
 
-What this means for now:
+## Connect a runner
 
-- Operators can enrol, run, and observe an agent end-to-end (online badge, heartbeat, audit log).
-- A step that lands on the agent fails closed with a clear reason in the timeline.
-- The orchestrator's `onStepReply` consumes the agent's outcome the same way it consumes the supervisor's, so workflows advance / pause cleanly.
-
-When #782 ships, no protocol changes are required — only the executor body changes.
-
-## Quickstart
-
-After your org admin issues an enrolment token at **Settings → Runner agents → Enrol agent**:
+1. **Pick the profile.** Org **Settings → Runner profile**, choose **Your own runner (self-hosted)** and **Save**. (The setup wizard's runner step links there.)
+2. **Issue a token.** Org **Settings → Agent tokens → Enrol agent**. Give the runner a name you'll recognize (e.g. `build-box-1`) and click **Issue token**. The page shows the full `docker run` command with the token filled in, **once**: copy it now.
+3. **Start the runner** on your machine with that command. It looks like this:
 
 ```sh
-docker run --rm \
-  --name mergecrew-runner-agent \
+docker run -d --restart unless-stopped \
+  --name mergecrew-runner \
   -v /var/run/docker.sock:/var/run/docker.sock \
   ghcr.io/mergecrew/runner-agent:latest \
-    --token mca_<orgSlug>_XXXXXXXXXXXXXXXXXXXXXXXXXX \
-    --api-url https://mergecrew.dev \
-    --name homelab-1 \
-    --driver docker
+    --token mca_<org>_<secret> \
+    --api-url https://<your-mergecrew-url> \
+    --name build-box-1 \
+    --driver docker \
+    --concurrency 2
 ```
 
-The agent will log `agent online` on first contact, then settle into the poll loop. The org settings page shows the agent's `lastSeenAt` updating.
+Within about 30 seconds the runner logs `agent online`, shows up with an **online** badge on the Runner profile and Agent tokens pages, and the wizard's runner step completes. Runs for every project in the org can now start.
+
+### Docker Compose
+
+Keep the token out of shell history with an `.env` file next to this `compose.yaml`:
+
+```yaml
+# compose.yaml
+services:
+  mergecrew-runner:
+    image: ghcr.io/mergecrew/runner-agent:latest
+    restart: unless-stopped
+    environment:
+      MERGECREW_AGENT_TOKEN: ${MERGECREW_AGENT_TOKEN}   # from Settings → Agent tokens
+      MERGECREW_API_URL: https://<your-mergecrew-url>
+      MERGECREW_AGENT_NAME: build-box-1
+      MERGECREW_AGENT_DRIVER: docker
+      MERGECREW_AGENT_CONCURRENCY: '2'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+```
+
+```sh
+echo 'MERGECREW_AGENT_TOKEN=mca_<org>_<secret>' > .env
+docker compose up -d
+docker compose logs -f mergecrew-runner
+```
+
+### systemd
+
+```ini
+[Unit]
+Description=Mergecrew runner
+After=docker.service
+Requires=docker.service
+
+[Service]
+EnvironmentFile=/etc/mergecrew-runner.env
+ExecStart=/usr/bin/docker run --rm \
+  --name mergecrew-runner \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e MERGECREW_AGENT_TOKEN \
+  -e MERGECREW_API_URL \
+  ghcr.io/mergecrew/runner-agent:latest
+ExecStop=/usr/bin/docker stop mergecrew-runner
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/mergecrew-runner.env` holds `MERGECREW_AGENT_TOKEN=…` and `MERGECREW_API_URL=…` (mode `0600`).
+
+## The image
+
+- `ghcr.io/mergecrew/runner-agent:latest` follows the main branch; `:sha-<7>` pins a build, and `runner-agent-v<semver>` release tags publish `:<semver>`.
+- One multi-arch manifest: Docker pulls the right architecture automatically.
+- `docker run --rm ghcr.io/mergecrew/runner-agent:latest --help` prints the flags below. `--dry-run` prints the resolved config and exits, which is a quick way to check a token and URL are being read.
 
 ## Configuration
 
-| Flag                  | Env                                                | Default    | Notes                                                                       |
-| --------------------- | -------------------------------------------------- | ---------- | --------------------------------------------------------------------------- |
-| `--token`             | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | _required_ | Bearer issued from the org settings UI. Repeat `--token` for multi-org.     |
-| `--api-url`           | `MERGECREW_API_URL`                                | _required_ | Mergecrew API base URL.                                                     |
-| `--name`              | `MERGECREW_AGENT_NAME`                             | `hostname` | Display name in the org settings.                                           |
-| `--driver`            | `MERGECREW_AGENT_DRIVER`                           | `docker`   | `process` (no isolation) or `docker`.                                       |
-| `--concurrency`       | `MERGECREW_AGENT_CONCURRENCY`                      | `1`        | Parallel jobs per token; total in-flight = `concurrency × tokens.length`.   |
-| `--dry-run`           | `MERGECREW_AGENT_DRY_RUN`                          | `0`        | Print config and exit.                                                      |
+| Flag            | Env                                                | Default    | Notes                                                                     |
+| --------------- | -------------------------------------------------- | ---------- | ------------------------------------------------------------------------- |
+| `--token`       | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | _required_ | Issued on **Settings → Agent tokens**. Repeat `--token` for several orgs. |
+| `--api-url`     | `MERGECREW_API_URL`                                | _required_ | Your Mergecrew URL, as shown in the command on the Agent tokens page.     |
+| `--name`        | `MERGECREW_AGENT_NAME`                             | `hostname` | Display name in the org settings.                                         |
+| `--driver`      | `MERGECREW_AGENT_DRIVER`                           | `docker`   | `docker` (a container per run) or `process` (no isolation).               |
+| `--concurrency` | `MERGECREW_AGENT_CONCURRENCY`                      | `1`        | Parallel jobs per token; total in flight = `concurrency × tokens`.        |
+| `--dry-run`     | `MERGECREW_AGENT_DRY_RUN`                          | `0`        | Print the config and exit.                                                |
 
-### Multi-org mode (#774)
+**Drivers.** `docker` runs each step in its own container through the mounted Docker socket; this is the default and the one to use. `process` runs steps directly on the host with no isolation: only for a disposable machine you trust with the code it builds. Mounting the Docker socket gives the runner root-equivalent access to that host's Docker; see [37-runner-docker-sock-security.md](37-runner-docker-sock-security.md) for the trade-offs and hardening options.
 
-A single agent process can host pollers for **multiple orgs** at the same time — pass one bearer per org and the agent runs an independent poll loop for each. Each poller authenticates against its own org's API surface, so a stalled or busy step for org A doesn't slow down org B; a revoked token (`401`) only tears down its own poller.
+### Several orgs on one runner
+
+One runner process can serve several orgs: pass one token per org and it runs an independent poll loop for each, so a busy step in one org doesn't hold up another. A revoked token only stops its own loop.
 
 ```sh
-# Repeated CLI flag (wins over env vars)
-docker run --rm \
+docker run -d --restart unless-stopped \
   -v /var/run/docker.sock:/var/run/docker.sock \
   ghcr.io/mergecrew/runner-agent:latest \
-    --token mca_acme_AAA...  \
-    --token mca_beta_BBB...  \
-    --api-url https://mergecrew.dev
-
-# Or via comma-separated env (legacy MERGECREW_AGENT_TOKEN still works for a single org)
-docker run --rm \
-  -e MERGECREW_AGENT_TOKENS=mca_acme_AAA...,mca_beta_BBB... \
-  -e MERGECREW_API_URL=https://mergecrew.dev \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  ghcr.io/mergecrew/runner-agent:latest
+    --token mca_acme_<secret> \
+    --token mca_beta_<secret> \
+    --api-url https://<your-mergecrew-url>
 ```
 
-Resolution order is **repeated `--token`** > `MERGECREW_AGENT_TOKENS` (csv) > legacy `MERGECREW_AGENT_TOKEN` (single value).
-
-Each poller logs with a `token` field carrying the `mca_<org>_<6>` prefix (never the full secret), so:
-
-```sh
-docker logs mergecrew-runner-agent | jq -r 'select(.token=="mca_acme_ABC123")'
-```
-
-filters to one org's lines without exposing the bearer.
-
-Sizing: `--concurrency` is **per token**, so total in-flight = `concurrency × tokens.length`. A box with `--concurrency 2 --token A --token B` will run up to 4 sandboxes at once.
+Or set `MERGECREW_AGENT_TOKENS=mca_acme_…,mca_beta_…`. Resolution order: repeated `--token`, then `MERGECREW_AGENT_TOKENS`, then `MERGECREW_AGENT_TOKEN`. Logs carry only the `mca_<org>_<6>` token prefix, never the secret, so `docker logs mergecrew-runner | jq -r 'select(.token=="mca_acme_ABC123")'` filters to one org.
 
 ## Network posture
 
-- **Outbound HTTPS only.** The agent makes no inbound connections. Allow `${MERGECREW_API_URL}` egress; no port forwarding needed.
-- **Idle long-poll budget: 30 s.** Set the load balancer / proxy `idle_timeout` to ≥ 35 s on the API side.
-- **Docker socket bind** is recommended for the `docker` driver. Otherwise set `DOCKER_HOST` to a remote daemon.
+- **Outbound HTTPS only.** Allow egress to your Mergecrew URL, plus whatever your builds need (GitHub, package registries). No port forwarding.
+- **Long-poll.** Requests stay open for up to 30 seconds while idle. A proxy between the runner and Mergecrew needs an idle timeout of at least 35 seconds.
+- **Docker.** With the `docker` driver, mount the socket (as above) or point `DOCKER_HOST` at a remote daemon.
 
-## Protocol (for #782 implementors + debugging)
+## Operations
+
+### Online badge
+
+The settings pages compute the badge from the runner's last check-in: **online** under a minute ago, **idle** under five minutes, **offline** after that. "Never seen" means the token was issued but no runner has used it yet.
+
+### Revoking a token
+
+**Settings → Agent tokens → Revoke**. The runner's next request gets `401` and the container exits with code 4. Issue a new token to reconnect.
+
+### Upgrading
+
+`docker pull ghcr.io/mergecrew/runner-agent:latest` and restart the container (`docker compose up -d` or `systemctl restart mergecrew-runner`). Steps in flight on the old container fail, so upgrade between runs.
+
+### Troubleshooting
+
+- **The wizard's runner step stays pending.** It completes once a runner has checked in with an unrevoked token. Check the container is running (`docker ps`) and its logs for `agent online`.
+- **Runner shows offline.** The only dependency is the Mergecrew URL. Look for DNS failures, connection refused or TLS errors in the logs, and check a proxy isn't cutting the 30-second long-poll.
+- **`401` in the runner logs.** The token was revoked or mistyped. Issue a new one.
+- **`pull access denied` / `unauthorized` when pulling the image.** The image is public; make sure you're pulling `ghcr.io/mergecrew/runner-agent` (not `mergecrew/runner-agent` from Docker Hub) and that the host isn't using stale GHCR credentials (`docker logout ghcr.io`).
+- **Online, but runs don't start.** Open the project overview: the Status tile and the "Runs can't start yet" card list what else is missing (an LLM provider, a repo, a dev deploy target).
+- **`exec format error`.** The host is 32-bit. Use a 64-bit OS.
+
+## Protocol (for debugging)
 
 ### Job-lifecycle endpoints (#766)
 
@@ -116,71 +180,5 @@ Why two queues per step (ops + per-op result) instead of one shared channel: res
 
 Why the supervisor calls the API at all (rather than going directly to Redis): keeps a single auth + audit surface for everything that crosses the boundary, lets the same code path serve self-host deployments where the supervisor and API are on different hosts.
 
-The supervisor-side wiring (replacing the in-process `SandboxDriver` with `HttpSandboxDriver` for `kind=agent` steps) lands in a subsequent PR (V2.ag step 4).
+The supervisor routes `agent`-profile steps through `HttpSandboxDriver` (`apps/runner/src/main.ts`): the agent loop runs deployment-side and each shell command or file operation runs on the runner.
 
-## Operations
-
-### Online/offline badge
-
-The org settings UI computes the badge from `last_seen_at`:
-
-- **Green** when `now - last_seen_at < 60s`.
-- **Amber** when `< 5 min`.
-- **Grey** when older or unset.
-
-The dedicated profile-editor + badge UI ships in [#767](https://github.com/mergecrew/mergecrew/issues/767).
-
-### Revoking
-
-**Settings → Runner agents → Revoke** sets `revoked_at`. The next agent call (any of `/poll`, `/hello`, `/heartbeat`, etc.) returns 401 and the container exits 4. Issue a new token to re-enrol.
-
-### Switching the org to the agent profile
-
-**Settings → Runner → Change profile → BYO agent → Save**. Server validates the trusted-org gate on every PATCH; non-trusted orgs only see the BYO options.
-
-### Troubleshooting
-
-- **Agent shows offline in UI.** Check the container logs — the only outbound dependency is the API URL. Look for connection refused / DNS failure.
-- **Agent shows online but jobs don't reach it.** Verify the org's `runner_profiles.kind` is `agent` and that the orchestrator logged `runner.profile_dispatch` with `kind=agent` for the run.
-- **`401 from /poll`.** Token revoked or unknown. Re-enrol.
-- **`runner_not_configured` in the timeline.** Org has `kind=none` (or a kind without a working dispatcher). Configure the profile from the UI or via the SQL above.
-
-### Long-running deployments
-
-#### `docker-compose` (example)
-
-```yaml
-services:
-  mergecrew-runner-agent:
-    image: ghcr.io/mergecrew/runner-agent:latest
-    restart: unless-stopped
-    environment:
-      MERGECREW_AGENT_TOKEN: ${MERGECREW_AGENT_TOKEN}
-      MERGECREW_API_URL: https://mergecrew.dev
-      MERGECREW_AGENT_NAME: ${HOSTNAME}
-      MERGECREW_AGENT_DRIVER: docker
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-```
-
-#### `systemd` unit (example)
-
-```ini
-[Unit]
-Description=Mergecrew runner-agent
-After=docker.service
-Requires=docker.service
-
-[Service]
-ExecStart=/usr/bin/docker run --rm \
-  --name mergecrew-runner-agent \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -e MERGECREW_AGENT_TOKEN=mca_... \
-  -e MERGECREW_API_URL=https://mergecrew.dev \
-  ghcr.io/mergecrew/runner-agent:latest
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
