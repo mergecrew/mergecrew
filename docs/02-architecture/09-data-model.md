@@ -135,7 +135,7 @@ create table llm_profiles (
   id uuid primary key,
   organization_id uuid not null,
   name text not null,
-  preference_order jsonb not null,         -- ['anthropic-org-1/claude-opus-4-7', …]
+  preference_order jsonb not null,         -- ['anthropic-org-1/claude-sonnet-5-5', …]
   capability_routing jsonb not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
