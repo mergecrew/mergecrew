@@ -7,10 +7,11 @@
 #   DATABASE_SYSTEM_URL   mergecrew_system    (runtime, cross-tenant, DML only)
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
-# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key) and a
-# container sandbox driver: RUNNER_SANDBOX unset (docker), docker,
-# kubernetes or fargate. RUNNER_SANDBOX=process is for local development
-# and is refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
+# Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key),
+# REDIS_PASSWORD with a matching REDIS_URL, and a container sandbox
+# driver: RUNNER_SANDBOX unset (docker), docker, kubernetes or fargate.
+# RUNNER_SANDBOX=process is for local development and is refused unless
+# MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
 # MERGECREW_DEV_AUTO_LOGIN must be off.
 #
 # See infra/sql/README.md and docs/03-infrastructure/19-vm-deploy.md.
@@ -62,6 +63,23 @@ if [ -z "$skill_key" ]; then
   err "SKILL_SIGNING_KEY is not set (runner skill policy HMAC key, 32+ bytes). Generate one with: openssl rand -hex 32"
 elif [ "${#skill_key}" -lt 32 ]; then
   err "SKILL_SIGNING_KEY is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+fi
+
+# Redis requires a password; every service connects with it in
+# REDIS_URL (redis://:<password>@redis:6379).
+redis_password="$(env_value REDIS_PASSWORD)"
+redis_url="$(env_value REDIS_URL)"
+if [ -z "$redis_password" ]; then
+  err "REDIS_PASSWORD is not set. Generate one with: openssl rand -hex 32, then set REDIS_URL=redis://:<password>@redis:6379"
+elif [ "${#redis_password}" -lt 32 ]; then
+  err "REDIS_PASSWORD is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+elif ! printf '%s' "$redis_password" | grep -Eq '^[A-Za-z0-9._~-]+$'; then
+  err "REDIS_PASSWORD must be URL-safe (letters, digits, . _ ~ -) so it can go in REDIS_URL as is. Use: openssl rand -hex 32"
+else
+  case "$redis_url" in
+    *":${redis_password}@"*) ;;
+    *) err "REDIS_URL does not carry REDIS_PASSWORD. Set REDIS_URL=redis://:<REDIS_PASSWORD>@redis:6379" ;;
+  esac
 fi
 
 # Sandbox driver. Unset means docker. The process driver runs build

@@ -9,6 +9,7 @@ import {
 import { BlockingRedisPoolExhaustedError } from '../../common/blocking-redis-pool.js';
 import { PrismaService } from '../../common/prisma.service.js';
 import { QueueService } from '../../common/queue.service.js';
+import { stepOpsKey } from './ops-signing.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 
 /**
@@ -123,6 +124,17 @@ export interface AgentJobPayload {
   workflowRunId: string;
   stepId: string;
   agentRef: string;
+  /**
+   * Added by `/poll` for the claiming agent only: base64url key that
+   * verifies the signatures on this step's sandbox ops.
+   */
+  opsKey?: string;
+}
+
+/** The claimed job plus the key that verifies its sandbox ops. */
+function withOpsKey(job: AgentJobPayload): AgentJobPayload {
+  // Whatever the queue entry held, only the API sets the key.
+  return { ...job, opsKey: stepOpsKey(job.stepId).toString('base64url') };
 }
 
 /** Pool scope shared by every runner-agent long-poll for one org. */
@@ -424,7 +436,7 @@ export class RunnerAgentService {
     }
     if (!(await this.stepIsLiveInOrg(organizationId, parsed?.stepId))) return null;
     await this.recordClaim(parsed.stepId, agent.agentId);
-    return parsed;
+    return withOpsKey(parsed);
   }
 
   /**
@@ -454,7 +466,7 @@ export class RunnerAgentService {
         if ((await redis.lrem(key, 1, raw)) !== 1) continue;
         if (!(await this.stepIsLiveInOrg(agent.organizationId, stepId))) return null;
         await this.recordClaim(stepId, agent.agentId);
-        return parsed;
+        return withOpsKey(parsed);
       }
       if (Date.now() >= deadline) return null;
       await new Promise((resolve) => setTimeout(resolve, BOUND_CLAIM_POLL_MS));

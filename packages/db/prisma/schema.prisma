@@ -796,6 +796,13 @@ model AgentStep {
   /// rows with status='running'.
   heartbeatAt DateTime? @map("heartbeat_at") @db.Timestamptz(6)
 
+  /// Steps on a bring-your-own runner only: sha256 of the token the
+  /// supervisor presents to dispatch sandbox ops for this step, and when
+  /// it stops working. Set when the supervisor starts the step, cleared
+  /// when it ends.
+  dispatchTokenHash      String?   @map("dispatch_token_hash")
+  dispatchTokenExpiresAt DateTime? @map("dispatch_token_expires_at") @db.Timestamptz(6)
+
   /// Multi-agent graph node key (#331). Null for legacy single-agent runs.
   /// Set by the runner when a step is produced by a named node in a
   /// project's graph profile — e.g. 'planner', 'coder', 'reviewer'. The
