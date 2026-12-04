@@ -31,6 +31,47 @@ export function fakePrisma(tx: Record<string, unknown>): PrismaService {
 }
 
 /**
+ * A PrismaService like `fakePrisma`, except every transaction counts the
+ * queries in flight on it and records an overlap, the way pg's client
+ * warns about a second query while one is running (and pg 9 rejects it).
+ * Each fake query yields to the event loop first, so a `Promise.all` of
+ * queries inside one transaction is caught.
+ */
+export function serialTxPrisma(tx: Record<string, Record<string, unknown>>): {
+  prisma: PrismaService;
+  overlaps: string[];
+} {
+  const overlaps: string[] = [];
+  const guarded = (): Record<string, unknown> => {
+    let inFlight = 0;
+    const out: Record<string, unknown> = {};
+    for (const [model, methods] of Object.entries(tx)) {
+      const wrapped: Record<string, unknown> = {};
+      for (const [name, fn] of Object.entries(methods)) {
+        if (typeof fn !== 'function') continue;
+        wrapped[name] = async (...args: unknown[]) => {
+          if (inFlight > 0) overlaps.push(`${model}.${name}`);
+          inFlight++;
+          try {
+            await new Promise((r) => setImmediate(r));
+            return await (fn as (...a: unknown[]) => unknown)(...args);
+          } finally {
+            inFlight--;
+          }
+        };
+      }
+      out[model] = wrapped;
+    }
+    return out;
+  };
+  const prisma = {
+    withTenant: async (_org: string, fn: (t: unknown) => unknown) => fn(guarded()),
+    withSystem: async (fn: (t: unknown) => unknown) => fn(guarded()),
+  } as unknown as PrismaService;
+  return { prisma, overlaps };
+}
+
+/**
  * Minimal in-memory matcher for Prisma `where` objects used by the fakes:
  * every scalar key must equal the row's value; nested objects (relation
  * filters such as `project: { slug }`) recurse into `row[key]`.

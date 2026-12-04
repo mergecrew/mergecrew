@@ -244,35 +244,36 @@ export class RunService {
     const page = clampInt(opts.page, 1, 1, 10_000);
     const where = runListWhere(project.id, opts);
 
-    const [rows, total] = await this.prisma.withTenant(orgId, (tx) =>
-      Promise.all([
-        tx.dailyRun.findMany({
-          where,
-          orderBy: { scheduledAt: 'desc' },
-          take: pageSize,
-          skip: (page - 1) * pageSize,
-          include: {
-            workflowRuns: {
-              select: {
-                steps: {
-                  select: { id: true, agentKind: true, status: true, failureReason: true, startedAt: true },
-                },
+    // One query at a time on the transaction's client: pg warns about a
+    // second query while one is in flight, and pg 9 rejects it (#902).
+    const { rows, total } = await this.prisma.withTenant(orgId, async (tx) => {
+      const rows = await tx.dailyRun.findMany({
+        where,
+        orderBy: { scheduledAt: 'desc' },
+        take: pageSize,
+        skip: (page - 1) * pageSize,
+        include: {
+          workflowRuns: {
+            select: {
+              steps: {
+                select: { id: true, agentKind: true, status: true, failureReason: true, startedAt: true },
               },
             },
-            changesets: {
-              select: { title: true, status: true, prNumber: true, prUrl: true, branch: true },
-              orderBy: { createdAt: 'asc' },
-            },
-            intentsPicked: {
-              select: { body: true, sourceKey: true },
-              orderBy: { createdAt: 'asc' },
-              take: 3,
-            },
           },
-        }),
-        tx.dailyRun.count({ where }),
-      ]),
-    );
+          changesets: {
+            select: { title: true, status: true, prNumber: true, prUrl: true, branch: true },
+            orderBy: { createdAt: 'asc' },
+          },
+          intentsPicked: {
+            select: { body: true, sourceKey: true },
+            orderBy: { createdAt: 'asc' },
+            take: 3,
+          },
+        },
+      });
+      const total = await tx.dailyRun.count({ where });
+      return { rows, total };
+    });
 
     const ids = rows.map((r) => r.id);
     // Runs with no task and no change: try the plan's stated goal.
@@ -340,13 +341,15 @@ export class RunService {
   private async summary(orgId: string, projectId: string): Promise<RunListSummary> {
     const now = new Date();
     const monthStart = startOfUtcMonth(now);
-    const [byStatus, withPr, spentAllTimeUsd, spentThisMonthUsd] = await this.prisma.withTenant(orgId, (tx) =>
-      Promise.all([
-        tx.dailyRun.groupBy({ by: ['status'], where: { projectId }, _count: { _all: true } }),
-        tx.dailyRun.count({ where: { projectId, changesets: { some: { prUrl: { not: null } } } } }),
-        sumSpendUsd(tx, { organizationId: orgId, projectId }),
-        sumSpendUsd(tx, { organizationId: orgId, projectId, since: monthStart }),
-      ]),
+    // Sequential: one query at a time on the transaction's client (#902).
+    const { byStatus, withPr, spentAllTimeUsd, spentThisMonthUsd } = await this.prisma.withTenant(
+      orgId,
+      async (tx) => ({
+        byStatus: await tx.dailyRun.groupBy({ by: ['status'], where: { projectId }, _count: { _all: true } }),
+        withPr: await tx.dailyRun.count({ where: { projectId, changesets: { some: { prUrl: { not: null } } } } }),
+        spentAllTimeUsd: await sumSpendUsd(tx, { organizationId: orgId, projectId }),
+        spentThisMonthUsd: await sumSpendUsd(tx, { organizationId: orgId, projectId, since: monthStart }),
+      }),
     );
     const counts: Record<string, number> = {};
     for (const g of byStatus) counts[g.status] = g._count._all;
