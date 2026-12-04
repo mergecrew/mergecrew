@@ -8,7 +8,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
-import { lifecycleFromRepoYaml, syncLifecycleFromRepo } from '../src/lifecycle-sync.js';
+import {
+  lifecycleFromRepoYaml,
+  repoYamlProblem,
+  syncLifecycleFromRepo,
+} from '../src/lifecycle-sync.js';
 import { agentDefinitionFor } from '../src/orchestrator.js';
 import { integrationEnv } from './integration-env.js';
 
@@ -46,6 +50,33 @@ describe('lifecycleFromRepoYaml', () => {
 
   it('throws on a file that fails the schema', () => {
     expect(() => lifecycleFromRepoYaml('lifecycle: 3')).toThrow();
+  });
+});
+
+describe('repoYamlProblem', () => {
+  it('explains a file with only runner / build blocks', () => {
+    const msg = repoYamlProblem(
+      'runner:\n  image: ghcr.io/mergecrew/runner-node:26\nbuild:\n  commands:\n    test: { cmd: npm, args: [test] }\n',
+    );
+    expect(msg).toMatch(
+      /^mergecrew.yaml in the repo was not applied: it has no `version: 1` and `lifecycle:` sections\./,
+    );
+    expect(msg).toContain('replaces the whole lifecycle');
+    expect(msg).toContain('Lifecycle page');
+    expect(msg).toMatch(/This run uses the lifecycle saved in Mergecrew\.$/);
+  });
+
+  it('names the first problem and its line otherwise', () => {
+    const msg = repoYamlProblem(`${CUSTOM_YAML}runner:\n  resources:\n    memory: lots\n`);
+    expect(msg).toMatch(
+      /^mergecrew.yaml in the repo was not applied: runner.resources.memory: .+ \(line \d+\)\./,
+    );
+  });
+
+  it('reports YAML syntax errors', () => {
+    expect(repoYamlProblem('version: 1\nlifecycle: [\n')).toMatch(
+      /was not applied: .+\. This run uses/,
+    );
   });
 });
 
@@ -118,6 +149,7 @@ env.describe('syncLifecycleFromRepo', () => {
     expect(await syncLifecycleFromRepo({ ...s, logger, readRepoFile: async () => 'lifecycle: 3' })).toEqual({
       synced: false,
       reason: 'parse-failed',
+      message: repoYamlProblem('lifecycle: 3'),
     });
     expect(
       await syncLifecycleFromRepo({

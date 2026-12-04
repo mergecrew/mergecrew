@@ -63,7 +63,7 @@ describe('maybeRunMiseInstall', () => {
     }
   });
 
-  it('runs mise install and writes the sentinel', async () => {
+  it('runs mise install without leaving a marker in the checkout', async () => {
     await fs.writeFile(path.join(workspace, '.tool-versions'), 'nodejs 20.0.0\n');
     const realExec = driver.exec.bind(driver);
     const stub = vi.spyOn(driver, 'exec').mockImplementation(async (h, opts) => {
@@ -78,39 +78,14 @@ describe('maybeRunMiseInstall', () => {
     try {
       const r = await maybeRunMiseInstall({ workspacePath: workspace, driver, sandbox, logger });
       expect(r.kind).toBe('installed');
-      // Sentinel was written.
-      const sentinel = await fs.readFile(path.join(workspace, '.mergecrew-mise-installed'), 'utf8');
-      expect(sentinel.length).toBeGreaterThan(10);
+      expect(await fs.readdir(workspace)).toEqual(['.tool-versions']);
     } finally {
       stub.mockRestore();
     }
   });
 
-  it('skips with cached when sentinel matches the current hash', async () => {
-    await fs.writeFile(path.join(workspace, '.tool-versions'), 'nodejs 20.0.0\n');
-    const realExec = driver.exec.bind(driver);
-    const stub = vi.spyOn(driver, 'exec').mockImplementation(async (h, opts) => {
-      if (opts.cmd === 'sh' && opts.args[1]?.includes('command -v mise')) {
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false, signal: null };
-      }
-      if (opts.cmd === 'mise') {
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false, signal: null };
-      }
-      return realExec(h, opts);
-    });
-    try {
-      // First call installs.
-      await maybeRunMiseInstall({ workspacePath: workspace, driver, sandbox, logger });
-      // Second call sees the sentinel and skips.
-      const r = await maybeRunMiseInstall({ workspacePath: workspace, driver, sandbox, logger });
-      expect(r).toEqual({ kind: 'skipped', reason: 'cached' });
-    } finally {
-      stub.mockRestore();
-    }
-  });
-
-  it('re-runs install when .tool-versions changes', async () => {
-    await fs.writeFile(path.join(workspace, '.tool-versions'), 'nodejs 20.0.0\n');
+  it('installs again in every step, since each sandbox starts with an empty home', async () => {
+    await fs.writeFile(path.join(workspace, '.mise.toml'), '[tools]\nnode = "22"\n');
     let installCount = 0;
     const realExec = driver.exec.bind(driver);
     const stub = vi.spyOn(driver, 'exec').mockImplementation(async (h, opts) => {
@@ -125,9 +100,6 @@ describe('maybeRunMiseInstall', () => {
     });
     try {
       await maybeRunMiseInstall({ workspacePath: workspace, driver, sandbox, logger });
-      expect(installCount).toBe(1);
-      // Edit .tool-versions; sentinel hash should mismatch.
-      await fs.writeFile(path.join(workspace, '.tool-versions'), 'nodejs 22.0.0\n');
       await maybeRunMiseInstall({ workspacePath: workspace, driver, sandbox, logger });
       expect(installCount).toBe(2);
     } finally {

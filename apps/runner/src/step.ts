@@ -789,9 +789,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
 
   const sandbox: SandboxHandle = earlySandbox ?? (await startSandbox());
 
-  // Bootstrap project toolchain via mise (#568). No-op when there's
-  // no .tool-versions / .mise.toml or when the sentinel matches the
-  // current hash. Failure is non-fatal: we log + continue so an
+  // Bootstrap project toolchain via mise (#568), in every step: each
+  // step's sandbox starts with an empty home, where mise keeps its
+  // installs. No-op when there's no .tool-versions / .mise.toml.
+  // Failure is non-fatal: we log + continue so an
   // operator without mise in their image still gets a chance to run
   // the agent loop (build skills will fall back to whatever's on PATH).
   await maybeRunMiseInstall({

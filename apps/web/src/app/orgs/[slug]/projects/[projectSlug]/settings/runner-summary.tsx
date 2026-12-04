@@ -16,17 +16,18 @@
 
 import Link from 'next/link';
 
+/** The `runner:` block as the lifecycle schema defines it (packages/domain/src/lifecycle.ts). */
 interface RunnerConfig {
   image?: string;
   resources?: {
     cpu?: number;
-    memoryMb?: number;
-    timeoutMs?: number;
+    /** k8s-style: `512Mi`, `2Gi`. */
+    memory?: string;
+    /** Per-command wall clock: `30m`, `1h`. */
+    timeout?: string;
     pids?: number;
   };
-  setup?: {
-    commands?: string[];
-  };
+  setup?: string[];
   cache?: {
     paths?: string[];
   };
@@ -39,25 +40,26 @@ const EXAMPLES: Array<{ title: string; description: string; yaml: string }> = [
   {
     title: 'Pin a specific runner image',
     description:
-      'Use a stock image (`ghcr.io/mergecrew/runner-python:3.14`) or a BYO `ghcr.io/your-org/runner:tag`. Private registries authenticate via `runner.imagePullSecret` (see docs).',
+      'Use a stock image (`ghcr.io/mergecrew/runner-python:3.14`) or your own `ghcr.io/your-org/runner:tag`, from a registry the operator allows. For a private registry, the operator logs the runner host in to it; credentials never reach the sandbox.',
     yaml: `runner:\n  image: ghcr.io/mergecrew/runner-polyglot:lts`,
   },
   {
     title: 'Tighten resource limits',
-    description: 'Per-run CPU + memory + wall-clock ceiling. The driver enforces these.',
-    yaml: `runner:\n  resources:\n    cpu: 2\n    memoryMb: 2048\n    timeoutMs: 600000`,
+    description:
+      'CPU, memory, processes and per-command wall clock for each sandbox. Requests above the operator ceilings are lowered to them.',
+    yaml: `runner:\n  resources:\n    cpu: 2\n    memory: 2Gi\n    pids: 512\n    timeout: 30m`,
   },
   {
-    title: 'Setup script (runs once before agents)',
+    title: 'Setup commands (run once per workspace)',
     description:
-      'Idempotent commands run inside the sandbox at the top of each run. Use this for one-time toolchain pulls — mise installs (`.tool-versions`) and Poetry/uv/pip installs are auto-detected so you usually do not need to script them.',
-    yaml: `runner:\n  setup:\n    commands:\n      - corepack enable\n      - pnpm config set store-dir /workspace/.pnpm-store`,
+      'Shell commands run in the sandbox before the first agent step, and again only when the list changes. The root filesystem is read-only: write to the checkout or the home directory. `.tool-versions` / `.mise.toml` are installed for you.',
+    yaml: `runner:\n  setup:\n    - pip install -e '.[dev]'\n    - pnpm config set store-dir /workspace/.pnpm-store`,
   },
   {
     title: 'Cache mounts (persist between runs)',
     description:
-      'Per-project directories that survive across sandbox lifetimes. Tagged on the host by (org, project) so they never cross tenant boundaries.',
-    yaml: `runner:\n  cache:\n    paths:\n      - ~/.cache/pnpm\n      - ~/.cache/pip\n      - ./.next/cache`,
+      'Per-project directories that survive across sandbox lifetimes. `~/` is the sandbox home; relative paths are in the checkout. Tagged on the host by (org, project) so they never cross tenant boundaries.',
+    yaml: `runner:\n  cache:\n    paths:\n      - ~/.cache/pip\n      - ~/.local/share/mise\n      - .next/cache`,
   },
   {
     title: 'Hostname egress allowlist',
@@ -72,12 +74,6 @@ function fmtList(items: string[] | undefined, empty: string): string {
   return items.join(', ');
 }
 
-function fmtDurationMs(ms: number | undefined): string {
-  if (!ms) return 'unset';
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-  return `${Math.round(ms / 60_000)}m`;
-}
 
 export function RunnerSummary({
   orgSlug,
@@ -94,8 +90,8 @@ export function RunnerSummary({
       <div className="space-y-3">
         <p className="text-sm text-ink-2">
           This project has no <code className="font-mono text-xs">runner.*</code> config in
-          mergecrew.yaml — the sandbox uses the supervisor defaults (default polyglot image, no
-          allowlist, no setup script, no caches).
+          mergecrew.yaml — the sandbox uses the runner&apos;s defaults (its default image, no
+          allowlist, no setup commands, no caches).
         </p>
         <p className="text-sm text-ink-2">
           To customize, edit{' '}
@@ -112,7 +108,7 @@ export function RunnerSummary({
     <div className="space-y-4">
       <table className="w-full text-sm">
         <tbody>
-          <Row label="Image" value={runner.image ?? '(supervisor default — runner-polyglot)'} />
+          <Row label="Image" value={runner.image ?? "(the runner's default image)"} />
           <Row
             label="CPU"
             value={
@@ -122,13 +118,19 @@ export function RunnerSummary({
           <Row
             label="Memory"
             value={
-              runner.resources?.memoryMb != null
-                ? `${runner.resources.memoryMb} MB`
+              runner.resources?.memory != null ? runner.resources.memory : 'unset (host default)'
+            }
+          />
+          <Row
+            label="Processes"
+            value={
+              runner.resources?.pids != null
+                ? String(runner.resources.pids)
                 : 'unset (host default)'
             }
           />
-          <Row label="Wall clock" value={fmtDurationMs(runner.resources?.timeoutMs)} />
-          <Row label="Setup commands" value={fmtList(runner.setup?.commands, '(none)')} />
+          <Row label="Command timeout" value={runner.resources?.timeout ?? 'unset (20m default)'} />
+          <Row label="Setup commands" value={fmtList(runner.setup, '(none)')} />
           <Row label="Cache paths" value={fmtList(runner.cache?.paths, '(none)')} />
           <Row
             label="Egress allowlist"

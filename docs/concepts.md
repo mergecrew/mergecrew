@@ -88,7 +88,7 @@ You can manage it in three ways:
 
 - **Lifecycle page.** Edit the YAML or the agents, or start from a template: `roster` (the default), `generic-careful`, `nextjs-vercel`, `python-render` or `go-fly`.
 - **Org lifecycle templates.** Save a lifecycle once and reuse it across projects.
-- **`mergecrew.yaml` in your repo.** Commit it at the repository root on the branch pull requests target. At the start of each run, Mergecrew reads it and saves a new lifecycle version if it changed. If the file exists, it wins over edits made on the Lifecycle page. A file that doesn't parse is ignored and the run keeps the last good version.
+- **`mergecrew.yaml` in your repo.** Commit it at the repository root on the branch pull requests target. At the start of each run, Mergecrew reads it and saves a new lifecycle version if it changed. If the file exists, it wins over edits made on the Lifecycle page. A file that doesn't parse or fails the schema is ignored and the run keeps the last good version; the run page says why at the top. The file replaces the whole lifecycle, so one with only `runner:` or `build:` blocks is ignored this way: change those on the Lifecycle page, or commit the full file.
 
 Every save creates a new version, and the Lifecycle page keeps the history.
 

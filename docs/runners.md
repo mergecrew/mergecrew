@@ -295,19 +295,21 @@ Without `runner.image`, the runner uses `RUNNER_DEFAULT_IMAGE` (unset: `node:20-
 
 | Image                                   | Contents                                                               |
 | --------------------------------------- | ---------------------------------------------------------------------- |
-| `ghcr.io/mergecrew/runner-node:26`      | Node 26, corepack, yarn                                                |
+| `ghcr.io/mergecrew/runner-node:26`      | Node 26, pnpm, yarn, corepack                                          |
 | `ghcr.io/mergecrew/runner-python:3.14`  | Python 3.14, uv, poetry, ruff, mypy, pytest, black                     |
 | `ghcr.io/mergecrew/runner-go:1.27`      | Go 1.27, golangci-lint v2                                              |
 | `ghcr.io/mergecrew/runner-java:25`      | Temurin 25, Maven, Gradle                                              |
 | `ghcr.io/mergecrew/runner-polyglot:lts` | Node 26, Python 3.13 tools, pnpm, yarn; other languages through `mise` |
 
-Every stock image pins its tool versions, publishes for amd64 and arm64, and has no `:latest` tag. Each ships `mise`: if your repo has `.tool-versions` or `.mise.toml`, the runner runs `mise install` once per workspace, so you can pin language versions without a custom image.
+Every stock image pins its tool versions, publishes for amd64 and arm64, and has no `:latest` tag. Each ships `mise`: if your repo has `.tool-versions` or `.mise.toml`, the runner runs `mise install` at the start of every step, and mise's shims come first on `PATH`, so you can pin language versions without a custom image. The installs live in the sandbox's home directory, which each step starts without; add `~/.local/share/mise` to `cache.paths` to keep them between steps and runs instead of downloading them again.
+
+Each sandbox's root filesystem is read-only. The stock images set `HOME=/home/mergecrew`, a 512 MB tmpfs (as is `/tmp`), so tool caches and user installs land there whatever uid the sandbox runs as.
 
 ### Use your own image
 
 Your image has to meet the same contract as the stock ones:
 
-- a `mergecrew` user with uid and gid `1001`; but work for any uid, because the docker driver runs as the runner's own uid (10003 with `docker-compose.prod.yml`);
+- a `mergecrew` user with uid and gid `1001` (Kubernetes and Fargate sandboxes run as it), but work for any uid: the docker driver runs as the runner's own uid (10003 with `docker-compose.prod.yml`, 1000 on a bring-your-own runner), which may have no `/etc/passwd` entry, so set `ENV HOME=/home/mergecrew`;
 - `/workspace` owned by `1001:1001`, mode `0775`;
 - `bash`, `git`, `curl`, `ca-certificates`, `tini` on `PATH`, and `tini --` as the entrypoint;
 - no writes outside `/workspace`, `/tmp` and `/home/mergecrew` (the root filesystem is read-only);
