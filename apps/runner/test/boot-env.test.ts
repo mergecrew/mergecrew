@@ -20,7 +20,13 @@ describe('loadEnvHandoff', () => {
 
   it('loads the file into env, keeps existing keys, and deletes the file and its directory', () => {
     const { dir, file } = handoff(
-      JSON.stringify({ SECRET_A: 'a', NODE_ENV: 'from-file', MULTI: 'line1\nline2', [ENV_FILE_VAR]: 'x', N: 3 }),
+      JSON.stringify({
+        SECRET_A: 'a',
+        NODE_ENV: 'from-file',
+        MULTI: 'line1\nline2',
+        [ENV_FILE_VAR]: 'x',
+        N: 3,
+      }),
     );
     const env: NodeJS.ProcessEnv = { NODE_ENV: 'production', [ENV_FILE_VAR]: file };
     const r = loadEnvHandoff(env);

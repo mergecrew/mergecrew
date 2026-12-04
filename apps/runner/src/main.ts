@@ -29,7 +29,11 @@ import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
-import { sandboxModeError, unsandboxedProductionOptIn, UNSANDBOXED_OPT_IN_ENV } from './sandbox-mode.js';
+import {
+  sandboxModeError,
+  unsandboxedProductionOptIn,
+  UNSANDBOXED_OPT_IN_ENV,
+} from './sandbox-mode.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',

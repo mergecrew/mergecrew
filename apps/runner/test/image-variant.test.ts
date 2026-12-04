@@ -17,8 +17,19 @@ describe('imageVariantError', () => {
   });
 
   it('allows container sandbox drivers on the slim image, including the docker default', () => {
-    for (const RUNNER_SANDBOX of [undefined, '', '  ', 'docker', 'Docker', 'kubernetes', 'k8s', 'fargate']) {
-      expect(imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim', RUNNER_SANDBOX })).toBeNull();
+    for (const RUNNER_SANDBOX of [
+      undefined,
+      '',
+      '  ',
+      'docker',
+      'Docker',
+      'kubernetes',
+      'k8s',
+      'fargate',
+    ]) {
+      expect(
+        imageVariantError({ MERGECREW_RUNNER_IMAGE_VARIANT: 'slim', RUNNER_SANDBOX }),
+      ).toBeNull();
     }
   });
 
