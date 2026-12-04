@@ -1,5 +1,5 @@
 # Per-run workspace image for Go stacks (#567).
-# See docs/03-infrastructure/22-runner-images.md for the contract.
+# See docs/runners.md#runner-workspace-images for the contract.
 
 ARG GO_TAG=1.27.4-trixie
 FROM golang:${GO_TAG}

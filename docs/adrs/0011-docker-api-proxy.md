@@ -4,7 +4,7 @@
 
 ## Context
 
-The docker sandbox driver is the default for the built-in runner ([runner isolation](../02-architecture/13-runner-isolation.md)). The runner creates one container per step and runs build commands in it with `docker exec`. To do that it needs the Docker Engine API.
+The docker sandbox driver is the default for the built-in runner ([runner isolation](../internals/security.md#runner-isolation)). The runner creates one container per step and runs build commands in it with `docker exec`. To do that it needs the Docker Engine API.
 
 The Docker API has no fine-grained authorization. Any client that can reach the daemon's socket can create any container with any flags, so socket access is equivalent to root on the host. The runner is also the service closest to code the agents write and run. Mounting the socket into it would make the runner's privileges the host's privileges.
 
@@ -43,11 +43,11 @@ We will put a restricted Docker API proxy between the runner and the daemon, and
 - **Mount the socket into the runner.** Simplest, and what many CI systems do. Rejected because it gives the runner host root.
 - **Rootless Docker as the default.** Strong, but it needs cgroups v2, user-namespace setup and slirp networking on every host. Documented as an option, not a requirement.
 - **A custom proxy that parses container-create bodies.** Could enforce every field server side, but it is a security-critical service we would own. The pinned off-the-shelf proxy plus the driver checks covers the same rules with less code.
-- **A sandbox-per-VM driver (Firecracker, Kata).** Stronger isolation, much heavier to run. See [the microVM decision](../02-architecture/14-runner-microvm-decision.md).
+- **A sandbox-per-VM driver (Firecracker, Kata).** Stronger isolation, much heavier to run. See [the microVM decision](../internals/security.md#microvms).
 
 ## Realized in
 
 - #1025: docker is the default sandbox driver; process mode is for local development.
 - #1029: the `docker-proxy` service, the `docker-api` network, service uids and container hardening.
 - #1036: sandbox lifecycle, operator ceilings and the image registry allowlist.
-- [Docker socket security](../03-infrastructure/37-runner-docker-sock-security.md) and [VM deploy § 5](../03-infrastructure/19-vm-deploy.md#5-docker-api-proxy-and-service-uids) describe the setup.
+- [Docker socket security](../runners.md#docker-api-proxy) and [VM deploy § 5](../self-hosting.md#deploy-on-a-single-host) describe the setup.

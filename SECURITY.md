@@ -31,7 +31,7 @@ In scope:
 - The GitHub App integration and webhook signature verification.
 - Web session handling: cookies, same-origin checks and security headers (`apps/web`).
 
-The security design is described in [docs/02-architecture/11-security.md](docs/02-architecture/11-security.md) and [docs/02-architecture/13-runner-isolation.md](docs/02-architecture/13-runner-isolation.md).
+The security design, including runner isolation, is described in [docs/internals/security.md](docs/internals/security.md).
 
 Out of scope:
 - Third-party dependencies — report upstream first.

@@ -119,7 +119,7 @@ describe('roster system prompts (#514)', () => {
 
   it('every prompt carries the prompt-injection-mitigation footer', () => {
     // Inputs from external content are untrusted — this is the
-    // standard footer (`docs/02-architecture/11-security.md`). If a
+    // standard footer (`docs/internals/security.md`). If a
     // future edit drops the footer accidentally we want to know.
     for (const kind of ROSTER_KINDS) {
       expect(

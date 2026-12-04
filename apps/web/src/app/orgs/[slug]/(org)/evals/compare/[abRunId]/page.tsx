@@ -82,7 +82,7 @@ export default async function CompareEvalsPage({
           </p>
         </div>
         <a
-          href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/15-evals.md#ab-compare"
+          href="https://github.com/mergecrew/mergecrew/blob/main/docs/evals.md#ab-compare"
           target="_blank"
           rel="noreferrer"
           className="text-xs text-zinc-500 underline decoration-dotted hover:text-zinc-700 dark:hover:text-zinc-300"

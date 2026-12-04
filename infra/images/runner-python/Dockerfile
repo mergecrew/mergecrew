@@ -1,5 +1,5 @@
 # Per-run workspace image for Python stacks (#567).
-# See docs/03-infrastructure/22-runner-images.md for the contract every
+# See docs/runners.md#runner-workspace-images for the contract every
 # workspace image must meet (non-root mergecrew user uid 1001,
 # /workspace writable, required tools).
 

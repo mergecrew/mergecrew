@@ -3,7 +3,7 @@
 # supervisor process. This image is what the supervisor LAUNCHES
 # per run; agent shell commands execute inside it.
 #
-# Contract — see docs/03-infrastructure/22-runner-images.md:
+# Contract — see docs/runners.md#runner-workspace-images:
 #   - non-root user `mergecrew` uid/gid 1001
 #   - `/workspace` exists, owned by 1001, mode 0775
 #   - bash + git + ca-certificates + tini present

@@ -1,4 +1,4 @@
-// Mergecrew database schema. See docs/02-architecture/09-data-model.md.
+// Mergecrew database schema. See docs/internals/data-model.md.
 // pgvector is used for memory embeddings via raw SQL migration since
 // Prisma's vector support is preview-flagged.
 //
@@ -115,7 +115,7 @@ model Organization {
   complianceAuditRetention Int       @default(365) @map("compliance_audit_retention_days")
   /// Anonymous-usage telemetry opt-in (#253). Off by default — even on
   /// docker-compose.full.yml. When true, packages/telemetry emits a
-  /// fixed schema of events documented in docs/03-infrastructure/07.
+  /// fixed schema of events documented in docs/self-hosting.md#telemetry.
   telemetryEnabled         Boolean   @default(false) @map("telemetry_enabled")
   /// Per-install random uuid used as the only "identifier" on emitted
   /// telemetry events when telemetryEnabled is true. Generated lazily

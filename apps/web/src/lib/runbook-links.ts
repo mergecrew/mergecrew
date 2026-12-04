@@ -5,12 +5,11 @@
  * appends a "What does this mean?" link beside the event row.
  *
  * Anchors are explicit `<a id="…">` tags inside
- * `docs/03-infrastructure/05-operator-runbook.md` so the links stay
+ * `docs/troubleshooting.md` so the links stay
  * stable across heading edits.
  */
 
-const RUNBOOK_URL =
-  'https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/05-operator-runbook.md';
+const RUNBOOK_URL = 'https://github.com/mergecrew/mergecrew/blob/main/docs/troubleshooting.md';
 
 export interface RunbookLink {
   href: string;

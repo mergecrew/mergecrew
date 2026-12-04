@@ -33,7 +33,7 @@ migration creates is covered automatically. Migrations
   default privileges and the required extensions (`uuid-ossp`, `pgcrypto`,
   `vector`).
 - `native-bootstrap.sql` is for a host-installed PostgreSQL (the single-VM
-  deploy in `docs/03-infrastructure/19-vm-deploy.md`). Run it as a superuser:
+  deploy in `docs/self-hosting.md#deploy-on-a-single-host`). Run it as a superuser:
 
   ```sh
   sudo -u postgres psql -f infra/sql/native-bootstrap.sql

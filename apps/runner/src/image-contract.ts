@@ -6,7 +6,7 @@ import type { SandboxDriver, SandboxHandle } from '@mergecrew/sandbox-driver';
  *
  * When a project pins `runner.image` to a non-mergecrew image, the
  * supervisor probes it once on first use to confirm the contract
- * documented in `docs/03-infrastructure/22-runner-images.md`:
+ * documented in `docs/runners.md#runner-workspace-images`:
  *
  *   - default user is uid 1001
  *   - `/workspace` is writable

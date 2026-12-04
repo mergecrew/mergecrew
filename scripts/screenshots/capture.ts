@@ -7,6 +7,7 @@
  *   pnpm screenshots -- --viewport mobile     # mobile only
  *   pnpm screenshots -- --theme light         # skip dark variant
  *   pnpm screenshots -- --url http://staging  # against a remote env
+ *   pnpm screenshots -- --fold                # viewport only, not the full page
  *
  * Output: docs/assets/screenshots/<name>.<theme>.<viewport>.png
  *
@@ -32,6 +33,8 @@ const VIEWPORTS: Record<Viewport, { width: number; height: number }> = {
 };
 
 const args = parseArgs({
+  // pnpm 11 forwards the `--` separator from `pnpm screenshots -- --flag`.
+  args: process.argv.slice(2).filter((a) => a !== '--'),
   options: {
     url: { type: 'string', default: process.env.MERGECREW_SCREENSHOT_URL ?? 'http://localhost:3000' },
     out: { type: 'string', default: resolve(process.cwd(), 'docs/assets/screenshots') },
@@ -39,6 +42,7 @@ const args = parseArgs({
     viewport: { type: 'string', default: 'both' },
     theme: { type: 'string', default: 'both' },
     headed: { type: 'boolean', default: false },
+    fold: { type: 'boolean', default: false },
     timeout: { type: 'string', default: '20000' },
   },
 }).values;
@@ -47,6 +51,8 @@ const baseUrl = args.url!.replace(/\/$/, '');
 const outDir = args.out!;
 const headless = !args.headed;
 const timeoutMs = Number(args.timeout);
+const fullPage = !args.fold;
+const ORG_SLUG = process.env.MERGECREW_SCREENSHOT_ORG ?? 'demo';
 const viewports: Viewport[] =
   args.viewport === 'desktop' ? ['desktop'] : args.viewport === 'mobile' ? ['mobile'] : ['desktop', 'mobile'];
 const themes: Theme[] =
@@ -75,6 +81,15 @@ async function captureOne(
   viewport: Viewport,
 ): Promise<{ ok: true; bytes: number; file: string } | { ok: false; reason: string }> {
   const context = await makeContext(browser, theme, viewport);
+  // Mark the demo-project coachmark tour as done so its popover doesn't
+  // cover the page (see apps/web/src/components/demo-project-tour.tsx).
+  await context.addInitScript((key) => {
+    try {
+      window.localStorage.setItem(key, '1');
+    } catch {
+      // Storage blocked — the tour shows, the capture still succeeds.
+    }
+  }, `mergecrew:demo-tour-completed:${ORG_SLUG}`);
   const page = await context.newPage();
 
   try {
@@ -96,10 +111,10 @@ async function captureOne(
     // Breathing room for streaming UIs / SSE / fade-ins. Longer than the
     // old 600ms because `domcontentloaded` returns sooner than
     // `networkidle` did — give server-component hydration time to land.
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(route.settleMs ?? 1500);
 
     const file = join(outDir, `${route.name}.${theme}.${viewport}.png`);
-    const buf = await page.screenshot({ fullPage: true, type: 'png' });
+    const buf = await page.screenshot({ fullPage, type: 'png' });
     await writeFile(file, buf);
     return { ok: true, bytes: buf.byteLength, file };
   } finally {

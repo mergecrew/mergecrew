@@ -843,7 +843,7 @@ export const REVIEWER_AGENT_KIND = 'Reviewer';
  * Roster restoration kinds (#514, parent epic #513).
  *
  * The original product vision (see `packages/config-yaml/src/default.ts`
- * + `docs/00-product/01-vision.md`) drives a daily lifecycle through a
+ * + `docs/concepts.md`) drives a daily lifecycle through a
  * roster of specialized agents: Discovery surfaces what to work on,
  * PM scopes specs, Engineers implement, QA verifies, SRE deploys, then
  * a post-deploy fan-out reports. The Planner/Coder/Reviewer kinds above

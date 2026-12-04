@@ -27,4 +27,4 @@ assignees: ""
 
 ## Roadmap fit
 
-<!-- Does this fit V1 / V1.x / V2 / V3 from docs/04-roadmap.md, or is it new ground? -->
+<!-- Does this fit the direction in docs/roadmap.md, or is it new ground? -->

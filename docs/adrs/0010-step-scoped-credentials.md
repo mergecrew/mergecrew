@@ -34,7 +34,7 @@ We will give each dispatched step a short-lived credential signed by the orchest
 - GitHub tokens are limited to one repository and cannot change workflow files, so a token taken from a step can't widen its own reach.
 - The KMS key and the GitHub App key live in fewer processes: api, orchestrator and worker-cron hold the KMS key; api and orchestrator hold the App key.
 - Every issue of a secret is an API log line tied to a step.
-- The same generation binds the runner's writes about a step to its dispatch: a runner whose step was dispatched again can't change the step's status, output, totals or transcript, and the orchestrator ignores its reply (see [workflow engine § Crash & restart](../02-architecture/06-workflow-engine.md#crash--restart)).
+- The same generation binds the runner's writes about a step to its dispatch: a runner whose step was dispatched again can't change the step's status, output, totals or transcript, and the orchestrator ignores its reply (see [workflow engine § Crash & restart](../internals/architecture.md#workflow-engine)).
 
 **Bad.**
 
@@ -53,4 +53,4 @@ We will give each dispatched step a short-lived credential signed by the orchest
 ## Realized in
 
 - #1041: credential signing, the two API routes, the runner client (`apps/runner/src/step-credentials.ts`), the compose and preflight changes.
-- [Security § Secret handling](../02-architecture/11-security.md#secret-handling-byok-keys-project-secrets) and [VM deploy § 6](../03-infrastructure/19-vm-deploy.md#6-step-credentials-runner-without-the-kms-or-github-app-key) describe the result.
+- [Security § Secret handling](../internals/security.md) and [VM deploy § 6](../self-hosting.md#deploy-on-a-single-host) describe the result.

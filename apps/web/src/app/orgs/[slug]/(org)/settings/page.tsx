@@ -637,7 +637,7 @@ export default async function OrgSettingsPage({
               at ${defaultMonthlyCap.toFixed(0)}. When it is reached, new runs don&apos;t start
               and runs in progress stop before their next model call. It resets on the 1st.{' '}
               <a
-                href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/08-monthly-spend-cap.md"
+                href="https://github.com/mergecrew/mergecrew/blob/main/docs/guardrails.md#monthly-spend-limit"
                 className="text-accent underline-offset-[3px] hover:underline"
               >
                 Learn more
@@ -803,7 +803,7 @@ export default async function OrgSettingsPage({
               profile. Each tick costs a few dollars at typical profile pricing — off by default.
               Pair with a tight monthly spend cap while you&apos;re tuning thresholds.{' '}
               <a
-                href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/15-evals.md"
+                href="https://github.com/mergecrew/mergecrew/blob/main/docs/evals.md"
                 target="_blank"
                 rel="noreferrer"
                 className="text-accent underline-offset-[3px] hover:underline"
@@ -971,7 +971,7 @@ export default async function OrgSettingsPage({
                 <p className="m-0 text-[13.5px] text-ink-2">
                   Enrol a new agent or rotate existing tokens.{' '}
                   <a
-                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
+                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#bring-your-own-runner"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="underline decoration-dotted underline-offset-2 hover:text-ink"
@@ -1060,7 +1060,7 @@ export default async function OrgSettingsPage({
               the onboarding wizard loses people, how often runs complete. Off by default. No PII,
               no org or project names, no repo content — just the documented event fields.{' '}
               <a
-                href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/07-telemetry.md"
+                href="https://github.com/mergecrew/mergecrew/blob/main/docs/self-hosting.md#telemetry"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-accent underline-offset-[3px] hover:underline"

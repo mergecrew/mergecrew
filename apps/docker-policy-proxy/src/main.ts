@@ -2,7 +2,7 @@
  * Docker API policy proxy: sits between the runner and the path-filtering
  * Docker API proxy, and checks container creates and image pulls against
  * the sandbox policy. See ADR-0012 and
- * docs/03-infrastructure/37-runner-docker-sock-security.md.
+ * docs/runners.md#docker-api-proxy.
  */
 import { configFromEnv } from './config.js';
 import { createProxyServer, jsonLogger } from './proxy.js';

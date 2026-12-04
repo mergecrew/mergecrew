@@ -21,7 +21,7 @@ export type ChownLogger = Partial<Pick<SandboxLogger, 'info' | 'warn' | 'error'>
  * A non-root supervisor (docker-compose.prod.yml) runs its sandboxes as
  * its own uid, so the files it wrote already have the right owner and
  * this only reports files some other uid left behind. See
- * docs/03-infrastructure/22-runner-images.md.
+ * docs/runners.md#runner-workspace-images.
  */
 export async function chownWorkspaceForSandbox(
   workspacePath: string,
@@ -38,7 +38,7 @@ export async function chownWorkspaceForSandbox(
     if (code === 'EPERM' || code === 'EACCES') {
       logger?.warn?.(
         { workspacePath, code },
-        'cannot chown workspace to sandbox uid — supervisor lacks CAP_CHOWN. Sandbox writes may EACCES. See docs/03-infrastructure/22-runner-images.md.',
+        'cannot chown workspace to sandbox uid — supervisor lacks CAP_CHOWN. Sandbox writes may EACCES. See docs/runners.md#runner-workspace-images.',
       );
       return;
     }

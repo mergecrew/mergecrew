@@ -10,7 +10,7 @@
 //   - CloudWatch log group for task stdout/stderr.
 //
 // The supervisor (Helm-deployed or EC2-deployed) consumes the outputs
-// via RUNNER_FARGATE_* env vars (see docs/03-infrastructure/26-runner-fargate.md).
+// via RUNNER_FARGATE_* env vars (see docs/runners.md#fargate).
 
 terraform {
   required_version = ">= 1.5.0"

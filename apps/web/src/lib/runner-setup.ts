@@ -6,7 +6,7 @@
 
 /** The self-hosted runner guide (Compose, systemd, troubleshooting). */
 export const RUNNER_AGENT_DOC_URL =
-  'https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md';
+  'https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#bring-your-own-runner';
 
 /** Published for linux/amd64 and linux/arm64. */
 export const RUNNER_AGENT_IMAGE = 'ghcr.io/mergecrew/runner-agent:latest';

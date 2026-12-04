@@ -50,7 +50,7 @@ export function DryRunForm({
       )}
       <p className="m-0 text-[12px] text-muted">
         <a
-          href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/09-dry-run.md"
+          href="https://github.com/mergecrew/mergecrew/blob/main/docs/guardrails.md#dry-run"
           target="_blank"
           rel="noreferrer"
           className="text-accent underline-offset-[3px] hover:underline"

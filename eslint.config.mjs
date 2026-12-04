@@ -112,7 +112,7 @@ export default [
   //
   // Allowlist: extend `files` below — never add a project-wide ignore
   // for this rule. The architecture doc tracks the safe-list:
-  // docs/02-architecture/11-security.md § Raw SQL allowlist.
+  // docs/internals/data-model.md § Raw SQL allowlist.
   {
     files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
     ignores: [
@@ -126,7 +126,7 @@ export default [
         {
           selector: 'MemberExpression[property.name=/^\\$(queryRaw|executeRaw)/]',
           message:
-            'Raw Prisma SQL ($queryRaw, $executeRaw, $queryRawUnsafe, $executeRawUnsafe) is confined to packages/db/** so the cross-tenant-read gate via withTenant() holds. See docs/02-architecture/11-security.md § Raw SQL allowlist.',
+            'Raw Prisma SQL ($queryRaw, $executeRaw, $queryRawUnsafe, $executeRawUnsafe) is confined to packages/db/** so the cross-tenant-read gate via withTenant() holds. See docs/internals/data-model.md § Raw SQL allowlist.',
         },
       ],
     },

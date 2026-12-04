@@ -61,7 +61,7 @@ export interface DockerDriverOpts {
    * present (#573). The default `none` keeps containers offline;
    * operators provision a `mergecrew-egress` network with nftables
    * rules that ACCEPT traffic to allowlisted IPs and DROP everything
-   * else (see docs/03-infrastructure/23-runner-network-policy.md).
+   * else (see docs/runners.md#network-egress).
    * Operators set this via RUNNER_EGRESS_NETWORK without touching code.
    */
   egressNetwork?: string;
@@ -245,7 +245,7 @@ export class DockerDriver implements SandboxDriver {
     // recursive chown: it warns instead of failing when the supervisor
     // can't chown (files another uid left behind), so operators can
     // debug without staring at opaque EACCES errors inside the
-    // container. See docs/03-infrastructure/22-runner-images.md.
+    // container. See docs/runners.md#runner-workspace-images.
     await chownWorkspaceForSandbox(opts.workspacePath, this.logger).catch(() => {});
     const image = opts.image ?? this.defaultImage;
     assertValidImageRef(image);

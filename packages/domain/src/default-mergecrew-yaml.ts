@@ -117,7 +117,7 @@ agents:
   # reviewer becomes a specialist reviewer: it runs after the reviewer
   # approves, its request_changes goes back to the coder under the same
   # REVIEW_LOOP_CAP, and the PR is marked ready only once every applicable
-  # reviewer approved. See docs/03-infrastructure/18-multi-agent.md.
+  # reviewer approved. See docs/concepts.md#agents-and-roles.
   #
   #   security-reviewer:
   #     kind: Reviewer
