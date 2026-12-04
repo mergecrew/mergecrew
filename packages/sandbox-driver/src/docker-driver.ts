@@ -614,7 +614,13 @@ export class DockerDriver implements SandboxDriver {
     }
     // Sandboxes this process is using right now are never candidates.
     names = names.filter((n) => !this.workspaces.has(n));
-    if (names.length === 0) return empty;
+    if (names.length === 0) {
+      this.logger?.info(
+        { event: 'runner.orphan_sweep', candidates: 0, removed: 0, skippedRecent: 0 },
+        'orphan sweep complete',
+      );
+      return empty;
+    }
 
     const inspected: InspectedContainer[] = [];
     for (let i = 0; i < names.length; i += INSPECT_BATCH) {
