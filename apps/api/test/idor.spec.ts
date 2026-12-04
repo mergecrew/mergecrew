@@ -125,7 +125,7 @@ describe('changeset decisions + approvals are bound to the URL project', () => {
       timelineEvent: table([]),
       decision: table([]),
     };
-    const svc = new ChangesetService(fakePrisma(tx), tenantA(), queue, elSvc);
+    const svc = new ChangesetService(fakePrisma(tx), tenantA(), elSvc);
     await expect(svc.decide('cs-demo', 'promote', undefined, 'web')).rejects.toBeInstanceOf(NotFoundError);
     await expect(svc.rollback('cs-demo', 'web')).rejects.toBeInstanceOf(NotFoundError);
     expect(tx.decision.create).not.toHaveBeenCalled();

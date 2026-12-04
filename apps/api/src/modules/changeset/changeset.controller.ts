@@ -36,6 +36,10 @@ export class ChangesetController {
     return this.cs.getDiff(csId, projectSlug);
   }
 
+  /**
+   * Record a decision. `promote` and `defer` don't change status (Build
+   * release ships); `rollback` runs the one-click rollback, admin only.
+   */
   @Post('changesets/:csId/decisions')
   @RequireRole('operator')
   async decide(
@@ -91,6 +95,7 @@ export class ChangesetController {
     return this.cs.digestFor(projectSlug, date);
   }
 
+  /** Records a promote decision per changeset; ships nothing. */
   @Post('digest/:date/group-promote')
   @RequireRole('operator')
   async groupPromote(

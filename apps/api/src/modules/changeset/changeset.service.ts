@@ -1,5 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { NotFoundError, GateRequiredError, ValidationError, matchPathRule, type DecisionKind } from '@mergecrew/domain';
+import {
+  NotFoundError,
+  ForbiddenError,
+  GateRequiredError,
+  ValidationError,
+  matchPathRule,
+  type DecisionKind,
+} from '@mergecrew/domain';
 import {
   getGitHubAppCredentials,
   type PullRequestDetail,
@@ -10,7 +17,6 @@ import { effectiveBaseBranch } from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
-import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import {
   buildTimeline,
@@ -77,7 +83,6 @@ export class ChangesetService {
   constructor(
     private prisma: PrismaService,
     private tenant: TenantContextService,
-    private queue: QueueService,
     private elSvc: EventlogService,
   ) {}
 
@@ -510,6 +515,19 @@ export class ChangesetService {
     };
   }
 
+  /**
+   * Record a person's decision on a changeset (the Digests page and the
+   * API). Nothing ships from here:
+   *
+   *   - `promote` records an approval only. Production changes go out
+   *     through Build release (PromoteService), which is what marks a
+   *     changeset `promoted`, so the status stays put and the change
+   *     stays in Ready to promote.
+   *   - `defer` records the decision only, for the same reason.
+   *   - `rollback` runs the real rollback (admin only, changeset must be
+   *     `promoted`): it opens the revert PR, marks it `rolled_back` and
+   *     emits CHANGESET_ROLLED_BACK, then records the decision.
+   */
   async decide(csId: string, kind: DecisionKind, comment?: string, projectSlug?: string) {
     const t = this.tenant.require();
     const cs = await this.findScoped(csId, projectSlug);
@@ -517,6 +535,13 @@ export class ChangesetService {
     // Hard product invariant: production promote requires operator+.
     if (kind === 'promote' && t.role !== 'owner' && t.role !== 'admin' && t.role !== 'operator') {
       throw new GateRequiredError('production_promote', 'operator');
+    }
+    // Same rule as POST .../rollback.
+    if (kind === 'rollback' && t.role !== 'owner' && t.role !== 'admin') {
+      throw new ForbiddenError('rollback requires the admin role');
+    }
+    if (kind === 'rollback') {
+      await this.rollback(csId, projectSlug);
     }
 
     const decision = await this.prisma.withTenant(t.organizationId, (tx) =>
@@ -531,44 +556,18 @@ export class ChangesetService {
       }),
     );
 
-    await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.changeset.update({
-        where: { id: csId, organizationId: t.organizationId },
-        data: {
-          status: kind === 'promote' ? 'promoted' : kind === 'rollback' ? 'rolled_back' : 'deferred',
-          updatedAt: new Date(),
-        },
-      }),
-    );
-
-    if (kind === 'promote') {
-      await this.queue.get('orchestrator.dispatch').add(
-        'promote',
-        { changesetId: csId, organizationId: t.organizationId, userId: t.userId },
-        { removeOnComplete: 1000 },
-      );
-    } else if (kind === 'rollback') {
-      await this.queue.get('orchestrator.dispatch').add(
-        'rollback',
-        { changesetId: csId, organizationId: t.organizationId, userId: t.userId },
-        { removeOnComplete: 1000 },
-      );
+    // rollback() already emitted CHANGESET_ROLLED_BACK.
+    if (kind !== 'rollback') {
+      await this.elSvc.eventlog.emit({
+        organizationId: t.organizationId,
+        projectId: cs.projectId,
+        dailyRunId: cs.dailyRunId,
+        changesetId: csId,
+        type: 'AGENT_DECISION',
+        actor: { kind: 'user', id: t.userId },
+        payload: { kind, comment: comment ?? null, decisionId: decision.id },
+      });
     }
-
-    await this.elSvc.eventlog.emit({
-      organizationId: t.organizationId,
-      projectId: cs.projectId,
-      dailyRunId: cs.dailyRunId,
-      changesetId: csId,
-      type:
-        kind === 'promote'
-          ? 'CHANGESET_PROMOTED'
-          : kind === 'rollback'
-            ? 'CHANGESET_ROLLED_BACK'
-            : 'AGENT_DECISION',
-      actor: { kind: 'user', id: t.userId },
-      payload: { kind, comment: comment ?? null, decisionId: decision.id },
-    });
 
     return decision;
   }
@@ -855,6 +854,10 @@ export class ChangesetService {
     return rows;
   }
 
+  /**
+   * Record a promote approval for several changesets. Like `decide`, it
+   * ships nothing; Build release does.
+   */
   async groupPromote(projectSlug: string, dateISO: string, ids: string[]) {
     const t = this.tenant.require();
     const project = await this.prisma.withTenant(t.organizationId, (tx) =>
@@ -865,11 +868,6 @@ export class ChangesetService {
     for (const id of ids) {
       decisions.push(await this.decide(id, 'promote', undefined, projectSlug));
     }
-    await this.queue.get('orchestrator.dispatch').add(
-      'group_promote',
-      { projectId: project.id, organizationId: t.organizationId, ids },
-      { removeOnComplete: 1000 },
-    );
     return { decisions, dateISO };
   }
 }

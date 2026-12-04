@@ -1,5 +1,4 @@
 import type { Logger } from 'pino';
-import type { Queue } from 'bullmq';
 import { withSystem, withTenant } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
 import { SlackClient } from '@mergecrew/adapters-comms';
@@ -37,7 +36,6 @@ export function parseDigestActionValue(value: string | undefined): { action: Dig
 interface InteractivityDeps {
   logger: Logger;
   eventlog: Eventlog;
-  dispatchQueue: Queue;
 }
 
 export async function handleSlackInteractivity(payload: unknown, deps: InteractivityDeps): Promise<void> {
@@ -75,7 +73,7 @@ export async function handleSlackInteractivity(payload: unknown, deps: Interacti
         deps,
       });
       if (ev.response_url) {
-        await postReplace(ev.response_url, `:white_check_mark: ${capitalize(parsed.action)} recorded for \`${parsed.changesetId}\`.`);
+        await postReplace(ev.response_url, digestDecisionReply(parsed.action, parsed.changesetId));
       }
     } catch (err) {
       const msg = (err as Error)?.message ?? String(err);
@@ -107,6 +105,17 @@ async function resolveUserFromSlack(
 
   const user = await withSystem((tx) => tx.user.findFirst({ where: { email } }));
   return user?.id ?? null;
+}
+
+/** What the Slack message says once a digest button was handled. */
+export function digestDecisionReply(action: DigestAction, changesetId: string): string {
+  if (action === 'rollback') {
+    return `Roll back \`${changesetId}\` from its changeset page in Mergecrew.`;
+  }
+  if (action === 'promote') {
+    return `:white_check_mark: Approval recorded for \`${changesetId}\`. Nothing ships until someone runs Build release in Mergecrew.`;
+  }
+  return `:white_check_mark: Defer recorded for \`${changesetId}\`. It stays in Ready to promote.`;
 }
 
 /**
@@ -158,11 +167,21 @@ export async function applyDigestDecision(args: ApplyArgs): Promise<void> {
     throw new Error('This is a read-only demo project.');
   }
 
+  // Slack can't open a revert pull request. Digests only list changes
+  // that haven't shipped anyway; older messages still carry the button.
+  if (action === 'rollback') {
+    throw new Error(
+      'roll back from the changeset page in Mergecrew, which opens the revert pull request',
+    );
+  }
+
   const cs = await withTenant(organizationId, (tx) =>
     tx.changeset.findFirst({ where: { id: changesetId, organizationId } }),
   );
   if (!cs) throw new Error('changeset not found');
 
+  // Approve and Defer record a decision only. Status is left alone so the
+  // change stays in Ready to promote; Build release is what ships it.
   const decision = await withTenant(organizationId, (tx) =>
     tx.decision.create({
       data: {
@@ -175,35 +194,12 @@ export async function applyDigestDecision(args: ApplyArgs): Promise<void> {
     }),
   );
 
-  await withTenant(organizationId, (tx) =>
-    tx.changeset.update({
-      where: { id: changesetId },
-      data: {
-        status: action === 'promote' ? 'promoted' : action === 'rollback' ? 'rolled_back' : 'deferred',
-        updatedAt: new Date(),
-      },
-    }),
-  );
-
-  if (action === 'promote' || action === 'rollback') {
-    await deps.dispatchQueue.add(
-      action,
-      { changesetId, organizationId, userId, projectId: cs.projectId },
-      { removeOnComplete: 1000 },
-    );
-  }
-
   await deps.eventlog.emit({
     organizationId,
     projectId: cs.projectId,
     dailyRunId: cs.dailyRunId,
     changesetId,
-    type:
-      action === 'promote'
-        ? 'CHANGESET_PROMOTED'
-        : action === 'rollback'
-          ? 'CHANGESET_ROLLED_BACK'
-          : 'AGENT_DECISION',
+    type: 'AGENT_DECISION',
     actor: { kind: 'user', id: userId },
     payload: { kind: action, source: 'slack', decisionId: decision.id },
   });

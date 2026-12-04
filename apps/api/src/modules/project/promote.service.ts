@@ -9,10 +9,21 @@ import { NotFoundError, ValidationError, interpolateTagPattern } from '@mergecre
 import { PrismaService } from '../../common/prisma.service.js';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
+import { EventlogService } from '../../common/eventlog.service.js';
 
 interface ApprovedChangeset {
   id: string;
   prNumber: number;
+}
+
+/**
+ * A changeset a completed run already shipped, or that was rolled back,
+ * can't go into another release: re-releasing it would flip a rolled-back
+ * row back to `promoted`. The digest never offers these; this guards
+ * direct API calls.
+ */
+export function alreadyShipped(row: { status: string; lastPromoteRunId: string | null }): boolean {
+  return row.lastPromoteRunId != null || row.status === 'promoted' || row.status === 'rolled_back';
 }
 
 /**
@@ -33,6 +44,11 @@ interface ApprovedChangeset {
  * returns. Re-running with the same approved list (after the user
  * fixes the merge upstream) restarts from a fresh branch.
  *
+ * Only a completed run changes changeset status: each included
+ * changeset becomes `promoted` (shown as Shipped, which is what offers
+ * Roll back), gets `lastPromoteRunId`, and emits `CHANGESET_PROMOTED`.
+ * Conflicted and failed runs leave them in Ready to promote.
+ *
  * v1 is synchronous: cherry-pick of a few commits takes milliseconds.
  * If we ever need to promote dozens at a time, this becomes
  * BullMQ-backed and the endpoint returns the PromoteRun id immediately.
@@ -44,6 +60,7 @@ export class PromoteService {
   constructor(
     private prisma: PrismaService,
     private tenant: TenantContextService,
+    private elSvc: EventlogService,
   ) {}
 
   /**
@@ -198,12 +215,18 @@ export class PromoteService {
           projectId: project.id,
           droppedAt: null,
         },
-        select: { id: true, prNumber: true },
+        select: { id: true, prNumber: true, status: true, lastPromoteRunId: true },
       }),
     );
     if (rows.length !== approvedChangesetIds.length) {
       throw new ValidationError(
         'invalid_changesets: one or more changesets are unknown, belong to a different project, or have been dropped',
+      );
+    }
+    const shipped = rows.find(alreadyShipped);
+    if (shipped) {
+      throw new ValidationError(
+        `already_promoted: ${shipped.id} was already released or rolled back`,
       );
     }
     const missingPr = rows.find((r) => r.prNumber == null);
@@ -357,13 +380,15 @@ export class PromoteService {
         });
       }
 
-      // Stamp lastPromoteRunId on each shipped changeset so the digest
-      // can render "shipped in <runId>" and exclude them next cycle.
-      await this.prisma.withTenant(t.organizationId, (tx) =>
-        tx.changeset.updateMany({
-          where: { id: { in: prDetails.map((d) => d.id) }, projectId: project.id },
-          data: { lastPromoteRunId: run.id, updatedAt: new Date() },
-        }),
+      await this.markShipped(
+        project.id,
+        project.organizationId,
+        run.id,
+        prDetails.map((d) => d.id),
+        {
+          strategyKind: strategy.kind,
+          releaseRef: newBranch,
+        },
       );
 
       return this.finishRun(run.id, {
@@ -448,11 +473,50 @@ export class PromoteService {
   }
 
   /**
+   * Record that a completed run shipped these changesets: status
+   * `promoted` (so the detail page offers Roll back), `lastPromoteRunId`
+   * (so Ready to promote drops them and Drop refuses them), and one
+   * `CHANGESET_PROMOTED` event each for the changeset timeline. This is
+   * the only place Build release changes changeset status.
+   */
+  private async markShipped(
+    projectId: string,
+    organizationId: string,
+    runId: string,
+    changesetIds: string[],
+    payload: { strategyKind: string; releaseRef: string | null },
+  ): Promise<void> {
+    const t = this.tenant.require();
+    const rows = await this.prisma.withTenant(t.organizationId, async (tx) => {
+      await tx.changeset.updateMany({
+        where: { id: { in: changesetIds }, projectId },
+        data: { status: 'promoted', lastPromoteRunId: runId, updatedAt: new Date() },
+      });
+      return tx.changeset.findMany({
+        where: { id: { in: changesetIds }, projectId },
+        select: { id: true, dailyRunId: true },
+      });
+    });
+    for (const r of rows) {
+      await this.elSvc.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: r.dailyRunId,
+        changesetId: r.id,
+        type: 'CHANGESET_PROMOTED',
+        actor: { kind: 'user', id: t.userId },
+        payload: { changesetId: r.id, promoteRunId: runId, ...payload },
+      });
+    }
+  }
+
+  /**
    * single_env path (#478): no cherry-pick, no push, no dispatch.
-   * Create a completed PromoteRun, stamp lastPromoteRunId on the
-   * approved changesets so they leave the digest, emit an audit log
-   * entry per accepted changeset. The digest UI renames the CTA to
-   * "Mark reviewed" for this kind so the verb matches reality.
+   * Create a completed PromoteRun and mark the approved changesets
+   * shipped (with one environment, merged already means live), and
+   * write an audit log entry per accepted changeset. The digest UI
+   * renames the CTA to "Mark reviewed" for this kind so the verb
+   * matches reality.
    */
   private async acceptReviewed(
     projectId: string,
@@ -470,12 +534,18 @@ export class PromoteService {
           projectId,
           droppedAt: null,
         },
-        select: { id: true },
+        select: { id: true, status: true, lastPromoteRunId: true },
       }),
     );
     if (rows.length !== approvedChangesetIds.length) {
       throw new ValidationError(
         'invalid_changesets: one or more changesets are unknown or already dropped',
+      );
+    }
+    const shipped = rows.find(alreadyShipped);
+    if (shipped) {
+      throw new ValidationError(
+        `already_promoted: ${shipped.id} was already reviewed or rolled back`,
       );
     }
 
@@ -492,11 +562,15 @@ export class PromoteService {
       }),
     );
 
-    await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.changeset.updateMany({
-        where: { id: { in: rows.map((r) => r.id) }, projectId },
-        data: { lastPromoteRunId: run.id, updatedAt: new Date() },
-      }),
+    await this.markShipped(
+      projectId,
+      organizationId,
+      run.id,
+      rows.map((r) => r.id),
+      {
+        strategyKind: 'single_env',
+        releaseRef: null,
+      },
     );
 
     // Audit-log entry per accepted changeset. Free-form metadata keeps

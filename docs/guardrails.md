@@ -11,7 +11,7 @@ Guardrails limit what agents can spend and change, and let you stop them quickly
 | [Dry run](#dry-run)                         | Project         | Project settings → Dry run         | Off                                  |
 | [Blast-radius limits](#blast-radius-limits) | Project         | Project settings → Blast radius    | 25 files, 1000 lines, secrets denied |
 | [Risk-score gate](#risk-score-gate)         | Project         | Project settings → Risk score      | Threshold 50                         |
-| [Rollback](#rollback)                       | Changeset       | Changeset page                     | Admins only                          |
+| [Rollback](#rollback)                       | Changeset       | Changeset page, Digests page       | Admins only                          |
 | [Anomaly digest](#anomaly-digest)           | Project         | Account → Daily digest email       | Off                                  |
 
 Some protections don't depend on any setting. Agents can never write or commit secrets such as `.env` files, keys and credential files. An agent's change to CI config, Dockerfiles, infrastructure code, migrations, or auth or billing code pauses the run until someone approves it in the Inbox. Agents can't deploy to production at all (see [Concepts](concepts.md#the-digest-and-the-human-gate)).
@@ -165,7 +165,7 @@ If the same kind of change keeps getting flagged, check the breakdown. Lots of f
 
 Rollback undoes a shipped change by opening a revert pull request.
 
-**Where:** the **Roll back** button on a changeset's page. Only admins see it, and only on a changeset marked **Shipped** whose pull request was merged. Shipped means it was promoted from the Digests page or by an auto-promote rule. Changes released with Build release keep the Merged status, so to undo one of those, revert its pull request on GitHub. Project settings → Recent rollbacks lists the last three.
+**Where:** the **Roll back** button on a changeset's page, also shown on the Digests page. Only admins see it, and only on a changeset marked **Shipped** whose pull request was merged. Shipped means a Build release (or Mark reviewed) run that included it completed, or an auto-promote rule matched it. Project settings → Recent rollbacks lists the last three.
 
 **What happens:**
 

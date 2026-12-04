@@ -341,18 +341,21 @@ export default async function ProjectOverview({
         )}
 
         {!isDemo && promotionConfigured && digest && (
-          <PromoteDigest
-            orgSlug={slug}
-            projectSlug={projectSlug}
-            changesets={digest.changesets}
-            latestRun={digest.latestRun}
-            strategyKind={digest.strategy?.kind ?? null}
-            basePrBranch={
-              project.connectedRepo?.basePrBranch?.trim() ||
-              project.connectedRepo?.defaultBranch ||
-              null
-            }
-          />
+          // Anchor for the Digests page's Promote link.
+          <div id="ready-to-promote" className="scroll-mt-4">
+            <PromoteDigest
+              orgSlug={slug}
+              projectSlug={projectSlug}
+              changesets={digest.changesets}
+              latestRun={digest.latestRun}
+              strategyKind={digest.strategy?.kind ?? null}
+              basePrBranch={
+                project.connectedRepo?.basePrBranch?.trim() ||
+                project.connectedRepo?.defaultBranch ||
+                null
+              }
+            />
+          </div>
         )}
 
         {!isDemo && !promotionConfigured && (

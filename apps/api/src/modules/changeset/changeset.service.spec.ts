@@ -14,7 +14,6 @@ jest.mock('../../common/github-providers', () => ({ githubProviderForOrg: jest.f
 import { getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import { ChangesetService } from './changeset.service';
 import type { EventlogService } from '../../common/eventlog.service';
-import type { QueueService } from '../../common/queue.service';
 import { ORG_A, fakePrisma, fakeTenant, matches } from '../../../test/helpers';
 
 // The changeset list + detail pages link to the GitHub PR (and any revert
@@ -155,7 +154,6 @@ function setup(opts: { steps?: typeof STEPS; intents?: boolean } = {}) {
   const svc = new ChangesetService(
     fakePrisma(tx),
     fakeTenant({ organizationId: ORG_A, role: 'viewer' }),
-    {} as unknown as QueueService,
     {} as unknown as EventlogService,
   );
   return { svc, tx };

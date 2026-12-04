@@ -33,6 +33,7 @@ function outputFormat(kind: ParsedOutputAgentKind): string {
 
 export const DEFAULT_MERGECREW_YAML = `version: 1
 lifecycle:
+  # transitions[].when and .gate are saved but not evaluated by runs yet.
   workflows:
     - id: discovery
       description: |
@@ -89,6 +90,9 @@ lifecycle:
       agents: [observation, design_reviewer, bug_triage, doc_writer]
       out: []
   human_gates:
+    # Not applied: production is always a person's call. Changes reach
+    # production only through Build release (operator or above), and
+    # agents can't use the production deploy tool.
     production_promote: require-approval
     # Built-in path rules always apply: agents can never write env files,
     # keys or credentials, and need a human approval to change CI,
