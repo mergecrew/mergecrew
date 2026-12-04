@@ -187,7 +187,10 @@ export default async function RunnerProfilePage({
 
   const [profile, concurrency, apiUrl] = await Promise.all([
     api<ProfileResponse>(`/v1/orgs/${slug}/runner-profile`, { session }),
-    api<{ orgConcurrencyCap: number }>(`/v1/orgs/${slug}/concurrency-cap`, { session }),
+    api<{ orgConcurrencyCap: number; effectiveCap: number; maxCap: number | null }>(
+      `/v1/orgs/${slug}/concurrency-cap`,
+      { session },
+    ),
     publicBaseUrl(),
   ]);
 
@@ -231,10 +234,19 @@ export default async function RunnerProfilePage({
       <Card>
         <h2 className="font-medium">Concurrency cap</h2>
         <p className="mt-1 text-sm text-zinc-500">
-          Max concurrent agent steps the orchestrator will dispatch for this org.
-          Enforced upstream of every queue (instance, agent, fargate-byo) — the{' '}
-          <code>(N+1)</code>-th step is deferred rather than queued. Set to{' '}
-          <code>0</code> for unlimited.
+          Max concurrent agent steps the orchestrator will dispatch for this org. Enforced upstream
+          of every queue (instance, agent, fargate-byo) — the <code>(N+1)</code>-th step is deferred
+          rather than queued.{' '}
+          {concurrency.maxCap === null ? (
+            <>
+              Set to <code>0</code> for unlimited.
+            </>
+          ) : (
+            <>
+              This deployment allows at most <code>{concurrency.maxCap}</code>; <code>0</code> uses
+              that limit.
+            </>
+          )}
         </p>
         {canEdit ? (
           <form action={updateConcurrencyCapAction} className="mt-3 flex items-center gap-2 text-sm">
@@ -243,7 +255,7 @@ export default async function RunnerProfilePage({
               type="number"
               name="orgConcurrencyCap"
               min={0}
-              max={100}
+              max={concurrency.maxCap ?? 100}
               defaultValue={concurrency.orgConcurrencyCap}
               className="w-20 rounded border px-2 py-1 dark:bg-zinc-900 dark:border-zinc-700"
             />
@@ -253,8 +265,9 @@ export default async function RunnerProfilePage({
           </form>
         ) : (
           <p className="mt-2 text-sm">
-            <strong>{concurrency.orgConcurrencyCap}</strong>
-            {concurrency.orgConcurrencyCap === 0 ? ' (unlimited)' : null}
+            <strong>
+              {concurrency.effectiveCap === 0 ? 'unlimited' : concurrency.effectiveCap}
+            </strong>
           </p>
         )}
       </Card>

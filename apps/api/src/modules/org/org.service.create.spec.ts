@@ -13,7 +13,7 @@ function makeService(opts: { taken?: string[]; raceOn?: string } = {}) {
         return { id: 'org-1', ...data };
       },
     },
-    membership: { create: async () => ({}) },
+    membership: { create: async () => ({}), count: async () => 0 },
     runnerProfile: { create: async () => ({}) },
   };
   const prisma = { withSystem: async (fn: (db: any) => Promise<unknown>) => fn(tx) } as any;

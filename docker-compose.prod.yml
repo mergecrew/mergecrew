@@ -210,6 +210,17 @@ services:
       # Optional root for runner-agent op signatures; derived from
       # JWT_SECRET when unset.
       RUNNER_AGENT_OPS_SIGNING_KEY:
+      # Bring-your-own runner limits and tenant limits (all optional;
+      # see .env.example for defaults).
+      RUNNER_REMOTE_STEP_MAX_MS:
+      RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC:
+      RUNNER_AGENT_MAX_LONG_POLLS_PER_ORG:
+      REDIS_BLOCKING_POOL_MAX:
+      ORG_CONCURRENCY_CAP_MAX:
+      MAX_ORGS_PER_USER:
+      ORG_CREATE_PER_HOUR:
+      RUN_NOW_PER_ORG_PER_MIN:
+      RUN_NOW_PER_USER_PER_MIN:
       MERGECREW_ALLOW_INSECURE_DEFAULTS:
       MERGECREW_DEV_AUTO_LOGIN:
       MERGECREW_PUBLIC_API_BASE_URL:
@@ -261,6 +272,7 @@ services:
       DIGEST_EMAIL_ENABLED:
       REVIEW_LOOP_CAP:
       ORG_CAP_DEFERRAL_MS:
+      ORG_CONCURRENCY_CAP_MAX:
       ORCHESTRATOR_HEARTBEAT_MAX_ATTEMPTS:
       ORCHESTRATOR_HEARTBEAT_STALE_AFTER_MS:
       ORCHESTRATOR_HEARTBEAT_SWEEPER_INTERVAL_MS:
@@ -342,6 +354,12 @@ services:
       # container's cgroup, so these bound what one project can reserve.
       RUNNER_SANDBOX_MAX_CPU:
       RUNNER_SANDBOX_MAX_MEMORY:
+      # Per-org fairness and limits for bring-your-own runner steps.
+      RUNNER_MAX_SLOTS_PER_ORG:
+      RUNNER_MAX_BYO_SLOTS:
+      RUNNER_SLOT_RETRY_MS:
+      RUNNER_REMOTE_STEP_MAX_MS:
+      RUNNER_AGENT_EXCHANGE_CODE_TTL_MS:
       RUNNER_CACHE_ROOT:
       RUNNER_DEFAULT_IMAGE:
       RUNNER_OCI_RUNTIME:

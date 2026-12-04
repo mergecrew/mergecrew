@@ -1,4 +1,4 @@
-import { Worker, Queue, type Job } from 'bullmq';
+import { DelayedError, Worker, Queue, type Job } from 'bullmq';
 import IORedis from 'ioredis';
 import pino from 'pino';
 import {
@@ -24,7 +24,14 @@ import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
 import { isTrustedOrgId } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
-import { clearDispatchToken, registerDispatchToken, revokeStepAgent } from './agent-tokens.js';
+import {
+  clearDispatchToken,
+  registerDispatchToken,
+  remoteStepMaxMs,
+  revokeStepAgent,
+} from './agent-tokens.js';
+import { OrgSlots, orgSlotLimits } from './org-slots.js';
+import { withStepDeadline } from './cancellation.js';
 import { imageVariantError } from './image-variant.js';
 import { sandboxLimitsFromEnv, type SandboxLimits } from './runner-config.js';
 
@@ -68,6 +75,10 @@ const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
 const replyQueue = new Queue('orchestrator.step-reply', { connection: conn });
 
 const concurrency = Number(process.env.RUNNER_CONCURRENCY ?? 4);
+// Per-org fairness for steps on bring-your-own runners (see org-slots.ts).
+const slotLimits = orgSlotLimits(concurrency);
+const orgSlots = new OrgSlots(slotLimits);
+const SLOT_RETRY_MS = Number(process.env.RUNNER_SLOT_RETRY_MS ?? 5_000);
 
 // Build the sandbox driver once at supervisor startup. Today the default
 // (`process`) preserves the v0 execa-on-host behavior; once #557 lands an
@@ -190,7 +201,12 @@ async function handleStepJob(data: RunnerStepJob) {
       executor: isRemoteAgent ? 'agent' : executor,
       eventlog,
       logger,
-      cancellation,
+      // Steps on bring-your-own runners get a wall-clock budget
+      // (RUNNER_REMOTE_STEP_MAX_MS); past it the step is aborted like a
+      // cancellation and its slot freed.
+      cancellation: isRemoteAgent
+        ? withStepDeadline(cancellation, remoteStepMaxMs())
+        : cancellation,
       driver,
     });
     await replyQueue.add('reply', { ...data, outcome }, { removeOnComplete: 1000 });
@@ -373,9 +389,41 @@ function buildAgentDriverForStep(stepId: string, dispatchToken: string): HttpSan
 }
 
 // Consumes the V2.af `instance_builtin` profile queue (ADR-0005).
+/**
+ * Runs a step job, or puts it back with a short delay when it is a BYO
+ * step and its org (or all BYO steps together) is at its slot limit, so
+ * other orgs' steps take the slot meanwhile. Moving to delayed doesn't
+ * use up an attempt.
+ */
+async function processStepJob(job: Job, token: string | undefined) {
+  const data = job.data as RunnerStepJob;
+  const executor = data.executor ?? 'local';
+  if (executor === 'local') return handleStepJob(data);
+  const release = orgSlots.tryAcquire(data.organizationId);
+  if (!release) {
+    const delay = SLOT_RETRY_MS + Math.floor(Math.random() * 1_000);
+    logger.info(
+      {
+        stepId: data.stepId,
+        organizationId: data.organizationId,
+        held: orgSlots.held(data.organizationId),
+        delay,
+      },
+      'org-slots: BYO step slot limit reached; retrying shortly',
+    );
+    await job.moveToDelayed(Date.now() + delay, token);
+    throw new DelayedError();
+  }
+  try {
+    return await handleStepJob(data);
+  } finally {
+    release();
+  }
+}
+
 const worker = new Worker(
   'runner.step.instance',
-  async (job: Job) => handleStepJob(job.data as RunnerStepJob),
+  async (job: Job, token?: string) => processStepJob(job, token),
   { connection: conn, concurrency, autorun: true },
 );
 
@@ -385,12 +433,12 @@ const worker = new Worker(
 // confirming no production queues retain backlog under this name.
 const legacyWorker = new Worker(
   'runner.step',
-  async (job: Job) => {
+  async (job: Job, token?: string) => {
     logger.warn(
       { stepId: (job.data as RunnerStepJob)?.stepId },
       'runner.step legacy queue job picked up — upgrading deployment? Remove the bridge worker after one release.',
     );
-    return handleStepJob(job.data as RunnerStepJob);
+    return processStepJob(job, token);
   },
   { connection: conn, concurrency, autorun: true },
 );
@@ -453,7 +501,7 @@ driverPromise
         ),
       );
     }
-    logger.info({ concurrency, sandboxDriver: d.name }, 'runner started');
+    logger.info({ concurrency, slotLimits, sandboxDriver: d.name }, 'runner started');
   })
   .catch((err) => {
     logger.error({ err: err?.message ?? err }, 'sandbox driver init failed; exiting');

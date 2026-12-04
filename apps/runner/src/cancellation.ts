@@ -55,3 +55,47 @@ export class CancellationCoordinator {
     return n;
   }
 }
+
+/**
+ * A coordinator that also aborts each step it registers once `ms` have
+ * passed: the wall-clock budget for steps on bring-your-own runners.
+ * Run-cancel messages still go through `base`.
+ */
+export function withStepDeadline(
+  base: CancellationCoordinator,
+  ms: number,
+): CancellationCoordinator {
+  return new StepDeadlineCoordinator(base, ms);
+}
+
+class StepDeadlineCoordinator extends CancellationCoordinator {
+  constructor(
+    private readonly base: CancellationCoordinator,
+    private readonly ms: number,
+  ) {
+    super();
+  }
+
+  override register(runId: string, controller: AbortController): () => void {
+    const unregister = this.base.register(runId, controller);
+    const minutes = Math.round(this.ms / 60_000);
+    const timer = setTimeout(() => {
+      try {
+        controller.abort(
+          new Error(`step exceeded the ${minutes}-minute limit for bring-your-own runners`),
+        );
+      } catch {
+        // Already aborted.
+      }
+    }, this.ms);
+    timer.unref?.();
+    return () => {
+      clearTimeout(timer);
+      unregister();
+    };
+  }
+
+  override cancelRun(runId: string, reason?: string): number {
+    return this.base.cancelRun(runId, reason);
+  }
+}

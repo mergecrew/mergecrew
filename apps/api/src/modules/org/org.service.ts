@@ -3,9 +3,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   ConflictError,
   ForbiddenError,
+  MergecrewError,
   NotFoundError,
   ValidationError,
+  effectiveOrgConcurrencyCap,
+  maxOrgsPerUser,
   normalizeSlug,
+  orgConcurrencyCapMax,
+  orgCreatesPerHour,
   slugProblem,
   type OrgRole,
 } from '@mergecrew/domain';
@@ -123,6 +128,7 @@ export class OrgService {
     slug: string,
     opts: { includeDemo?: boolean } = {},
   ) {
+    await this.assertCanCreateOrg(userId);
     const trimmedName = typeof name === 'string' ? name.trim() : '';
     if (!trimmedName) throw new ValidationError('Enter an organization name.', { field: 'name' });
     const slugged = normalizeSlug(typeof slug === 'string' ? slug : '');
@@ -184,6 +190,42 @@ export class OrgService {
     // affect the create return path.
     void this.telemetry.emit(org.id, 'org.created', {});
     return { id: org.id, slug: org.slug, name: org.name, role: 'owner' as const };
+  }
+
+  /**
+   * Per-user limits on org creation: at most `maxOrgsPerUser()` owned
+   * orgs (403 ORG_LIMIT_REACHED) and `orgCreatesPerHour()` new ones per
+   * hour (429 RATE_LIMITED). Ownership is counted, so being invited into
+   * other orgs doesn't use up the allowance.
+   */
+  private async assertCanCreateOrg(userId: string): Promise<void> {
+    const max = maxOrgsPerUser();
+    const owned = await this.prisma.withSystem((tx) =>
+      tx.membership.count({
+        where: { userId, role: 'owner', organization: { deletedAt: null } },
+      }),
+    );
+    if (owned >= max) {
+      throw new MergecrewError(
+        'ORG_LIMIT_REACHED',
+        `You already own ${owned} organizations, the most allowed per account (${max}).`,
+        { max },
+        403,
+      );
+    }
+    const perHour = orgCreatesPerHour();
+    const since = new Date(Date.now() - 60 * 60_000);
+    const recent = await this.prisma.withSystem((tx) =>
+      tx.membership.count({ where: { userId, role: 'owner', createdAt: { gt: since } } }),
+    );
+    if (recent >= perHour) {
+      throw new MergecrewError(
+        'RATE_LIMITED',
+        `Too many new organizations in the last hour (limit ${perHour}). Try again later.`,
+        { retryAfterMs: 60 * 60_000 },
+        429,
+      );
+    }
   }
 
   /**
@@ -676,10 +718,43 @@ export class OrgService {
     return { enabled, installId };
   }
 
+  /**
+   * The org's stored concurrency cap, what the orchestrator enforces,
+   * and the ceiling for this org (null when the org is trusted and has
+   * none). For untrusted orgs 0 means "the ceiling", never unlimited.
+   */
+  async getConcurrencyCap() {
+    const t = this.tenant.require();
+    const org = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.organization.findUnique({
+        where: { id: t.organizationId },
+        select: { orgConcurrencyCap: true },
+      }),
+    );
+    if (!org) throw new NotFoundError();
+    const trusted = isTrustedOrgId(t.organizationId);
+    return {
+      orgConcurrencyCap: org.orgConcurrencyCap,
+      effectiveCap: effectiveOrgConcurrencyCap(org.orgConcurrencyCap, t.organizationId),
+      maxCap: trusted ? null : orgConcurrencyCapMax(),
+    };
+  }
+
   async updateConcurrencyCap(orgConcurrencyCap: number) {
     const t = this.tenant.require();
     if (!Number.isInteger(orgConcurrencyCap) || orgConcurrencyCap < 0) {
-      throw new ValidationError('orgConcurrencyCap must be a non-negative integer (0 = unlimited)');
+      throw new ValidationError(
+        'orgConcurrencyCap must be a non-negative integer (0 = the deployment limit)',
+      );
+    }
+    if (!isTrustedOrgId(t.organizationId)) {
+      const max = orgConcurrencyCapMax();
+      if (orgConcurrencyCap > max) {
+        throw new ValidationError(
+          `orgConcurrencyCap can be at most ${max} on this deployment (0 uses ${max})`,
+          { max },
+        );
+      }
     }
     return this.prisma.withTenant(t.organizationId, (tx) =>
       tx.organization.update({

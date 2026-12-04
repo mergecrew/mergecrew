@@ -74,7 +74,7 @@ function memoryDb() {
         return row;
       },
     },
-    membership: { create: async () => ({}) },
+    membership: { create: async () => ({}), count: async () => 0 },
     auditLogEntry: { create: async () => ({}) },
     runnerAgent: {
       findMany: async () => [],
@@ -148,7 +148,22 @@ function services(db: ReturnType<typeof memoryDb>, organizationId: string) {
     runs: new RunService(
       prisma,
       tenant,
-      { get: () => ({ add }) } as unknown as QueueService,
+      {
+        get: () => ({ add }),
+        connectionHandle: () => ({
+          multi: () => {
+            const c = {
+              incr: () => c,
+              pexpire: () => c,
+              exec: async () => [
+                [null, 1],
+                [null, 1],
+              ],
+            };
+            return c;
+          },
+        }),
+      } as unknown as QueueService,
       {} as EventlogService,
       { emit: jest.fn() } as unknown as TelemetryService,
     ),

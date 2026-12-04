@@ -20,6 +20,7 @@ export * from './lifecycle-templates.js';
 export * from './tag-pattern.js';
 export * from './default-mergecrew-yaml.js';
 export * from './trusted-orgs.js';
+export * from './org-limits.js';
 export * from './github-trust.js';
 export * from './path-glob.js';
 export * from './conditional-agents.js';
