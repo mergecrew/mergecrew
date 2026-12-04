@@ -10,7 +10,9 @@ Other places to run steps, chosen on the same **Runner profile** page:
 - **GitHub Actions in your repo**: see [36-runner-github-actions.md](36-runner-github-actions.md).
 - **Built-in runner**: only for organizations a self-hosted deployment has enabled it for. See [16-self-host-runbook.md § Trust an org](16-self-host-runbook.md#trusted-orgs).
 
-Design background: [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0003](../adrs/0003-runner-agent-long-poll.md) (transport), [ADR-0004](../adrs/0004-runner-agent-token-storage.md) (token storage), [ADR-0005](../adrs/0005-per-profile-queues.md) (queues) and [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.md) (the runner as the step's sandbox).
+Design background: [ADR-0002](../adrs/0002-per-org-runner-profile.md) (per-org runner profile), [ADR-0003](../adrs/0003-runner-agent-long-poll.md) (transport), [ADR-0004](../adrs/0004-runner-agent-token-storage.md) (token storage), [ADR-0005](../adrs/0005-per-profile-queues.md) (queues) and [ADR-0009](../adrs/0009-byo-agent-as-remote-sandbox-driver.md) (the runner as the step's sandbox). [Runner isolation](../02-architecture/13-runner-isolation.md#bring-your-own-runners) shows where the agent fits.
+
+**What the runner holds.** Its agent token, and while it runs a step, that step's ops-signing key. It never receives database access, the deployment's encryption key, LLM provider keys or the GitHub App private key: the agent loop and every model call stay on the deployment, and the runner only executes the sandbox operations it is sent.
 
 ## Requirements
 
@@ -192,7 +194,7 @@ For the `github_actions` and `fargate_byo` profiles the supervisor launches an a
 
 ### Sandbox-op mediator (V2.ag / ADR-0009 step 2)
 
-Three endpoints, **two auth modes**: the supervisor uses the shared `MERGECREW_INTERNAL_TOKEN` plus a per-step dispatch token for dispatch; the agent uses its bearer token for poll + result.
+Three endpoints, **two auth modes**: the supervisor authenticates dispatch with the step's [step credential](../02-architecture/11-security.md#step-credentials) plus a per-step dispatch token; the agent uses its bearer token for poll + result. The API still accepts `MERGECREW_INTERNAL_TOKEN` in place of the step credential from older supervisors.
 
 **Signed ops.** When the supervisor starts a step on a bring-your-own runner it stores the sha256 of a random per-step dispatch token on the step row and sends the token (`x-mergecrew-dispatch-token`) with every op; the API refuses dispatch without it, after it expires, or once the step has ended. The API signs every op it dispatches (HMAC-SHA256 with a per-step key derived from `RUNNER_AGENT_OPS_SIGNING_KEY`, or from `JWT_SECRET` when that is unset). The agent receives the step's key with the job on `/poll` and runs only ops whose signature, step id and age check out, each op id once; the only unsigned op it accepts is the `step-done` stop signal. Anything that reaches a step's ops list without going through dispatch is dropped by the API and refused by the agent.
 
@@ -200,7 +202,7 @@ Three endpoints, **two auth modes**: the supervisor uses the shared `MERGECREW_I
 
 | Endpoint                                                 | Auth                                      | Purpose                                                                                                                                                                                                                                                                                 |
 | -------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/runner-agent/sandbox-ops/:stepId/:op`          | `Bearer $INTERNAL_TOKEN` + dispatch token | Supervisor's `HttpSandboxDriver` calls this per op. Server generates `opId`, signs and LPUSHes `{opId, op, args, signed, sig}` to `runner-agent:sandbox-ops:<stepId>`, BRPOPs `runner-agent:sandbox-results:<stepId>:<opId>` (max 15min), returns the agent's result envelope verbatim. |
+| `POST /v1/runner-agent/sandbox-ops/:stepId/:op`          | `Bearer <step credential>` + dispatch token | Supervisor's `HttpSandboxDriver` calls this per op. Server generates `opId`, signs and LPUSHes `{opId, op, args, signed, sig}` to `runner-agent:sandbox-ops:<stepId>`, BRPOPs `runner-agent:sandbox-results:<stepId>:<opId>` (max 15min), returns the agent's result envelope verbatim. |
 | `POST /v1/runner-agent/sandbox-ops-poll`                 | `Bearer <agent-token>`                    | Body `{stepId, timeoutSec?}` (default 30s, capped at 30s). BRPOPs the per-step ops list. Returns `{kind:'idle'}` or `{kind:'op', opId, op, args}`. Only the agent that claimed the step (or the per-step agent bound to it) may call it.                                                |
 | `POST /v1/runner-agent/sandbox-ops/:stepId/:opId/result` | `Bearer <agent-token>`                    | Body `{ok: bool, result?, error?}`. LPUSHes the envelope onto the result list, unblocking the supervisor's BRPOP. Sets a 1h TTL on the key. Same claimant rule as the poll.                                                                                                             |
 

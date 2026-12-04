@@ -19,7 +19,7 @@
 
 Phase 5 of the runner isolation EPIC (#555) calls for snapshot-based
 microVM execution to push sandbox cold-start under 5 seconds. The RFC
-(`docs/02-architecture/13-runner-isolation.md` §5.1, §5.5, §6) sketched
+([`13-runner-isolation.md`](13-runner-isolation.md#design-background)) sketched
 two options:
 
 1. **Roll our own Firecracker host service.** Direct microVM control

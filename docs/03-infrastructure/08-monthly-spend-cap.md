@@ -64,7 +64,10 @@ Changes take effect on the next check (the next model call, run start or schedul
 ## Related limits
 
 - **Daily budget** (`organizations.daily_budget_usd`): optional, off by default, checked when a step starts.
-- **Per-run cap**: the hard USD cap picked in the Run now dialog and a budget profile's `run` cap. The lower one wins; reaching it fails the run with `run_budget_exhausted`.
+- **Per-run cap**: the hard USD cap picked in the Run now dialog and a budget profile's `run` cap. New projects' default lifecycle sets `budgetProfiles.default.run.usd: 10`, so each run is capped at $10 until the project changes it. The lower of the two wins; reaching it fails the run with `run_budget_exhausted`.
+
+How these checks fit together when a run is triggered is drawn in [workflow engine § Run readiness](../02-architecture/06-workflow-engine.md#from-trigger-to-model-call).
+
 - **Per-agent budgets** (`agents.<ref>.budget` / `runBudget` in `mergecrew.yaml`): `usd` sums each call's `usd_estimate`; `tokens` counts only the tokens new in each call (uncached input, cache writes and output; not cache reads), so a cached conversation is not counted again every turn.
 
 ## Related

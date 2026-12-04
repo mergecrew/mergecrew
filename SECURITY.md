@@ -23,10 +23,15 @@ Mergecrew is in alpha and does not yet operate a paid security program. We will 
 
 In scope:
 - The Mergecrew codebase in this repository.
-- Default configurations shipped in `.env.example`, `docker-compose.yml`, `infra/sql/`, and `infra/docker/`.
+- Default configurations shipped in `.env.example`, `docker-compose.yml`, `docker-compose.prod.yml`, `infra/sql/`, and `infra/docker/`.
 - Multi-tenant isolation (Postgres RLS policies, `withTenant`/`withSystem`, `app.org_id` propagation).
+- Runner isolation: the sandbox drivers (`packages/sandbox-driver`), the Docker API proxy configuration, workspace path rules and the agent tool policy.
+- Step-scoped credentials (`packages/db/src/step-credential.ts`, `apps/api/src/modules/runner-credentials`) and the runner agent protocol (`apps/runner-agent`, `apps/api/src/modules/runner-agent`).
 - Envelope encryption of secrets via `KMS_MASTER_KEY` (`packages/db`, secret-handling code paths).
 - The GitHub App integration and webhook signature verification.
+- Web session handling: cookies, same-origin checks and security headers (`apps/web`).
+
+The security design is described in [docs/02-architecture/11-security.md](docs/02-architecture/11-security.md) and [docs/02-architecture/13-runner-isolation.md](docs/02-architecture/13-runner-isolation.md).
 
 Out of scope:
 - Third-party dependencies — report upstream first.

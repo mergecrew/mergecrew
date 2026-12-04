@@ -30,6 +30,45 @@ operator (SSH on the VM)
 
 `migrate` is a one-shot service under the `migrate` compose profile. Its image is the api Dockerfile's `migrate` target (`ghcr.io/mergecrew/api:<tag>-migrate`): the Prisma CLI, the schema and the migrations, which the api image itself leaves out. It runs `prisma migrate deploy` and exits; `scripts/deploy.sh` builds it with `docker compose --profile migrate build`. Profiles mean it doesn't run when the regular `up -d` brings the stack up; it only runs when explicitly invoked with `--profile migrate`. Running it before `up -d` guarantees the schema is current before the app processes touch it. It is the only service that receives `DATABASE_MIGRATE_URL`: `prisma.config.ts` prefers that URL, and the compose file also sets the container's `DATABASE_URL` to it, so migrations always run as `mergecrew_migrator` and never as the runtime app role (#895).
 
+## Required environment
+
+Names only; `.env.example` describes each one. `scripts/check-prod-env.sh` checks the ones marked **preflight** before a deploy changes anything, and `docker compose` itself refuses to start without the ones marked **compose**.
+
+| Variable                                                                                                                                                                         | Checked by         | Notes                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `DATABASE_MIGRATE_URL`                                                                                                                    | preflight          | Three roles; neither runtime URL may use the migrator role. See [§ 2](#2-provision-postgres-roles-host-installed-postgresql). |
+| `REDIS_PASSWORD`, `REDIS_URL`                                                                                                                                                    | preflight, compose | 32+ URL-safe characters; `REDIS_URL` must carry the password. See [§ 3a](#3a-redis-password-and-network).                     |
+| `KMS_MASTER_KEY`                                                                                                                                                                 |                    | Encrypts stored credentials. Never change it without a re-encrypt plan.                                                       |
+| `MERGECREW_STEP_CREDENTIAL_KEY`                                                                                                                                                  | preflight          | 32+ characters, different from `SKILL_SIGNING_KEY`. See [§ 6](#6-step-credentials-runner-without-the-kms-or-github-app-key).  |
+| `SKILL_SIGNING_KEY`                                                                                                                                                              | preflight          | 32+ characters.                                                                                                               |
+| `DOCKER_GID`                                                                                                                                                                     | preflight, compose | Group id of `/var/run/docker.sock`. See [§ 5](#5-docker-api-proxy-and-service-uids).                                          |
+| `MERGECREW_TAG`                                                                                                                                                                  | compose            | Image tag. `deploy.sh` defaults it to the commit SHA; set it in `.env` for manual `docker compose` commands.                  |
+| `JWT_SECRET`, `NEXTAUTH_SECRET`, `BFF_TRUST_TOKEN`                                                                                                                               |                    | Session and BFF trust.                                                                                                        |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY_FILE` (or `GITHUB_APP_PRIVATE_KEY`), `GITHUB_APP_WEBHOOK_SECRET`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` |                    | See [GitHub App setup](20-github-app-setup.md).                                                                               |
+| `MERGECREW_OWNER_ORG_ID`, `MERGECREW_TRUSTED_ORG_IDS`                                                                                                                            |                    | Orgs allowed to use the built-in runner, by id.                                                                               |
+| `RUNNER_SANDBOX`                                                                                                                                                                 | preflight          | Unset (docker), `kubernetes` or `fargate`. `process` only with `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1`.                 |
+| `MERGECREW_DEV_AUTO_LOGIN`                                                                                                                                                       | preflight          | Must not be `true`.                                                                                                           |
+
+**No longer set in `.env`** with this compose file:
+
+- `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID`: compose pins the sandbox uid to the runner's own, 10003.
+- `RUNNER_DOCKER_GID`: the runner no longer mounts the Docker socket; `DOCKER_GID` goes to `docker-proxy` instead.
+- `MERGECREW_INTERNAL_TOKEN` is no longer given to the runner. The API still accepts it from older runners, so it can stay in `.env` during an upgrade.
+- `MERGECREW_TRUSTED_ORG_SLUGS`, `MERGECREW_OWNER_ORG_SLUG`: replaced by the `*_ID` variables.
+
+## Upgrading from an earlier release
+
+An install from before the hardened compose file needs these steps once. Do them on the host before the first deploy of the new release; `scripts/deploy.sh` runs the preflight first and stops without touching the running stack if something is missing.
+
+1. **Database roles.** If `.env` has no `DATABASE_SYSTEM_URL`, follow [§ 4](#4-upgrading-an-existing-deployment-to-the-role-split).
+2. **Service uids.** Check that no host account uses uid or gid 10001–10004 ([§ 5](#5-docker-api-proxy-and-service-uids)). On the first `up`, `prepare-volumes` re-owns the existing data: Redis data to 10004, transcripts, `/var/mergecrew/work` and `/var/mergecrew/cache` to 10003, and `./secrets` to `root:10001` (`0750` / `0440`). A large workspace tree takes a few seconds.
+3. **Docker API proxy.** Add `DOCKER_GID` and remove `RUNNER_SANDBOX_UID`, `RUNNER_SANDBOX_GID` and `RUNNER_DOCKER_GID` ([§ 5](#5-docker-api-proxy-and-service-uids)).
+4. **Redis password.** Add `REDIS_PASSWORD` and put it in `REDIS_URL` ([§ 3a](#3a-redis-password-and-network)). Recreate the whole stack in one `up -d` so every service picks up the new URL together.
+5. **Step credentials.** Add `MERGECREW_STEP_CREDENTIAL_KEY` ([§ 6](#6-step-credentials-runner-without-the-kms-or-github-app-key)). Deploy api, orchestrator and runner from the same release. Steps queued before the deploy fail with a clear message; retry those runs.
+6. **Image tag.** Put `MERGECREW_TAG` in `.env` if you run `docker compose -f docker-compose.prod.yml` by hand.
+7. **Postgres 18** (optional, for a host-installed Postgres 16): see [the self-host runbook](16-self-host-runbook.md#upgrade-postgres).
+8. Run `./scripts/check-prod-env.sh`, then `./scripts/deploy.sh`. The deploy builds the images on the host, including the separate migrate image, applies migrations as the migrator role, and waits for every service to turn healthy.
+
 ## First-time setup
 
 ### 1. Clone the repo on the VM
@@ -149,7 +188,7 @@ Deployments created before this layout ran system queries as the migrator, and e
 
 `docker-compose.prod.yml` hardens every container and keeps the Docker socket away from the runner:
 
-- **Docker API.** The runner reaches Docker only through the `docker-proxy` service (`wollomatic/socket-proxy`, pinned by digest), on an internal network that only the runner joins. See [Docker socket security](37-runner-docker-sock-security.md) for what the proxy allows. The proxy runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
+- **Docker API.** The runner reaches Docker only through the `docker-proxy` service (`wollomatic/socket-proxy`, pinned by digest), on the internal-only `docker-api` network that only the runner and the proxy join. Sandbox containers join none of the stack's networks ([ADR-0011](../adrs/0011-docker-api-proxy.md)). See [Docker socket security](37-runner-docker-sock-security.md) for what the proxy allows. The proxy runs as `nobody` plus the socket's group, so `.env` needs `DOCKER_GID`. The preflight checks it.
 - **Container baseline.** Every service runs with:
   - `cap_drop: [ALL]`;
   - `no-new-privileges`;
@@ -200,7 +239,7 @@ The runner no longer receives `KMS_MASTER_KEY`, the GitHub App private key or `M
 - that step's decrypted LLM provider keys, tracker / error-tracker tokens and GitHub Actions runner token;
 - GitHub installation tokens limited to the project's connected repository and an explicit permission set: contents, pull requests, issues, metadata, checks, statuses, actions; never `workflows`.
 
-A credential is valid only while its step is pending or running, for at most 24 hours. The API logs every issue (`runner.credentials_issued`, `runner.installation_token_issued`).
+A credential is valid only while its step is pending or running, for at most 24 hours. The API logs every issue (`runner.credentials_issued`, `runner.installation_token_issued`). Design: [ADR-0010](../adrs/0010-step-scoped-credentials.md).
 
 Upgrading:
 

@@ -167,7 +167,7 @@ The RoleBinding is missing in the sandbox namespace. Re-run
 - `packages/sandbox-driver/src/k8s-driver.ts` — driver implementation.
 - `packages/sandbox-driver/src/k8s-api-client.ts` — the
   `@kubernetes/client-node` adapter behind it.
-- `docs/02-architecture/13-runner-isolation.md` § 5.1, § 7 — RFC.
+- [Runner isolation](../02-architecture/13-runner-isolation.md)
 - `docs/03-infrastructure/22-runner-images.md` — base image contract.
 - `docs/03-infrastructure/23-runner-network-policy.md` — comparable
   netfilter ruleset used by the Docker driver.

@@ -62,7 +62,7 @@ build:
 
 - **NuGet config.** Per-project `NuGet.Config` works; `~/.nuget` is on the per-run tmpfs so private-feed credentials must come from a `ProjectSecret` row injected via `opts.env`.
 - **MSBuild + parallelism.** `dotnet build` parallelizes per cpu count. Setting `runner.resources.cpu: 4` is usually enough; higher counts hit diminishing returns on small projects.
-- **Linux-only.** .NET on Linux (i.e. all `dotnet` CLI on Mergecrew). Windows-specific MSBuild targets won't run. Tracked under V3+ (`docs/02-architecture/13-runner-isolation.md` § 10 / Windows note).
+- **Linux-only.** .NET on Linux (i.e. all `dotnet` CLI on Mergecrew). Windows-specific MSBuild targets won't run. Windows hosts are out of scope for now.
 
 ## Worked example
 

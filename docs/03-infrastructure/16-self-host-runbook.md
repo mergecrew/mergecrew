@@ -6,24 +6,27 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 ## Symptoms → page
 
-| Symptom                                                         | Where                                                           |
-| --------------------------------------------------------------- | --------------------------------------------------------------- |
-| `pnpm bootstrap` fails on a fresh install                       | [Bootstrap fails](#bootstrap-fails)                             |
-| Web returns 500 right after `docker compose up`                 | [Migrate didn't finish before app started](#migrate-race)       |
-| `evals_last_ran_at column does not exist` in worker-cron logs   | [Migration drift](#migration-drift)                             |
-| Provider credential decrypt errors after a deploy               | [KMS_MASTER_KEY mismatch](#kms-mismatch)                        |
-| `Run now` hangs; runner logs show OOM                           | [Redis or runner OOM](#oom)                                     |
-| Ollama path: agent steps fail "no LLM response"                 | [Ollama timeout / model not loaded](#ollama)                    |
-| GitHub App auth fails: "Resource not accessible by integration" | [GitHub App scopes too narrow](#github-scopes)                  |
-| Need to rotate `KMS_MASTER_KEY`                                 | [Rotate KMS](#rotate-kms)                                       |
-| Need to backup the DB                                           | [Backup + restore Postgres](#backup-postgres)                   |
-| Upgrade a host-installed Postgres 16 to 18                      | [Upgrade Postgres](#upgrade-postgres)                           |
-| Migrating from Ollama to Anthropic mid-project                  | [Switch LLM provider](#switch-llm)                              |
-| Configure outbound email (digests, magic-link)                  | [Configure outbound email](#configure-email)                    |
-| Worker stuck, want to restart safely                            | [Restart a worker without losing in-flight runs](#safe-restart) |
-| Switch the runner to the docker sandbox driver                  | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker)          |
-| Stand up a fresh deployment on a single Ubuntu host             | [Deploy to an Ubuntu host](#deploy-ubuntu)                      |
-| Understand the Docker API proxy and what it enforces            | [Docker socket security](37-runner-docker-sock-security.md)     |
+| Symptom                                                           | Where                                                                   |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `pnpm bootstrap` fails on a fresh install                         | [Bootstrap fails](#bootstrap-fails)                                     |
+| Web returns 500 right after `docker compose up`                   | [Migrate didn't finish before app started](#migrate-race)               |
+| `evals_last_ran_at column does not exist` in worker-cron logs     | [Migration drift](#migration-drift)                                     |
+| Provider credential decrypt errors after a deploy                 | [KMS_MASTER_KEY mismatch](#kms-mismatch)                                |
+| `Run now` hangs; runner logs show OOM                             | [Redis or runner OOM](#oom)                                             |
+| Ollama path: agent steps fail "no LLM response"                   | [Ollama timeout / model not loaded](#ollama)                            |
+| GitHub App auth fails: "Resource not accessible by integration"   | [GitHub App scopes too narrow](#github-scopes)                          |
+| Need to rotate `KMS_MASTER_KEY`                                   | [Rotate KMS](#rotate-kms)                                               |
+| Need to backup the DB                                             | [Backup + restore Postgres](#backup-postgres)                           |
+| Upgrade a host-installed Postgres 16 to 18                        | [Upgrade Postgres](#upgrade-postgres)                                   |
+| Migrating from Ollama to Anthropic mid-project                    | [Switch LLM provider](#switch-llm)                                      |
+| Configure outbound email (digests, magic-link)                    | [Configure outbound email](#configure-email)                            |
+| Worker stuck, want to restart safely                              | [Restart a worker without losing in-flight runs](#safe-restart)         |
+| Switch the runner to the docker sandbox driver                    | [Enable RUNNER_SANDBOX=docker](#runner-sandbox-docker)                  |
+| Stand up a fresh deployment on a single Ubuntu host               | [Deploy to an Ubuntu host](#deploy-ubuntu)                              |
+| Understand the Docker API proxy and what it enforces              | [Docker socket security](37-runner-docker-sock-security.md)             |
+| Built-in runner steps fail at once mentioning the step credential | [Step credentials](#step-credentials)                                   |
+| Upgrade an older install to the hardened compose file             | [Upgrade to the hardened compose file](#upgrade-hardened-compose)       |
+| Run now refused with `RUN_NOT_READY`, or schedules skipped        | [Operator runbook: run not ready](05-operator-runbook.md#run-not-ready) |
 
 ---
 
@@ -98,7 +101,7 @@ Each entry is symptom → likely cause → recovery → source of truth. If a sy
 
 **Prevention.** Treat `KMS_MASTER_KEY` like a primary database password. Store it in a real secret manager, not in `.env` files that get rotated out of band.
 
-**Source.** `apps/runner/src/step.ts` (`decryptDevOnly`), `packages/db/src/encryption.ts`.
+**Source.** `packages/db/src/encryption.ts`. In production the api, orchestrator and worker-cron decrypt; the runner receives decrypted step secrets from the api and has no `KMS_MASTER_KEY`. A runner that does have the key (local development, the trial stack) decrypts itself in `apps/runner/src/step.ts` (`decryptDevOnly`).
 
 ---
 
@@ -204,14 +207,46 @@ If you're starting from a fresh box rather than retrofitting an existing deploy,
 **Verification.** Inside the running container during a build step:
 
 ```sh
-docker exec <container-id> id          # uid=10003 gid=10003 with docker-compose.prod.yml (RUNNER_SANDBOX_UID)
-docker exec <container-id> printenv KMS_MASTER_KEY    # empty (env scrub, #561)
-docker exec <container-id> ip addr show               # --network none until Phase 4
+docker exec <container-id> id          # uid=10003 gid=10003 with docker-compose.prod.yml
+docker exec <container-id> printenv KMS_MASTER_KEY    # empty: sandboxes start from an env allowlist
+docker exec <container-id> ip addr show               # loopback only (--network none) unless the project has an egress allowlist
 ```
 
 **Process mode (local development).** Set `RUNNER_SANDBOX=process` only on a development machine. Even there, the runner image starts the supervisor with its secrets handed over through a file it deletes at boot (see `infra/docker/runner-entrypoint.sh`), so build steps can't read them from `/proc/<pid>/environ`, and the entrypoint never gives a process-mode runner access to a mounted Docker socket. Everything else the supervisor can reach, a build step can reach too.
 
 **Source.** `apps/runner/src/main.ts` builds the driver via `buildSandboxDriver()` from `RUNNER_SANDBOX`. Factory: `packages/sandbox-driver/src/factory.ts`. RFC: `docs/02-architecture/13-runner-isolation.md` § 7.
+
+---
+
+### Step fails before the agent starts: step credentials
+
+<a id="step-credentials"></a>
+
+**Symptom.** A step on the built-in runner fails right away. The runner log or the step's failure reason mentions the step credential, `STEP_CREDENTIALS_UNCONFIGURED` (503), `STEP_NOT_ACTIVE` (403), or a step queued "without a credential".
+
+**Likely cause.** The runner gets each step's secrets from the API with a credential the orchestrator signed ([ADR-0010](../adrs/0010-step-scoped-credentials.md)). In order of frequency:
+
+1. `MERGECREW_STEP_CREDENTIAL_KEY` is missing on the api or the orchestrator, or differs between them. Both read it from the same `.env`.
+2. The step was queued by an older orchestrator, before the upgrade. Such jobs carry no credential.
+3. The step was no longer pending or running when the runner asked (it was cancelled, or the sweeper already failed it).
+4. The api isn't reachable from the runner at `MERGECREW_INTERNAL_API_URL` (compose sets `http://api:4000`), or isn't healthy yet.
+
+**Recovery.**
+
+1. `./scripts/check-prod-env.sh` reports a missing or short key. Fix `.env`, then recreate api and orchestrator together.
+2. For steps queued before an upgrade, retry the run from the UI.
+3. `docker compose -f docker-compose.prod.yml ps api` should show `healthy`; the runner waits for it at startup.
+4. `docker logs mergecrew-api 2>&1 | grep -E 'runner.credentials_issued|runner.installation_token_issued'` shows each successful issue (counts and names only).
+
+**Source.** `packages/db/src/step-credential.ts` (format and verification), `apps/api/src/modules/runner-credentials/` (the two routes), `apps/runner/src/step-credentials.ts` (the runner client).
+
+---
+
+### Upgrade an existing install to the hardened compose file
+
+<a id="upgrade-hardened-compose"></a>
+
+The service uids, the Docker API proxy, the Redis password and step credentials each need a one-time `.env` change. The ordered checklist is in [VM deploy § Upgrading from an earlier release](19-vm-deploy.md#upgrading-from-an-earlier-release), and the full list of required variables in [§ Required environment](19-vm-deploy.md#required-environment).
 
 ---
 
@@ -274,47 +309,7 @@ redis-cli -u "$REDIS_URL" keys 'bull:runner.step.agent.*'
 ### BYO runner agent — enrol your first agent
 <a id="byo-runner-agent"></a>
 
-The `mergecrew/runner-agent` image lets an org execute its own runs on its own machine instead of the deployment's compute (ADR-0002). After [#765](https://github.com/mergecrew/mergecrew/issues/765) the agent can authenticate against a deployment and surface as "online" in the org settings UI. Live job pull lands in [#766](https://github.com/mergecrew/mergecrew/issues/766).
-
-**1. Issue an enrollment token.**
-
-Org admin → **Settings → Runner agents → Enrol agent**. Name it after the host that will run it (e.g. `homelab-1`, `eu-west-1-fargate`). The token is shown exactly once — copy it before closing the modal.
-
-**2. Run the agent.**
-
-```sh
-docker run --rm \
-  --name mergecrew-runner-agent \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  ghcr.io/mergecrew/runner-agent:latest \
-    --token mca_<orgSlug>_XXXXXXXXXXXXXXXXXXXXXXXXXX \
-    --api-url https://mergecrew.dev \
-    --name homelab-1 \
-    --driver docker
-```
-
-The agent logs `agent online` once it reaches the API and bumps `lastSeenAt` every 60 s. The org settings → Runner page surfaces the agent as **online** (green dot) within one heartbeat cycle, **idle** after a minute, **offline** after five.
-
-**3. Switch the org to the agent runner profile.**
-
-Org admin → **Settings → Runner → Change profile → BYO agent → Save**. Server validates the trusted-org gate (ADR-0006) on every PATCH; non-trusted orgs only see the BYO options in the picker.
-
-**4. Revoking.**
-
-**Settings → Runner agents → Revoke** sets `revoked_at`; the next agent call fails 401 and the process exits 4. Audit log entries land for both `runnerAgent.created` and `runnerAgent.revoked`.
-
-**Validate config without committing.**
-
-```sh
-docker run --rm ghcr.io/mergecrew/runner-agent:latest --help
-
-docker run --rm ghcr.io/mergecrew/runner-agent:latest \
-  --token mca_test_xxxxxx \
-  --api-url https://mergecrew.dev \
-  --dry-run
-```
-
-A standalone `docs/03-infrastructure/34-runner-agent.md` lands with [#766](https://github.com/mergecrew/mergecrew/issues/766) (network posture, troubleshooting, systemd unit).
+Orgs that can't use the built-in runner run `ghcr.io/mergecrew/runner-agent` on their own machine. Setup (Settings → Runner profile, then Settings → Agent tokens), Docker Compose and systemd examples, limits and troubleshooting are in [runner agent](34-runner-agent.md). Nothing needs to change on the deployment beyond what this runbook already covers: the API serves the agent endpoints, and long-polls use their own Redis connections (`RUNNER_AGENT_MAX_LONG_POLLS_PER_ORG`, `REDIS_BLOCKING_POOL_MAX`).
 
 ---
 
@@ -342,7 +337,7 @@ sudo usermod -aG docker "$USER"
 # Log out + back in so the docker group membership takes effect.
 ```
 
-The docker group's GID differs between hosts (the package picks the next free system GID), but the runner image's entrypoint (#829) detects the host socket's GID at boot, so you don't need to pin it. Ubuntu uses AppArmor rather than SELinux, so the compose bind mounts need no `:z` / `:Z` flags.
+The docker group's GID differs between hosts (the package picks the next free system GID), so `.env` names it in `DOCKER_GID` (step 3); only the `docker-proxy` service uses it. Ubuntu uses AppArmor rather than SELinux, so the compose bind mounts need no `:z` / `:Z` flags.
 
 **2b. Install Postgres 18** from the PostgreSQL project's apt repository (PGDG), with pgvector:
 
@@ -371,6 +366,8 @@ cp .env.example .env
 #   MERGECREW_OWNER_ORG_ID=<org uuid>      # set after creating your org; enables instance_builtin
 #   MERGECREW_TRUSTED_ORG_IDS=             # leave empty for single-tenant
 #   DOCKER_GID=<gid of /var/run/docker.sock>  # docker-proxy; required by check-prod-env.sh
+#   REDIS_PASSWORD=<32+ url-safe chars>    # `openssl rand -hex 32`; also put it in REDIS_URL
+#   REDIS_URL=redis://:<REDIS_PASSWORD>@redis:6379
 #   KMS_MASTER_KEY=base64:<32 bytes>       # `openssl rand -base64 32`
 #   MERGECREW_STEP_CREDENTIAL_KEY=<32+ chars>  # `openssl rand -hex 32`; per-step runner credentials
 #   GITHUB_APP_* …                         # see the GitHub App setup doc
@@ -382,7 +379,7 @@ chmod 600 .env
 ./scripts/check-prod-env.sh
 ```
 
-Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 2](19-vm-deploy.md#2-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 3](19-vm-deploy.md#3-environment-layout)).
+Create the three database roles first with `infra/sql/native-bootstrap.sql` (host-installed Postgres; see [`infra/sql/README.md`](../../infra/sql/README.md) and [VM deploy § 2](19-vm-deploy.md#2-provision-postgres-roles-host-installed-postgresql)). Keep one `.env`: `docker-compose.prod.yml` hands each service only the variables on its `environment:` allowlist ([VM deploy § 3](19-vm-deploy.md#3-environment-layout)). The full list of required variables is in [VM deploy § Required environment](19-vm-deploy.md#required-environment).
 
 > **Trust is by org id.** Create your org first, then copy its `organizations.id` into `MERGECREW_OWNER_ORG_ID` and restart the API + orchestrator. Creating or renaming an org to any slug grants nothing.
 
@@ -648,13 +645,18 @@ Add `--since 10m --tail=200` to scope the noise.
 
 ### Redis keys worth knowing
 
-| Key pattern | What it is |
-|---|---|
-| `bull:<queue>:wait` | Waiting jobs |
-| `bull:<queue>:active` | Currently-processing jobs |
-| `bull:<queue>:delayed` | Delayed jobs (sorted set, score = ms timestamp) |
-| `bull:<queue>:failed` | Failed jobs with retry exhausted |
-| `mergecrew:run:cancel:<runId>` | Pubsub channel — orchestrator publishes here when a user cancels |
+| Key pattern                         | What it is                                                       |
+| ----------------------------------- | ---------------------------------------------------------------- |
+| `bull:<queue>:wait`                 | Waiting jobs                                                     |
+| `bull:<queue>:active`               | Currently-processing jobs                                        |
+| `bull:<queue>:delayed`              | Delayed jobs (sorted set, score = ms timestamp)                  |
+| `bull:<queue>:failed`               | Failed jobs with retry exhausted                                 |
+| `mergecrew:run:cancel:<runId>`      | Pubsub channel — orchestrator publishes here when a user cancels |
+| `runner-agent:queue:<orgId>`        | Steps waiting for an org's bring-your-own runner                 |
+| `runner-agent:claim:<stepId>`       | Which runner agent claimed a step                                |
+| `runner-agent:sandbox-ops:<stepId>` | Sandbox operations waiting for that step's runner agent          |
+
+Redis requires a password with `docker-compose.prod.yml`: `docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" mergecrew-redis redis-cli …`, or `redis-cli -u "$REDIS_URL"` from a host with the URL.
 
 ---
 

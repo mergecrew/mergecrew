@@ -28,7 +28,10 @@ Documentation for contributors and operators of [Mergecrew](https://github.com/m
 8. [Deploy adapter](02-architecture/08-deploy-adapter.md)
 9. [Data model](02-architecture/09-data-model.md)
 10. [API surface](02-architecture/10-api-surface.md)
-11. [Security](02-architecture/11-security.md)
+11. [Security](02-architecture/11-security.md) — threat model, credential map, step credentials
+12. [Skill SDK](02-architecture/12-skill-sdk.md)
+13. [Runner isolation](02-architecture/13-runner-isolation.md) — how one step runs: runner profiles, sandbox containers, the Docker API proxy
+14. [MicroVM decision (reversed)](02-architecture/14-runner-microvm-decision.md)
 
 ### 3 — Infrastructure
 
@@ -43,6 +46,9 @@ Documentation for contributors and operators of [Mergecrew](https://github.com/m
 8. [GitHub App setup](03-infrastructure/20-github-app-setup.md)
 9. [Runner workspace images](03-infrastructure/22-runner-images.md) — what the docker SandboxDriver launches per run
 10. [Runner network policy](03-infrastructure/23-runner-network-policy.md) — egress allowlist setup for `RUNNER_SANDBOX=docker`
+11. [Docker socket security](03-infrastructure/37-runner-docker-sock-security.md) — the Docker API proxy and further hardening
+12. [Bring your own runner](03-infrastructure/34-runner-agent.md) — the `runner-agent` container, plus [Fargate](03-infrastructure/35-runner-fargate-byo.md) and [GitHub Actions](03-infrastructure/36-runner-github-actions.md) variants
+13. [Kubernetes](03-infrastructure/30-runner-kubernetes.md) and [Fargate](03-infrastructure/31-runner-fargate.md) sandbox drivers
 
 **Stack cookbook** (#569)
 
@@ -84,11 +90,12 @@ Documentation for contributors and operators of [Mergecrew](https://github.com/m
 ## Visuals
 
 - **Diagrams** are embedded inline as [Mermaid](https://mermaid.js.org/) — GitHub
-  renders them natively in markdown. See
-  [`02-architecture/01-overview.md`](02-architecture/01-overview.md) (component
-  map + run sequence), [`02-architecture/04-agentic-runtime.md`](02-architecture/04-agentic-runtime.md)
-  (agent loop), and [`03-infrastructure/18-multi-agent.md`](03-infrastructure/18-multi-agent.md)
-  (reviewer loop).
+  renders them natively in markdown:
+  - [component map with networks, and a run end to end](02-architecture/01-overview.md);
+  - [one step: credential exchange, sandbox, cleanup](02-architecture/13-runner-isolation.md#one-step-end-to-end);
+  - [credential map: which service holds which secret](02-architecture/11-security.md#credential-map);
+  - [run readiness and spend limits from trigger to model call](02-architecture/06-workflow-engine.md#from-trigger-to-model-call);
+  - [agent loop](02-architecture/04-agentic-runtime.md) and [reviewer loop](03-infrastructure/18-multi-agent.md).
 - **UI screenshots** live under [`assets/screenshots/`](assets/screenshots/),
   captured by [`scripts/screenshots`](../scripts/screenshots/). Regenerate
   after any UI change with `pnpm screenshots`.

@@ -2,24 +2,9 @@
 
 The docker sandbox driver (the default) needs the Docker API: the supervisor (`apps/runner`) creates one container per step and runs build commands in it with `docker exec`. Raw access to that API is root on the host, so [`docker-compose.prod.yml`](../../docker-compose.prod.yml) never mounts `/var/run/docker.sock` into the runner. The runner talks to a restricted API proxy instead. This page describes what that proxy enforces, what the driver enforces on top, and further options.
 
-## What mounting `/var/run/docker.sock` actually grants
+## Why the runner doesn't get the socket
 
-The Docker daemon's HTTP API has **no granular authentication**. Any process that can talk to the socket can:
-
-- Create and run containers with arbitrary flags — including `--privileged`, `--pid=host`, `--ipc=host`, `--cap-add=SYS_ADMIN`.
-- Bind-mount any host path into a new container (`-v /:/host`).
-- Pull arbitrary images from any registry the daemon can reach.
-- `exec` into any running container.
-
-So an attacker with socket access has a one-line escalation to host root:
-
-```sh
-docker -H unix:///var/run/docker.sock run -d --rm \
-  --privileged --pid=host -v /:/host \
-  alpine chroot /host sh -c '… arbitrary host-root commands …'
-```
-
-**Mounting `/var/run/docker.sock` into a container is functionally equivalent to giving that container root access on the host.** No CVE required; the daemon works as designed.
+The Docker Engine API has no fine-grained authorization: a client that can reach the socket can create containers with any flags and any host mounts. Access to the socket is therefore equivalent to root on the host, and Docker's own documentation treats it that way. The runner sits closest to code the agents write and run, so it gets a restricted proxy instead. The design is recorded in [ADR-0011](../adrs/0011-docker-api-proxy.md).
 
 ## What ships: a restricted Docker API proxy
 
@@ -29,23 +14,24 @@ The driver addresses every sandbox by name, `mergecrew-<run uuid>-<8 hex>`, neve
 
 ### Which layer enforces what
 
-| Rule                                                                                                                       | Docker API proxy (server side)                                       | Sandbox driver (`run-args-policy.ts`, before any API call)            |
-| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | **yes** (method + path allowlist; everything else returns 403 / 405) | n/a                                                                   |
-| Exec, inspect, kill and remove only on sandbox containers (by name), not on the api / runner / redis containers            | **yes**                                                              | yes (it only knows sandbox names)                                     |
-| No image builds, volumes, networks, swarm, plugins, system endpoints                                                       | **yes**                                                              | n/a                                                                   |
-| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                              | **yes** (`-allowbindmountfrom`; also refuses `VolumesFrom`)          | yes (step workspace, cache root, workspace root; normalised, no `..`) |
-| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`                       | no (the proxy doesn't read those fields)                             | **yes** (flag allowlist)                                              |
-| Network is `none` or the operator's egress network, never `host` / `container:`                                            | no                                                                   | **yes**                                                               |
-| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | no                                                                   | **yes**                                                               |
-| Image reference is a plain image reference (no leading `-`, no spaces)                                                     | no                                                                   | **yes**                                                               |
-| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`)                                                    | no                                                                   | **yes**                                                               |
-| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                               | no                                                                   | **yes** (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)         |
+| Rule                                                                                                                       | Enforced by                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Only the API calls the driver needs: ping/version, list containers, create, start, exec, inspect, kill, remove, image pull | Proxy (method + path allowlist; everything else returns 403 / 405)                         |
+| Exec, inspect, kill and remove address sandbox containers by name, not the stack's own containers                          | Proxy and driver                                                                           |
+| No image builds, volumes, networks, swarm, plugins, system endpoints                                                       | Proxy                                                                                      |
+| Bind-mount sources only under `/var/mergecrew/work` or `/var/mergecrew/cache`                                              | Proxy (`-allowbindmountfrom`; also refuses `VolumesFrom`) and driver (normalised, no `..`) |
+| No `--privileged`, no added capabilities, no devices, no host pid / ipc / uts / userns, no `--mount`                       | Driver (flag allowlist in `run-args-policy.ts`, before any API call)                       |
+| Network is `none` or the operator's egress network, never `host` / `container:`                                            | Driver                                                                                     |
+| Non-root numeric `--user`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` present                                    | Driver                                                                                     |
+| Image reference is a plain image reference (no leading `-`, no spaces)                                                     | Driver                                                                                     |
+| Images only from allowed registries (`RUNNER_SANDBOX_IMAGE_REGISTRIES`)                                                    | Driver                                                                                     |
+| Resource ceilings (pids, per-command timeout, container lifetime, workspace size, free disk)                               | Driver (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`)                               |
 
-The proxy does not read the privileged, capability, device or namespace fields of a container create; the driver checks those on every request it makes. For limits on those fields that the daemon itself enforces, regardless of the client, add one of:
+Daemon-level enforcement of the container-create rules is planned. To add it today, use one of:
 
 - a daemon-side authorization plugin, for example an OPA `authz` policy that rejects `Privileged`, `CapAdd`, `Devices`, host namespaces and other binds;
 - rootless Docker (Mitigation 2 below);
+- gVisor for the sandboxes (Mitigation 3 below);
 - a separate sandbox host.
 
 ### Devcontainer builds
@@ -54,7 +40,7 @@ The proxy does not read the privileged, capability, device or namespace fields o
 
 ## Mitigation 2 — rootless docker (strongest)
 
-[Docker rootless mode](https://docs.docker.com/engine/security/rootless/) runs the daemon as an unprivileged user (the one that owns the deploy), not root. Socket-RCE then only grants attacker-equivalent privileges to that user — not host root.
+[Docker rootless mode](https://docs.docker.com/engine/security/rootless/) runs the daemon as an unprivileged user (the one that owns the deploy), not root. Access to the daemon then carries that user's privileges, not root's.
 
 ```sh
 # On Ubuntu, with Docker's apt repository (see the self-host runbook):
@@ -89,7 +75,7 @@ The driver passes this through unchanged (`packages/sandbox-driver/src/docker-dr
 - **gVisor** (`runsc`): syscalls inside the sandbox are intercepted by a Go-implemented userspace kernel. A kernel exploit inside the sandbox sees gVisor's surface, not Linux's. Tradeoff: ~5-20% syscall overhead, some syscalls unsupported (rarely matters for build steps). [Install guide](https://gvisor.dev/docs/user_guide/install/) (apt repository for Ubuntu).
 - **sysbox-runc**: lets the sandbox itself spawn nested containers safely (useful if a build step needs `docker build` inside). Slightly heavier than `runc` but with proper uid namespacing.
 
-This doesn't address the supervisor compromise directly — it makes lateral movement from a _compromised sandbox_ into host kernel space much harder. Combine it with the proxy and Mitigation 2 for defense in depth.
+It adds a second boundary between a sandbox and the host kernel. Combine it with the proxy and Mitigation 2 for defense in depth.
 
 ## Recommendations by deployment shape
 
@@ -124,5 +110,6 @@ docker inspect <mergecrew-runId-*> | jq '.[].HostConfig.Runtime'
 
 - EPIC [#828](https://github.com/mergecrew/mergecrew/issues/828) — wiring the supervisor for DooD.
 - [`16-self-host-runbook.md` § Deploy to AWS EC2](16-self-host-runbook.md#deploy-ec2) — the green-field recipe that links back here.
-- [`13-runner-isolation.md`](../02-architecture/13-runner-isolation.md) — overall isolation analysis.
+- [`13-runner-isolation.md`](../02-architecture/13-runner-isolation.md) — how a step runs, end to end.
+- [ADR-0011](../adrs/0011-docker-api-proxy.md) — why a proxy.
 - [`23-runner-network-policy.md`](23-runner-network-policy.md) — per-project egress allowlist (orthogonal to socket exposure; combines well with the proxy mitigation).

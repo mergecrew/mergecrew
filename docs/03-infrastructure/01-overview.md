@@ -4,42 +4,22 @@ How Mergecrew is run today. Mergecrew is open source and self-hosted; there is n
 
 ## Topology
 
-```
-            ┌──────────────────────────────────────────────────────────┐
-            │                        Host                              │
-            │                                                          │
-            │  Node 26 + pnpm 11                                       │
-            │                                                          │
-            │  ┌────────────┐  ┌──────────────┐  ┌───────────────────┐ │
-            │  │ apps/web   │  │ apps/api     │  │ apps/orchestrator │ │
-            │  │ Next.js 16 │  │ NestJS HTTP  │  │ BullMQ workers    │ │
-            │  │ :3000      │  │ + SSE :4000  │  │                   │ │
-            │  └────────────┘  └──────────────┘  └───────────────────┘ │
-            │                                                          │
-            │  ┌────────────┐  ┌──────────────┐                        │
-            │  │apps/runner │  │apps/worker-  │                        │
-            │  │ BullMQ     │  │ cron         │                        │
-            │  │ consumer   │  │ schedule     │                        │
-            │  │            │  │ scanner      │                        │
-            │  └────────────┘  └──────────────┘                        │
-            └──────────────────────────────────────────────────────────┘
-                       │              │              │
-                       ▼              ▼              ▼
-            ┌──────────────────┐ ┌─────────┐ ┌──────────────────┐
-            │ Postgres 18      │ │ Redis 7 │ │ S3-compatible    │
-            │ + pgvector + RLS │ │ BullMQ, │ │ blob store       │
-            │ :5432            │ │ pubsub  │ │ (artifacts,      │
-            │                  │ │ :6379   │ │  transcripts)    │
-            └──────────────────┘ └─────────┘ └──────────────────┘
+Three compose files cover three ways of running Mergecrew:
 
-                  External (configured per org)
-              ┌───────────────────────────────────────────────────┐
-              │ Anthropic / OpenAI / Bedrock / Ollama (BYOK)      │
-              │ GitHub App + GitHub Actions                       │
-              │ Vercel API (deploy adapter)                       │
-              │ Linear / Slack / Email                            │
-              └───────────────────────────────────────────────────┘
-```
+| File                      | For                 | What runs in Docker                                                                                                                                   | Runner sandbox                        |
+| ------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `docker-compose.yml`      | Hacking on the code | Postgres 18 + pgvector, Redis, LocalStack. The apps run natively with `pnpm dev`.                                                                     | `process` (development only)          |
+| `docker-compose.full.yml` | A local trial       | Everything, with demo data, Ollama (optional profile) and MinIO. Images are built locally.                                                            | `process` with `NODE_ENV=development` |
+| `docker-compose.prod.yml` | One production host | web, api, orchestrator, runner, worker-cron, Redis, `docker-proxy`, plus one-shot `prepare-volumes` and `migrate`. Postgres usually runs on the host. | `docker` (a container per step)       |
+
+The production layout, with its networks, is drawn in the [architecture overview](../02-architecture/01-overview.md#component-map). In short:
+
+- Every service drops all capabilities, sets `no-new-privileges`, runs with a read-only root and has its own uid.
+- Redis requires a password and sits on an internal-only network that web doesn't join.
+- The runner reaches Docker only through `docker-proxy`, on another internal-only network. Sandbox containers have no network unless a project declares an egress allowlist.
+- The runner holds no KMS key and no GitHub App key. It gets each step's secrets from the API ([ADR-0010](../adrs/0010-step-scoped-credentials.md)).
+
+External services are configured per org: LLM providers (Anthropic, OpenAI, Bedrock, Ollama; BYOK), the GitHub App and GitHub Actions, deploy adapters (Vercel and others), Linear, Slack and email.
 
 ## Local development
 
@@ -114,14 +94,16 @@ Hosted providers (Anthropic, OpenAI, Bedrock) work via BYOK — register them th
 
 Configuration is driven by environment variables (`.env.example` is the source of truth; CI runs `pnpm lint:env-example`, which fails when the code or compose files read a variable `.env.example` does not document, or `.env.example` lists one nothing reads). Categories:
 
-- **Core / DB / Redis.** `DATABASE_URL` (runtime app role, RLS enforced), `DATABASE_SYSTEM_URL` (runtime cross-tenant role: BYPASSRLS, DML only; required in production), `DATABASE_MIGRATE_URL` (table-owning role for migrations only), `REDIS_URL`. See [`infra/sql/README.md`](../../infra/sql/README.md).
+- **Core / DB / Redis.** `DATABASE_URL` (runtime app role, RLS enforced), `DATABASE_SYSTEM_URL` (runtime cross-tenant role: BYPASSRLS, DML only; required in production), `DATABASE_MIGRATE_URL` (table-owning role for migrations only), `REDIS_URL`, and `REDIS_PASSWORD` (required by `docker-compose.prod.yml`; `REDIS_URL` must carry it). See [`infra/sql/README.md`](../../infra/sql/README.md).
 - **Object storage.** `TRANSCRIPT_S3_BUCKET` (plus `S3_ENDPOINT_URL` for MinIO / LocalStack) or `TRANSCRIPT_LOCAL_DIR` for agent transcripts; AWS credentials via `AWS_*`.
 - **Auth.** `MERGECREW_DEV_AUTO_LOGIN` (default `true` outside production; `.env.example` ships `false`. With `NODE_ENV=production` the API and web refuse to start while it is `true`, unless the localhost-only override `MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION=true` is set), `MERGECREW_DEV_USER_EMAIL`, `BFF_TRUST_TOKEN` (shared header the API uses to trust the BFF on `/v1/auth/exchange`), `JWT_SECRET`, `NEXTAUTH_SECRET`. Optional GitHub / Google OAuth for real sign-in.
 - **Integrations.** `GITHUB_APP_*`, `VERCEL_TOKEN`, etc. — empty in dev, filled in for self-hosted deployments that need them.
 - **LLM.** No deployment-wide keys: providers are BYOK per org, set through the API / Settings. `OLLAMA_URL` only tells `pnpm bootstrap` where the demo org's Ollama provider points.
 - **Demo mode.** `MERGECREW_DEMO_MODE=1` (default on the `docker-compose.full.yml` path) makes every agent step return a deterministic stub instead of calling an LLM, so the full multi-agent loop, PR opening, deploy, and digest all run end-to-end with no keys configured. Set `MERGECREW_DEMO_MODE=0` once a real LLM provider is registered. The web UI shows an amber "demo mode" banner whenever the flag is on so the mode is unambiguous.
 - **Email.** Two providers wired today, both BYOK: SMTP and Resend. Set `SMTP_URL=smtps://user:pass@host:port` for SMTP, or `RESEND_API_KEY` for Resend. `EMAIL_PROVIDER` (`smtp` / `resend` / `auto`) picks one explicitly; `auto` (default) prefers Resend when only the API key is set. `MERGECREW_EMAIL_FROM` overrides the sender (default `noreply@mergecrew.dev`). Source of truth: `packages/adapters-comms/src/env.ts`.
-- **Encryption.** `KMS_MASTER_KEY` (32-byte base64) wraps per-tenant data keys for credential storage.
+- **Encryption and signing.** `KMS_MASTER_KEY` (32-byte base64) wraps per-tenant data keys for credential storage; api, orchestrator and worker-cron hold it. `MERGECREW_STEP_CREDENTIAL_KEY` (32+ characters) signs and verifies [step credentials](../02-architecture/11-security.md#step-credentials); orchestrator and api hold it. `SKILL_SIGNING_KEY` (32+ characters, different from the step key) keys the runner's policy engine for high-impact skills; a production runner without it refuses them. `RUNNER_AGENT_OPS_SIGNING_KEY` (optional) signs sandbox ops for runner agents.
+- **Runner sandbox.** `RUNNER_SANDBOX` (default `docker`; `process` is refused in production unless `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1`), `RUNNER_DEFAULT_IMAGE`, `RUNNER_SANDBOX_IMAGE_REGISTRIES`, the operator ceilings (`RUNNER_SANDBOX_MAX_*`, `RUNNER_WORK_MIN_FREE_DISK`), `RUNNER_EGRESS_NETWORK` / `RUNNER_DNS_RESOLVER`, and `DOCKER_GID` (the Docker socket's group, for `docker-proxy`). See [runner images](22-runner-images.md) and [runner isolation](../02-architecture/13-runner-isolation.md).
+- **Images.** `MERGECREW_TAG` names the image tag `docker-compose.prod.yml` builds and runs; it has no default there. `RUNNER_IMAGE_VARIANT=slim` picks the smaller runner image.
 - **Observability.** `LOG_LEVEL`, `METRICS_TOKEN`, opt-in `MERGECREW_TELEMETRY_URL`. Optional.
 
 There are no env-specific code branches; environment shape comes entirely from these variables.
@@ -133,15 +115,15 @@ Mergecrew has no managed offering. To run it for a team:
 - Provision Postgres 18 (16 and 17 also work) with the `pgvector`, `uuid-ossp`, and `pgcrypto` extensions enabled. RLS is applied via the migrations and the bootstrap SQL in `infra/sql`.
 - Provision Redis 7 (TLS recommended; AUTH on; not internet-exposed).
 - Provision an S3-compatible bucket for transcripts (`TRANSCRIPT_S3_BUCKET`). Any region works; setting `S3_ENDPOINT_URL` (MinIO / LocalStack) switches to path-style URLs.
-- Build and run the four service Dockerfiles in `infra/docker/`:
-  - `Dockerfile.api`
+- Build and run the service Dockerfiles in `infra/docker/`:
+  - `Dockerfile.api` (its `migrate` target builds the separate migrate image: the Prisma CLI, schema and migrations, which the api image leaves out)
   - `Dockerfile.orchestrator`
-  - `Dockerfile.runner` (default target is the full image; `--target runtime-slim` is a smaller variant for `RUNNER_SANDBOX=docker`, see [runner images](22-runner-images.md#runner-supervisor-image-full-vs-slim))
+  - `Dockerfile.runner` (default target is the full image; `--target runtime-slim` is a smaller variant for container sandbox drivers, see [runner images](22-runner-images.md#runner-supervisor-image-full-vs-slim))
   - `Dockerfile.worker-cron`
   - `Dockerfile.web`
-- Inject the env vars listed above. Rotate `JWT_SECRET`, `NEXTAUTH_SECRET`, `KMS_MASTER_KEY`, and `BFF_TRUST_TOKEN` to non-default values before exposing the API publicly.
+- Inject the env vars listed above. Set `JWT_SECRET`, `NEXTAUTH_SECRET`, `KMS_MASTER_KEY`, `BFF_TRUST_TOKEN`, `SKILL_SIGNING_KEY`, `MERGECREW_STEP_CREDENTIAL_KEY` and `REDIS_PASSWORD` to fresh random values before exposing the API publicly. `scripts/check-prod-env.sh` checks the production set; [VM deploy](19-vm-deploy.md#required-environment) lists it.
 
-The api, orchestrator, and worker-cron services are stateless across restarts. The runner holds a per-step git workspace on local disk; size the host's ephemeral storage to fit the largest tenant repo plus a few concurrent steps. `RUNNER_CONCURRENCY` (default `4`) controls how many agent steps a single runner consumes at once.
+The api, orchestrator, and worker-cron services are stateless across restarts. The runner holds a per-run git workspace on local disk (`/var/mergecrew/work`) and per-project caches (`/var/mergecrew/cache`); size the host's storage to fit the largest tenant repo plus a few concurrent steps, plus the sandbox images. `RUNNER_CONCURRENCY` (default `4`) controls how many agent steps a single runner consumes at once.
 
 ## Reference deployment (AWS Terraform sketch)
 
@@ -154,8 +136,8 @@ The api, orchestrator, and worker-cron services are stateless across restarts. T
 | `web` | request count | Stateless. Next.js can run on Node or Edge; routes that touch the API need Node. |
 | `api` | request count | Stateless. NestJS HTTP + SSE. |
 | `orchestrator` | BullMQ depth on `run.due`, `orchestrator.dispatch`, etc. | Stateless across restarts; state lives in Postgres. Multiple replicas are safe — BullMQ guarantees per-job exclusivity. |
-| `runner` | BullMQ depth on `runner.step` | Holds the LLM client and per-step git workspace. The only service that needs the BYOK keys decrypted in memory. |
-| `worker-cron` | n/a | Tiny scanner; one replica is fine. Polls every `WORKER_CRON_TICK_MS` (default 60s). |
+| `runner`       | BullMQ depth on `runner.step.instance`                   | Holds the LLM client and per-run git workspace. Receives the current step's BYOK keys from the API; holds no KMS key.   |
+| `worker-cron`  | n/a                                                      | Tiny scanner; one replica is fine. Polls every `WORKER_CRON_TICK_MS` (default 60s).                                     |
 
 ## Observability
 

@@ -35,6 +35,21 @@ interface ProviderConfig {
 }
 ```
 
+### Default models
+
+A provider added without an explicit model list gets the current default model and the cheap tier of its family. The list is copied into the provider row when it is created, so a later change to the defaults never changes what an existing provider runs (`defaultModelsForKind` in `apps/api/src/modules/llm/llm.service.ts`):
+
+| Provider kind | Default models                                                            |
+| ------------- | ------------------------------------------------------------------------- |
+| `anthropic`   | `claude-sonnet-5-5`, `claude-haiku-5-5`                                   |
+| `openai`      | `gpt-6.2-sol`, `gpt-6-luna`                                               |
+| `bedrock`     | `global.anthropic.claude-sonnet-5-5`, `global.anthropic.claude-haiku-5-5` |
+| `ollama`      | the models pulled on the server, discovered when the provider is saved    |
+
+The one-token test call made when a provider is saved uses the cheap tier (`qwen3:4b` on Ollama).
+
+In production the API decrypts the key. The runner receives it once per step, through the step's credential ([security § Step credentials](11-security.md#step-credentials)).
+
 ## Building a chat model
 
 `buildChatModel(cfg, modelId, opts)` (`packages/llm/src/models.ts`) returns a fresh LangChain `BaseChatModel` per call. The request shape depends on the model family:
