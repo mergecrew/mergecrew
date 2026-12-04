@@ -237,6 +237,7 @@ model Membership {
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, userId])
+  @@index([userId])
   @@map("memberships")
 }
 
@@ -590,6 +591,7 @@ model LlmProvider {
   invocations  LlmInvocation[]
   modelTurns   ModelTurn[]
 
+  @@index([organizationId])
   @@map("llm_providers")
 }
 
@@ -738,6 +740,7 @@ model DailyRun {
   /// for this project right now?" Pre-existing index didn't cover the status
   /// filter — added so the predicate hits an index-only scan.
   @@index([projectId, status, scheduledAt(sort: Desc)])
+  @@index([lifecycleId])
   @@map("daily_runs")
 }
 
@@ -757,6 +760,8 @@ model WorkflowRun {
   children   WorkflowRun[] @relation("WorkflowRunParent")
   changesets Changeset[]
 
+  @@index([dailyRunId])
+  @@index([parentWorkflowRunId])
   @@map("workflow_runs")
 }
 
@@ -805,6 +810,7 @@ model AgentStep {
 
   @@index([status, startedAt])
   @@index([status, heartbeatAt])
+  @@index([workflowRunId])
   @@map("agent_steps")
 }
 
@@ -918,6 +924,7 @@ model EgressEvent {
 
   @@index([dailyRunId, occurredAt(sort: Desc)])
   @@index([dailyRunId, decision, host])
+  @@index([agentStepId])
   @@map("egress_events")
 }
 
@@ -937,6 +944,8 @@ model RunPause {
   step     AgentStep? @relation(fields: [stepId], references: [id])
 
   @@index([wakeAt])
+  @@index([dailyRunId])
+  @@index([stepId])
   @@map("run_pauses")
 }
 
@@ -1152,6 +1161,8 @@ model Changeset {
   lastPromoteRun   PromoteRun?        @relation(fields: [lastPromoteRunId], references: [id])
 
   @@index([projectId, status, updatedAt(sort: Desc)])
+  @@index([dailyRunId])
+  @@index([workflowRunId])
   @@map("changesets")
 }
 
@@ -1214,6 +1225,7 @@ model Deploy {
   deployTarget DeployTarget @relation(fields: [deployTargetId], references: [id])
 
   @@unique([projectId, correlationId])
+  @@index([changesetId])
   @@map("deploys")
 }
 
@@ -1229,6 +1241,7 @@ model Decision {
   changeset Changeset @relation(fields: [changesetId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id])
 
+  @@index([changesetId])
   @@map("decisions")
 }
 
@@ -1294,6 +1307,7 @@ model ApprovalRequest {
   resolver  User?      @relation("ApprovalResolvedBy", fields: [resolvedByUserId], references: [id])
 
   @@index([projectId, resolvedAt])
+  @@index([changesetId])
   @@map("approval_requests")
 }
 
@@ -1342,6 +1356,7 @@ model IntentInboxItem {
 
   @@index([projectId, status, createdAt])
   @@index([projectId, sourceKey, createdAt])
+  @@index([pickedUpRunId])
   @@map("intent_inbox_items")
 }
 
