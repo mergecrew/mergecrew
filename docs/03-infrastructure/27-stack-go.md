@@ -1,6 +1,6 @@
 # Stack cookbook: Go
 
-Default workspace image: [`ghcr.io/mergecrew/runner-go:1.22`](22-runner-images.md). Carries Go 1.22 + golangci-lint.
+Default workspace image: [`ghcr.io/mergecrew/runner-go:1.27`](22-runner-images.md). Carries Go 1.27 + golangci-lint v2 (repos with a v1 `.golangci.yml`: see [the note](22-runner-images.md)).
 
 ## Detection signals
 
@@ -22,7 +22,7 @@ Default workspace image: [`ghcr.io/mergecrew/runner-go:1.22`](22-runner-images.m
 
 ```yaml
 runner:
-  image: ghcr.io/mergecrew/runner-go:1.22
+  image: ghcr.io/mergecrew/runner-go:1.27
   resources: { cpu: 4, memory: 4Gi }
 build:
   commands:
@@ -45,7 +45,7 @@ go 1.22.1
 
 - **Module cache.** `go mod download` populates `$GOPATH/pkg/mod` (the image presets `GOPATH=/go`). The per-run tmpfs is wiped between runs — cold-pull every time. Operators with frequent runs can mount a per-project volume at `/go/pkg/mod` (Phase 3 cache.paths, #572).
 - **GOFLAGS / GOPRIVATE.** Inject project secrets via `ProjectSecret` rows; the supervisor passes them as `opts.env` (which the env scrub at execa allows through explicitly). Don't bake into the image.
-- **CGO.** `runner-go:1.22` ships `golang:1.22-bookworm`, which has the C toolchain. Pure-Go projects can switch to the `slim` variant — set `runner.image` accordingly.
+- **CGO.** `runner-go:1.27` ships `golang:1.27.4-trixie`, which has the C toolchain. Pure-Go projects can switch to the `slim` variant — set `runner.image` accordingly.
 
 ## Worked example
 
@@ -54,7 +54,7 @@ go 1.22.1
 ```yaml
 version: 1
 runner:
-  image: ghcr.io/mergecrew/runner-go:1.22
+  image: ghcr.io/mergecrew/runner-go:1.27
   resources: { cpu: 8, memory: 16Gi, timeout: 60m }
 build:
   commands:

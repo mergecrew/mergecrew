@@ -1,6 +1,6 @@
 # Stack cookbook: Python
 
-Default workspace image: [`ghcr.io/mergecrew/runner-python:3.12`](22-runner-images.md).
+Default workspace image: [`ghcr.io/mergecrew/runner-python:3.14`](22-runner-images.md).
 
 ## Detection signals
 
@@ -72,7 +72,7 @@ python 3.11.7
 # mergecrew.yaml
 version: 1
 runner:
-  image: ghcr.io/mergecrew/runner-python:3.12
+  image: ghcr.io/mergecrew/runner-python:3.14
 build:
   commands:
     test:      { cmd: "bash", args: ["scripts/test.sh"] }

@@ -39,8 +39,8 @@ const EXAMPLES: Array<{ title: string; description: string; yaml: string }> = [
   {
     title: 'Pin a specific runner image',
     description:
-      'Use a stock image (`mergecrew/runner-python:3.12`) or a BYO `ghcr.io/your-org/runner:tag`. Private registries authenticate via `runner.imagePullSecret` (see docs).',
-    yaml: `runner:\n  image: ghcr.io/mergecrew/runner-polyglot:latest`,
+      'Use a stock image (`ghcr.io/mergecrew/runner-python:3.14`) or a BYO `ghcr.io/your-org/runner:tag`. Private registries authenticate via `runner.imagePullSecret` (see docs).',
+    yaml: `runner:\n  image: ghcr.io/mergecrew/runner-polyglot:lts`,
   },
   {
     title: 'Tighten resource limits',

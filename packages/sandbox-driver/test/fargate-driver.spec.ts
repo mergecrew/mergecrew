@@ -47,7 +47,7 @@ describe('FargateDriver', () => {
       taskDefinition: 'mergecrew-runner:1',
       subnets: ['subnet-aaa', 'subnet-bbb'],
       securityGroups: ['sg-1'],
-      defaultImage: 'ghcr.io/mergecrew/runner-polyglot:latest',
+      defaultImage: 'ghcr.io/mergecrew/runner-polyglot:lts',
     });
   });
 
