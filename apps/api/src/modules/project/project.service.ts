@@ -60,6 +60,12 @@ const TELEMETRY_DEPLOY_PROVIDERS = new Set<string>([
   'railway',
 ]);
 
+/**
+ * Deploy adapters that can't be saved as a target: the runner has no
+ * path that deploys through them (#1071).
+ */
+const DEPLOY_ADAPTERS_NOT_RUN = new Set<string>(['fly', 'railway']);
+
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 const SUPPORTED_ERROR_TRACKERS = ['sentry'] as const;
 type ErrorTrackerAdapterId = (typeof SUPPORTED_ERROR_TRACKERS)[number];
@@ -583,6 +589,15 @@ export class ProjectService {
     adapterId: string;
     config: Record<string, unknown>;
   }) {
+    if (DEPLOY_ADAPTERS_NOT_RUN.has(input.adapterId)) {
+      // Adapters exist for these but runs never deploy through them, so
+      // a saved target would silently do nothing. Rows saved earlier stay
+      // readable; saving again needs another adapter.
+      throw new ValidationError(
+        `deploy adapter ${input.adapterId} isn't supported by runs yet; use External CI/CD or GitHub Actions (for example a workflow that runs your provider's deploy)`,
+        { field: 'adapterId', reason: 'DEPLOY_ADAPTER_NOT_SUPPORTED' },
+      );
+    }
     const project = await this.detail(slug);
     if (input.adapterId === 'github-actions') {
       // The GitHub Actions adapter mints installation tokens from the

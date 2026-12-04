@@ -16,6 +16,10 @@ const kitMock = {
     listJobsForWorkflowRun: vi.fn(),
     getWorkflowRun: vi.fn(),
   },
+  repos: {
+    listDeployments: vi.fn(),
+    listDeploymentStatuses: vi.fn(),
+  },
 };
 
 const authCalls: unknown[] = [];
@@ -34,7 +38,11 @@ vi.mock('@octokit/rest', () => ({
   }),
 }));
 
-import { GitHubActionsProvider, createBoundGitHubActionsProvider } from '../src/github-actions.js';
+import {
+  CORRELATION_INPUT,
+  GitHubActionsProvider,
+  createBoundGitHubActionsProvider,
+} from '../src/github-actions.js';
 import {
   expectValidHandle,
   expectValidStatus,
@@ -54,9 +62,10 @@ let provider: GitHubActionsProvider;
 
 beforeEach(() => {
   provider = new GitHubActionsProvider({ appId: '1', privateKey: 'TEST' });
-  for (const fn of Object.values(kitMock.actions)) {
+  for (const fn of [...Object.values(kitMock.actions), ...Object.values(kitMock.repos)]) {
     if (typeof fn === 'function' && 'mockReset' in fn) (fn as any).mockReset();
   }
+  authCalls.length = 0;
 });
 
 afterEach(() => {
@@ -339,5 +348,252 @@ describe('createBoundGitHubActionsProvider', () => {
 describe('GitHubActionsProvider — surface', () => {
   it('exposes id "github-actions"', () => {
     expect(provider.id).toBe('github-actions');
+  });
+});
+
+describe('GitHubActionsProvider — dispatch, status and URL (#1070)', () => {
+  const sha = 'a'.repeat(40);
+  const shaTarget = makeTarget('github-actions', {
+    installationId: '12345',
+    repoFullName: 'acme/web',
+    workflowFilename: 'deploy-dev.yml',
+    inputsTemplate: { branch: '${ref.branch}', commit: '${ref.sha}' },
+    urlResolution: 'pattern',
+    urlPattern: 'https://${branch}.preview.example.com/${sha}',
+  });
+
+  function oneRecentRun(id: number, branch: string) {
+    kitMock.actions.listWorkflowRuns.mockResolvedValue({
+      data: { workflow_runs: [{ id, head_branch: branch, created_at: new Date().toISOString() }] },
+    });
+    kitMock.actions.listJobsForWorkflowRun.mockResolvedValueOnce({
+      data: { jobs: [{ name: 'deploy cid' }] },
+    });
+  }
+
+  function finishedRun(conclusion: string, headSha = sha, headBranch = 'mergecrew/x') {
+    kitMock.actions.getWorkflowRun.mockResolvedValueOnce({
+      data: {
+        status: 'completed',
+        conclusion,
+        updated_at: '2026-05-10T00:00:00Z',
+        head_sha: headSha,
+        head_branch: headBranch,
+      },
+    });
+    kitMock.actions.listJobsForWorkflowRun.mockResolvedValueOnce({
+      data: { jobs: [{ name: 'deploy', status: 'completed', conclusion }] },
+    });
+  }
+
+  it('renders ${ref.sha} from the head commit and sends the correlation input', async () => {
+    kitMock.actions.createWorkflowDispatch.mockResolvedValueOnce({ data: {} });
+    oneRecentRun(501, 'mergecrew/x');
+    await provider.triggerDeploy(shaTarget, {
+      ref: sha,
+      branch: 'mergecrew/x',
+      correlationId: 'cid',
+    });
+    expect(kitMock.actions.createWorkflowDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ref: 'mergecrew/x',
+        inputs: { branch: 'mergecrew/x', commit: sha, [CORRELATION_INPUT]: 'cid' },
+      }),
+    );
+  });
+
+  it('getStatus works right after triggerDeploy and success carries the URL', async () => {
+    kitMock.actions.createWorkflowDispatch.mockResolvedValueOnce({ data: {} });
+    oneRecentRun(502, 'mergecrew/x');
+    const handle = await provider.triggerDeploy(shaTarget, {
+      ref: sha,
+      branch: 'mergecrew/x',
+      correlationId: 'cid',
+    });
+
+    finishedRun('success');
+    const s = await provider.getStatus(handle);
+    expect(s).toEqual({
+      kind: 'success',
+      url: `https://mergecrew/x.preview.example.com/${sha}`,
+      finishedAt: '2026-05-10T00:00:00Z',
+    });
+
+    finishedRun('success');
+    const r = await provider.awaitCompletion(handle, 1_000, new AbortController().signal);
+    expect(r.url).toBe(`https://mergecrew/x.preview.example.com/${sha}`);
+  });
+
+  it('retries without the correlation input when the workflow does not declare it, and warns', async () => {
+    const err = Object.assign(
+      new Error('Unexpected inputs provided: ["mergecrew_correlation_id"]'),
+      {
+        status: 422,
+      },
+    );
+    kitMock.actions.createWorkflowDispatch
+      .mockRejectedValueOnce(err)
+      .mockResolvedValueOnce({ data: {} });
+    oneRecentRun(503, 'mergecrew/x');
+    const warnings: string[] = [];
+    const p = new GitHubActionsProvider({
+      appId: '1',
+      privateKey: 'TEST',
+      onWarning: (m) => warnings.push(m),
+    });
+    const handle = await p.triggerDeploy(shaTarget, {
+      ref: sha,
+      branch: 'mergecrew/x',
+      correlationId: 'cid',
+    });
+    expect(handle.externalRunId).toBe('503');
+    expect(kitMock.actions.createWorkflowDispatch).toHaveBeenCalledTimes(2);
+    expect(kitMock.actions.createWorkflowDispatch.mock.calls[1]![0].inputs).toEqual({
+      branch: 'mergecrew/x',
+      commit: sha,
+    });
+    expect(warnings).toEqual([expect.stringContaining(CORRELATION_INPUT)]);
+  });
+
+  it('does not retry other dispatch errors', async () => {
+    const err = Object.assign(new Error('Unexpected inputs provided: ["other"]'), { status: 422 });
+    kitMock.actions.createWorkflowDispatch.mockRejectedValueOnce(err);
+    await expect(
+      provider.triggerDeploy(shaTarget, { ref: sha, branch: 'mergecrew/x', correlationId: 'cid' }),
+    ).rejects.toThrow(/other/);
+    expect(kitMock.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('observe mode asks only for Actions read', async () => {
+    kitMock.actions.listWorkflowRuns.mockResolvedValueOnce({
+      data: {
+        workflow_runs: [
+          { id: 504, head_branch: 'mergecrew/x', created_at: new Date().toISOString() },
+        ],
+      },
+    });
+    await provider.triggerDeploy(
+      makeTarget('github-actions', { ...shaTarget.config, triggerMode: 'observe' }),
+      {
+        ref: sha,
+        branch: 'mergecrew/x',
+        correlationId: 'cid',
+      },
+    );
+    expect(authCalls).toEqual([
+      expect.objectContaining({ permissions: { actions: 'read', metadata: 'read' } }),
+    ]);
+  });
+
+  it('delegates token minting and the dispatch, reading Actions only', async () => {
+    const mint = vi.fn(async () => 'ghs_delegated');
+    const dispatchWorkflow = vi.fn(async () => ({ correlationInputSent: true }));
+    const p = new GitHubActionsProvider({
+      appId: 'api-minted',
+      privateKey: '',
+      mintInstallationToken: mint,
+      dispatchWorkflow,
+    });
+    oneRecentRun(505, 'mergecrew/x');
+    const handle = await p.triggerDeploy(shaTarget, {
+      ref: sha,
+      branch: 'mergecrew/x',
+      correlationId: 'cid',
+    });
+    expect(handle.externalRunId).toBe('505');
+    expect(dispatchWorkflow).toHaveBeenCalledWith({
+      target: shaTarget,
+      branch: 'mergecrew/x',
+      sha,
+      correlationId: 'cid',
+    });
+    expect(mint).toHaveBeenCalledWith({
+      installationId: '12345',
+      repositoryNames: ['web'],
+      permissions: { actions: 'read', metadata: 'read' },
+    });
+    expect(kitMock.actions.createWorkflowDispatch).not.toHaveBeenCalled();
+    expect(authCalls).toHaveLength(0);
+  });
+
+  it('dispatch() starts the workflow with an Actions-write token and nothing else', async () => {
+    kitMock.actions.createWorkflowDispatch.mockResolvedValueOnce({ data: {} });
+    await expect(
+      provider.dispatch(shaTarget, { branch: 'mergecrew/x', sha, correlationId: 'cid' }),
+    ).resolves.toEqual({
+      correlationInputSent: true,
+    });
+    expect(authCalls).toEqual([
+      expect.objectContaining({ permissions: { actions: 'write', metadata: 'read' } }),
+    ]);
+    expect(kitMock.actions.listWorkflowRuns).not.toHaveBeenCalled();
+  });
+
+  describe('workflow_output', () => {
+    const woTarget = makeTarget('github-actions', {
+      ...shaTarget.config,
+      urlResolution: 'workflow_output',
+    });
+
+    it('reads the environment URL the deploy job recorded for the run commit', async () => {
+      kitMock.actions.createWorkflowDispatch.mockResolvedValueOnce({ data: {} });
+      oneRecentRun(506, 'mergecrew/x');
+      const handle = await provider.triggerDeploy(woTarget, {
+        ref: sha,
+        branch: 'mergecrew/x',
+        correlationId: 'cid',
+      });
+      expect(authCalls).toEqual([
+        expect.objectContaining({
+          permissions: { actions: 'write', metadata: 'read', deployments: 'read' },
+        }),
+      ]);
+
+      finishedRun('success');
+      kitMock.repos.listDeployments.mockResolvedValueOnce({ data: [{ id: 2 }, { id: 1 }] });
+      kitMock.repos.listDeploymentStatuses
+        .mockResolvedValueOnce({ data: [{ state: 'in_progress', environment_url: '' }] })
+        .mockResolvedValueOnce({
+          data: [{ state: 'success', environment_url: 'https://dev-42.example.com' }],
+        });
+      const s = await provider.getStatus(handle);
+      expect(s).toMatchObject({ kind: 'success', url: 'https://dev-42.example.com' });
+      expect(kitMock.repos.listDeployments).toHaveBeenCalledWith(
+        expect.objectContaining({ owner: 'acme', repo: 'web', sha }),
+      );
+    });
+
+    it('warns and reports no URL when deployments cannot be read', async () => {
+      kitMock.actions.createWorkflowDispatch.mockResolvedValueOnce({ data: {} });
+      oneRecentRun(507, 'mergecrew/x');
+      const warnings: string[] = [];
+      const p = new GitHubActionsProvider({
+        appId: '1',
+        privateKey: 'TEST',
+        onWarning: (m) => warnings.push(m),
+      });
+      const handle = await p.triggerDeploy(woTarget, {
+        ref: sha,
+        branch: 'mergecrew/x',
+        correlationId: 'cid',
+      });
+      finishedRun('success');
+      kitMock.repos.listDeployments.mockRejectedValueOnce(
+        Object.assign(new Error('Resource not accessible'), { status: 403 }),
+      );
+      const s = await p.getStatus(handle);
+      expect(s).toMatchObject({ kind: 'success', url: '' });
+      expect(warnings).toEqual([expect.stringContaining('Deployments: Read')]);
+    });
+  });
+
+  it('resolveUrlForRef fills ${branch} and ${sha} separately when both are known', async () => {
+    await expect(
+      provider.resolveUrlForRef(shaTarget, 'mergecrew/x', { branch: 'mergecrew/x', sha }),
+    ).resolves.toBe(`https://mergecrew/x.preview.example.com/${sha}`);
+    // A bare branch no longer doubles as the SHA.
+    await expect(provider.resolveUrlForRef(shaTarget, 'feature-x')).resolves.toBe(
+      'https://feature-x.preview.example.com/',
+    );
   });
 });

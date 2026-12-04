@@ -34,6 +34,22 @@ class InstallationTokenDto {
   permissions?: Record<string, string>;
 }
 
+class DeployDispatchDto {
+  @IsString()
+  @MaxLength(255)
+  @Matches(/^[A-Za-z0-9._/-]+$/)
+  branch!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-f]{40}$/)
+  sha?: string;
+
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,128}$/)
+  correlationId!: string;
+}
+
 /**
  * Step-scoped credentials for the runner supervisor. Authenticated with
  * the step credential the orchestrator put in the step's job
@@ -46,6 +62,9 @@ class InstallationTokenDto {
  *   POST /v1/runner/steps/:stepId/installation-token
  *     → a GitHub installation token for the project's connected
  *       repository, with explicit, bounded permissions.
+ *   POST /v1/runner/steps/:stepId/deploy-dispatch
+ *     → starts the project's GitHub Actions dev deploy workflow on one
+ *       of its changeset branches.
  */
 @Controller('v1/runner/steps')
 export class RunnerCredentialsController {
@@ -70,5 +89,16 @@ export class RunnerCredentialsController {
   ): Promise<{ token: string }> {
     const claims = await this.svc.authorize(authHeader, stepId);
     return this.svc.installationToken(claims, body);
+  }
+
+  @Post(':stepId/deploy-dispatch')
+  @HttpCode(200)
+  async deployDispatch(
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('stepId') stepId: string,
+    @Body() body: DeployDispatchDto,
+  ): Promise<{ correlationInputSent: boolean }> {
+    const claims = await this.svc.authorize(authHeader, stepId);
+    return this.svc.deployDispatch(claims, body);
   }
 }

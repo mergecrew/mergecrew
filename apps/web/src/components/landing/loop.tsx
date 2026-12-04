@@ -18,7 +18,7 @@ const STAGES = [
   {
     num: '03 · 09:18',
     h: 'Deploy',
-    p: 'Pluggable adapter ships the PR to dev — Vercel, Fly, GH Actions.',
+    p: 'Pluggable adapter ships the PR to dev — Vercel, Netlify, GH Actions.',
   },
   {
     num: '04 · 09:22',

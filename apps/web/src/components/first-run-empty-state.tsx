@@ -38,7 +38,7 @@ export function FirstRunEmptyState({ orgSlug }: { orgSlug: string }) {
         </li>
         <CTA
           title="Read the deploy-target cookbook"
-          description="Copy-paste configs for the common shapes: Vercel preview, push-triggered ECS Fargate, manual prod gate, raw AWS SDK, Fly / Render / Railway."
+          description="Copy-paste configs for the common shapes: Vercel preview, push-triggered ECS Fargate, manual prod gate, raw AWS SDK, Render, Netlify."
           href="https://github.com/mergecrew/mergecrew/blob/main/docs/connect-repo.md#deploy-targets"
           external
           buttonLabel="Open cookbook"

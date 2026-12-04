@@ -1,6 +1,8 @@
 import {
   RUN_BRANCH_PREFIX,
   assertPushableBranch,
+  assertValidBranchName,
+  runGit,
   gitAddedLines,
   gitDiffNumstat,
   type NumstatEntry,
@@ -70,6 +72,30 @@ export async function checkDeployAllowed(opts: {
     };
   }
   return { ok: true };
+}
+
+/**
+ * Head commit of a local branch (or its `origin/` tracking ref), for the
+ * deploy's `${ref.sha}` / `${sha}`. Null when neither ref exists.
+ */
+export async function branchHeadSha(workspacePath: string, branch: string): Promise<string | null> {
+  try {
+    assertValidBranchName(branch);
+  } catch {
+    return null;
+  }
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    try {
+      const r = await runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+        cwd: workspacePath,
+      });
+      const sha = r.stdout.trim();
+      if (/^[0-9a-f]{40}$/.test(sha)) return sha;
+    } catch {
+      // try the next ref
+    }
+  }
+  return null;
 }
 
 /**

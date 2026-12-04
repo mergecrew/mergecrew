@@ -67,6 +67,42 @@ describe('step credential client', () => {
     );
   });
 
+  it('asks the API to dispatch the dev deploy, sending the SHA only when it is a commit hash', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, { correlationInputSent: false }))
+      .mockResolvedValueOnce(jsonResponse(200, { correlationInputSent: true }))
+      .mockResolvedValueOnce(jsonResponse(403, { code: 'BRANCH_NOT_A_CHANGESET' }));
+    const c = stepCredentialClient({
+      baseUrl: 'http://api:4000',
+      stepId: 's',
+      credential: 'mcs1.a.b',
+      fetchImpl,
+    });
+    const sha = 'b'.repeat(40);
+    await expect(
+      c.dispatchDeployWorkflow({ branch: 'mergecrew/x', sha, correlationId: 'c1' }),
+    ).resolves.toEqual({ correlationInputSent: false });
+    expect(fetchImpl.mock.calls[0][0]).toBe('http://api:4000/v1/runner/steps/s/deploy-dispatch');
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      branch: 'mergecrew/x',
+      sha,
+      correlationId: 'c1',
+    });
+    await c.dispatchDeployWorkflow({
+      branch: 'mergecrew/x',
+      sha: 'mergecrew/x',
+      correlationId: 'c2',
+    });
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({
+      branch: 'mergecrew/x',
+      correlationId: 'c2',
+    });
+    await expect(
+      c.dispatchDeployWorkflow({ branch: 'other', correlationId: 'c3' }),
+    ).rejects.toThrow(/HTTP 403 BRANCH_NOT_A_CHANGESET/);
+  });
+
   it('decides between local and API-held secrets from KMS_MASTER_KEY', () => {
     expect(usesBrokeredSecrets({})).toBe(true);
     expect(usesBrokeredSecrets({ KMS_MASTER_KEY: ' ' })).toBe(true);
