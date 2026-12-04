@@ -214,7 +214,7 @@ cp .env.example .env
 pnpm install
 ```
 
-The default `.env` works out of the box for local dev. **Auto-login is enabled by default** (`MERGECREW_DEV_AUTO_LOGIN=true`), so you do not need to set up GitHub or Google OAuth to use the app — you'll be signed in as a built-in demo user.
+`.env.example` ships production-safe values, so turn on **auto-login** for local dev: set `MERGECREW_DEV_AUTO_LOGIN=true` in `.env`. You then don't need to set up GitHub or Google OAuth to use the app — you'll be signed in as a built-in demo user. (The API and web refuse to start with it under `NODE_ENV=production`.)
 
 ### 3. Start Postgres + Redis (Docker)
 

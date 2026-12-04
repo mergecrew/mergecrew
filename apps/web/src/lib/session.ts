@@ -9,7 +9,7 @@ import {
   USER_OVERRIDE_COOKIE,
   clientIpFromHeaders,
 } from './auth-cookies';
-import { bffTrustToken } from './secrets';
+import { bffTrustToken, isDevAutoLoginEnabled } from './secrets';
 
 /**
  * Cookie names re-exported for existing importers. See auth-cookies.ts.
@@ -24,11 +24,13 @@ import { bffTrustToken } from './secrets';
  */
 export { JWT_OVERRIDE_COOKIE, USER_OVERRIDE_COOKIE, SIGNED_OUT_COOKIE, MFA_PENDING_COOKIE };
 
+/**
+ * Dev auto-login: on by default outside production. In production it stays
+ * off unless the explicit override is set (see lib/secrets.ts), and the
+ * server refuses to boot when it is requested without that override.
+ */
 export function isDevAutoLogin(): boolean {
-  const raw =
-    process.env.MERGECREW_DEV_AUTO_LOGIN ??
-    (process.env.NODE_ENV === 'production' ? 'false' : 'true');
-  return raw === 'true';
+  return isDevAutoLoginEnabled(process.env);
 }
 
 function devUserEmail(): string {

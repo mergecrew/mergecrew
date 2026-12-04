@@ -14,7 +14,7 @@ import {
   verifiedGithubEmail,
   verifiedGoogleEmail,
 } from '../src/lib/oauth-email';
-import { bffTrustToken, productionSecretsError } from '../src/lib/secrets';
+import { bffTrustToken, isDevAutoLoginEnabled, productionSecretsError } from '../src/lib/secrets';
 
 const user = { id: 'u1', email: 'u@example.com', name: null };
 
@@ -131,5 +131,65 @@ describe('web production secrets', () => {
   it('never falls back to the dev trust token in production', () => {
     expect(bffTrustToken({ NODE_ENV: 'production' })).toBe('');
     expect(bffTrustToken({})).toBe('dev-trust-token');
+  });
+});
+
+describe('dev auto-login in production', () => {
+  const strong = {
+    NODE_ENV: 'production',
+    NEXTAUTH_SECRET: 'a'.repeat(64),
+    BFF_TRUST_TOKEN: 'b'.repeat(64),
+  };
+  const OVERRIDE = 'MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION';
+
+  it('refuses to start with MERGECREW_DEV_AUTO_LOGIN=true', () => {
+    expect(productionSecretsError({ ...strong, MERGECREW_DEV_AUTO_LOGIN: 'true' })).toMatch(
+      /refusing to start in production with MERGECREW_DEV_AUTO_LOGIN=true/,
+    );
+  });
+
+  it('is not covered by MERGECREW_ALLOW_INSECURE_DEFAULTS', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(
+        productionSecretsError({
+          ...strong,
+          MERGECREW_DEV_AUTO_LOGIN: 'true',
+          MERGECREW_ALLOW_INSECURE_DEFAULTS: 'true',
+        }),
+      ).toMatch(/MERGECREW_DEV_AUTO_LOGIN=true/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('starts with the explicit override, with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(
+        productionSecretsError({ ...strong, MERGECREW_DEV_AUTO_LOGIN: 'true', [OVERRIDE]: 'true' }),
+      ).toBeNull();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(OVERRIDE));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('only signs visitors in automatically outside production, or with the override', () => {
+    expect(
+      isDevAutoLoginEnabled({ NODE_ENV: 'production', MERGECREW_DEV_AUTO_LOGIN: 'true' }),
+    ).toBe(false);
+    expect(isDevAutoLoginEnabled({ NODE_ENV: 'production' })).toBe(false);
+    expect(
+      isDevAutoLoginEnabled({
+        NODE_ENV: 'production',
+        MERGECREW_DEV_AUTO_LOGIN: 'true',
+        [OVERRIDE]: 'true',
+      }),
+    ).toBe(true);
+    expect(isDevAutoLoginEnabled({ NODE_ENV: 'development' })).toBe(true);
+    expect(
+      isDevAutoLoginEnabled({ NODE_ENV: 'development', MERGECREW_DEV_AUTO_LOGIN: 'false' }),
+    ).toBe(false);
   });
 });

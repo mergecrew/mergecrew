@@ -3,6 +3,7 @@ import {
   DEV_KMS_MASTER_KEY,
   assertProductionSecrets,
   bffTrustToken,
+  isDevAutoLoginEnabled,
   findSecretProblems,
   isInsecureKmsKey,
   jwtSecret,
@@ -90,5 +91,65 @@ describe('safeEqual', () => {
     expect(safeEqual('ab', 'abc')).toBe(false);
     expect(safeEqual(undefined, 'abc')).toBe(false);
     expect(safeEqual('', '')).toBe(false);
+  });
+});
+
+describe('dev auto-login in production', () => {
+  const OVERRIDE = 'MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION';
+
+  it('refuses to boot with MERGECREW_DEV_AUTO_LOGIN=true and NODE_ENV=production', () => {
+    expect(() => assertProductionSecrets({ ...good(), MERGECREW_DEV_AUTO_LOGIN: 'true' })).toThrow(
+      /MERGECREW_DEV_AUTO_LOGIN=true/,
+    );
+  });
+
+  it('is not covered by MERGECREW_ALLOW_INSECURE_DEFAULTS', () => {
+    expect(() =>
+      assertProductionSecrets({
+        ...good(),
+        MERGECREW_DEV_AUTO_LOGIN: 'true',
+        MERGECREW_ALLOW_INSECURE_DEFAULTS: 'true',
+      }),
+    ).toThrow(/refusing to start/);
+  });
+
+  it('boots with the explicit override, with a warning', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(() =>
+        assertProductionSecrets({
+          ...good(),
+          MERGECREW_DEV_AUTO_LOGIN: 'true',
+          [OVERRIDE]: 'true',
+        }),
+      ).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(OVERRIDE));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('boots when auto-login is off or unset in production', () => {
+    expect(() =>
+      assertProductionSecrets({ ...good(), MERGECREW_DEV_AUTO_LOGIN: 'false' }),
+    ).not.toThrow();
+    expect(() => assertProductionSecrets(good())).not.toThrow();
+  });
+
+  it('never enables auto-login in production without the override', () => {
+    expect(
+      isDevAutoLoginEnabled({ NODE_ENV: 'production', MERGECREW_DEV_AUTO_LOGIN: 'true' }),
+    ).toBe(false);
+    expect(
+      isDevAutoLoginEnabled({
+        NODE_ENV: 'production',
+        MERGECREW_DEV_AUTO_LOGIN: 'true',
+        [OVERRIDE]: 'true',
+      }),
+    ).toBe(true);
+    expect(isDevAutoLoginEnabled({ NODE_ENV: 'development' })).toBe(true);
+    expect(
+      isDevAutoLoginEnabled({ NODE_ENV: 'development', MERGECREW_DEV_AUTO_LOGIN: 'false' }),
+    ).toBe(false);
   });
 });

@@ -35,11 +35,58 @@ export function findWebSecretProblems(env: Env = process.env): string[] {
 }
 
 /**
+ * The only way to keep dev auto-login on with NODE_ENV=production. Separate
+ * from MERGECREW_ALLOW_INSECURE_DEFAULTS on purpose: auto-login signs every
+ * visitor in, so it needs its own, explicit opt-in. Only the localhost trial
+ * stack (docker-compose.full.yml) sets it.
+ */
+export const DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE = 'MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION';
+
+/** MERGECREW_DEV_AUTO_LOGIN as configured: on when `true`, default on outside production. */
+function devAutoLoginRequested(env: Env): boolean {
+  const raw = env.MERGECREW_DEV_AUTO_LOGIN ?? (env.NODE_ENV === 'production' ? 'false' : 'true');
+  return raw === 'true';
+}
+
+function devAutoLoginOverridden(env: Env): boolean {
+  return env[DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE] === 'true';
+}
+
+/**
+ * Whether dev auto-login is in effect. In production it never is unless the
+ * explicit override is set, even if the boot check was skipped.
+ */
+export function isDevAutoLoginEnabled(env: Env = process.env): boolean {
+  if (!devAutoLoginRequested(env)) return false;
+  return env.NODE_ENV !== 'production' || devAutoLoginOverridden(env);
+}
+
+/** Error for a production server configured with dev auto-login, else null. */
+export function devAutoLoginProductionError(env: Env = process.env): string | null {
+  if (env.NODE_ENV !== 'production' || !devAutoLoginRequested(env)) return null;
+  if (devAutoLoginOverridden(env)) {
+    console.warn(
+      `[web] WARNING: MERGECREW_DEV_AUTO_LOGIN=true with NODE_ENV=production and ${DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE}=true: ` +
+        'every visitor is signed in as the dev user. Only for a localhost trial stack.',
+    );
+    return null;
+  }
+  return (
+    '[web] refusing to start in production with MERGECREW_DEV_AUTO_LOGIN=true: it signs every visitor in as ' +
+    'the dev user. Set MERGECREW_DEV_AUTO_LOGIN=false (or remove it). A localhost-only trial stack can set ' +
+    `${DEV_AUTO_LOGIN_PRODUCTION_OVERRIDE}=true instead.`
+  );
+}
+
+/**
  * Returns an error message when the server must not start, null otherwise.
- * Logs a warning instead when the insecure-defaults escape hatch is set.
+ * Logs a warning instead when the insecure-defaults escape hatch is set
+ * (secrets only; dev auto-login has its own override).
  */
 export function productionSecretsError(env: Env = process.env): string | null {
   if (env.NODE_ENV !== 'production') return null;
+  const devLogin = devAutoLoginProductionError(env);
+  if (devLogin) return devLogin;
   const problems = findWebSecretProblems(env);
   if (problems.length === 0) return null;
   const msg =

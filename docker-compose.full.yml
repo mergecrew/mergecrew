@@ -144,6 +144,10 @@ services:
         # otherwise refuses to boot with them. Never set this on a
         # deployment reachable by anyone else — generate real secrets.
         MERGECREW_ALLOW_INSECURE_DEFAULTS: 'true'
+        # Same, for dev auto-login: the web refuses to boot with
+        # MERGECREW_DEV_AUTO_LOGIN=true under NODE_ENV=production unless
+        # this is set. Localhost trial only.
+        MERGECREW_INSECURE_DEV_AUTO_LOGIN_IN_PRODUCTION: 'true'
         LOG_LEVEL: info
         # Plumbed through for the local-stack e2e (#228). Empty in normal
         # trial use; set to `1` by scripts/e2e-local.sh so the agent loop
