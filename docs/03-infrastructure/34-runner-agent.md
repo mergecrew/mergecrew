@@ -154,6 +154,22 @@ The settings pages compute the badge from the runner's last check-in: **online**
 - **Online, but runs don't start.** Open the project overview: the Status tile and the "Runs can't start yet" card list what else is missing (an LLM provider, a repo, a dev deploy target).
 - **`exec format error`.** The host is 32-bit. Use a 64-bit OS.
 
+## Limits and timeouts
+
+Steps on a bring-your-own runner hold a supervisor slot on the deployment while the agent works, so they are bounded:
+
+| Limit                                                   | Default                                                              | Setting                              |
+| ------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------ |
+| BYO steps one org may run at once, per supervisor       | half of `RUNNER_CONCURRENCY` (at least 1)                            | `RUNNER_MAX_SLOTS_PER_ORG`           |
+| BYO steps across all orgs, per supervisor               | `RUNNER_CONCURRENCY` - 1 (at least 1), so built-in steps keep a slot | `RUNNER_MAX_BYO_SLOTS`               |
+| Wall-clock budget for one BYO step                      | 60 minutes                                                           | `RUNNER_REMOTE_STEP_MAX_MS`          |
+| Time for the agent to take an op                        | 60 s                                                                 | `RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC` |
+| Time to answer an `exec`                                | its own timeout + 60 s (10 min when unset, 15 min max)               |                                      |
+| Time to answer `start` / other ops                      | 5 min / 2 min                                                        |                                      |
+| Concurrency cap for an untrusted org (`0` = this value) | 4                                                                    | `ORG_CONCURRENCY_CAP_MAX`            |
+
+A step over its org's slot limit goes back to the queue for a few seconds and other orgs' steps run meanwhile. A step over its budget is aborted like a cancellation.
+
 ## Protocol (for debugging)
 
 ### Job endpoints

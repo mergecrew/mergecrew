@@ -38,6 +38,38 @@ export function resultKey(stepId: string, opId: string): string {
  */
 const MAX_OP_WAIT_SEC = 15 * 60;
 
+/** Marks an op as taken by the agent (set by `pollNextOp`). */
+export function pickedKey(stepId: string, opId: string): string {
+  return `runner-agent:sandbox-op-picked:${stepId}:${opId}`;
+}
+
+/**
+ * How long the agent has to take an op off the list before dispatch
+ * gives up (RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC, default 60). An agent
+ * that is gone or never polls frees the supervisor's slot quickly.
+ */
+export function opPickupTimeoutSec(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.RUNNER_AGENT_OP_PICKUP_TIMEOUT_SEC);
+  return Number.isFinite(n) && n > 0 ? Math.ceil(n) : 60;
+}
+
+/**
+ * How long to wait for an op's result. `exec` waits its own timeout plus
+ * a minute (10 minutes when it sets none); `start` 5 minutes (it may pull
+ * an image); every other op 2 minutes. Never more than 15 minutes.
+ * Mirrors HttpSandboxDriver's client-side timeouts.
+ */
+export function opWaitSec(op: string, args: unknown): number {
+  if (op === 'exec') {
+    const t = Number((args as { timeoutMs?: unknown } | null)?.timeoutMs);
+    return Number.isFinite(t) && t > 0
+      ? Math.min(MAX_OP_WAIT_SEC, Math.ceil(t / 1000) + 60)
+      : 10 * 60;
+  }
+  if (op === 'start') return 5 * 60;
+  return 2 * 60;
+}
+
 export interface OpEnvelope {
   opId: string;
   op: string;
@@ -103,20 +135,37 @@ export class SandboxOpsService {
 
     // LPUSH onto the ops queue (RPUSH would also work; LPUSH+BRPOP is
     // the conventional FIFO pairing for ioredis).
-    await this.queues.connectionHandle().lpush(opsKey(stepId), JSON.stringify(envelope));
+    const serialized = JSON.stringify(envelope);
+    const shared = this.queues.connectionHandle();
+    await shared.lpush(opsKey(stepId), serialized);
 
-    // BRPOP the per-(step, op) result list. Timeout is clamped to a
-    // sane upper bound — long enough for a 10-minute build, short
-    // enough that a stuck request can't hold a connection forever.
-    const popped = await blockingOrTooMany(() =>
-      this.queues.withBlockingConnection(`dispatch:${stepId}`, (redis) =>
-        redis.brpop(resultKey(stepId, opId), MAX_OP_WAIT_SEC),
-      ),
-    );
+    // Two phases: the agent must take the op within the pickup window,
+    // then answer within the op's own budget (`opWaitSec`).
+    const waitSec = opWaitSec(op, args);
+    const pickupSec = Math.min(waitSec, opPickupTimeoutSec());
+    const brpop = (sec: number) =>
+      blockingOrTooMany(() =>
+        this.queues.withBlockingConnection(`dispatch:${stepId}`, (redis) =>
+          redis.brpop(resultKey(stepId, opId), sec),
+        ),
+      );
+    let popped = await brpop(pickupSec);
+    if (!popped) {
+      const picked = await shared.get(pickedKey(stepId, opId));
+      if (!picked) {
+        // Withdraw it so a late agent doesn't run an op nobody waits for.
+        await shared.lrem(opsKey(stepId), 1, serialized);
+        throw new RequestTimeoutException({
+          code: 'SANDBOX_OP_NOT_PICKED_UP',
+          message: `no runner-agent took op ${op} on step ${stepId} within ${pickupSec}s`,
+        });
+      }
+      if (waitSec > pickupSec) popped = await brpop(waitSec - pickupSec);
+    }
     if (!popped) {
       throw new RequestTimeoutException({
         code: 'SANDBOX_OP_TIMEOUT',
-        message: `agent did not return a result for op ${op} on step ${stepId} within ${MAX_OP_WAIT_SEC}s`,
+        message: `agent did not return a result for op ${op} on step ${stepId} within ${waitSec}s`,
       });
     }
     const [, raw] = popped;
@@ -156,6 +205,10 @@ export class SandboxOpsService {
       this.logger.warn(`dropped an unsigned or mis-signed sandbox op for step ${stepId}`);
       return null;
     }
+    // Tell the waiting dispatch the agent has it (see `dispatch`).
+    await this.queues
+      .connectionHandle()
+      .set(pickedKey(stepId, parsed.opId), '1', 'EX', MAX_OP_WAIT_SEC);
     return parsed;
   }
 

@@ -66,8 +66,28 @@ function makeService(intent: { id: string; body: string; status: string } | null
   };
   const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
   const tenant = { require: () => ({ organizationId: ORG_ID, userId: 'u1' }) } as any;
-  const queue = { get: () => ({ add }) } as any;
-  return { svc: new RunService(prisma, tenant, queue, {} as any, {} as any), create, intentFindFirst, add };
+  const queue = {
+    get: () => ({ add }),
+    connectionHandle: () => ({
+      multi: () => {
+        const c = {
+          incr: () => c,
+          pexpire: () => c,
+          exec: async () => [
+            [null, 1],
+            [null, 1],
+          ],
+        };
+        return c;
+      },
+    }),
+  } as any;
+  return {
+    svc: new RunService(prisma, tenant, queue, {} as any, {} as any),
+    create,
+    intentFindFirst,
+    add,
+  };
 }
 
 describe('RunService.runNow', () => {
@@ -189,8 +209,28 @@ describe('RunService.runNow with options', () => {
     };
     const prisma = { withTenant: async (_id: string, fn: (db: any) => Promise<unknown>) => fn(tx) } as any;
     const tenant = { require: () => ({ organizationId: ORG_ID, userId: 'u1' }) } as any;
-    const queueSvc = { get: () => ({ add }) } as any;
-    return { svc: new RunService(prisma, tenant, queueSvc, {} as any, {} as any), create, taskCreate, add };
+    const queueSvc = {
+      get: () => ({ add }),
+      connectionHandle: () => ({
+        multi: () => {
+          const c = {
+            incr: () => c,
+            pexpire: () => c,
+            exec: async () => [
+              [null, 1],
+              [null, 1],
+            ],
+          };
+          return c;
+        },
+      }),
+    } as any;
+    return {
+      svc: new RunService(prisma, tenant, queueSvc, {} as any, {} as any),
+      create,
+      taskCreate,
+      add,
+    };
   }
 
   it('one run per picked task, in order, as a batch; only the first is queued', async () => {

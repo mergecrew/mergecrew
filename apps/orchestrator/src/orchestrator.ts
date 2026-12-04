@@ -12,6 +12,7 @@ import {
   INTENT_STATUS_QUEUED,
   PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
+  effectiveOrgConcurrencyCap,
   findGraphEntryNode,
   findNextGraphNode,
   getNodeAgents,
@@ -1234,7 +1235,9 @@ export class Orchestrator {
         select: { orgConcurrencyCap: true },
       }),
     );
-    const cap = org?.orgConcurrencyCap ?? 0;
+    // Untrusted orgs can't opt out: their stored 0 ("unlimited") or a
+    // value above ORG_CONCURRENCY_CAP_MAX becomes the ceiling.
+    const cap = effectiveOrgConcurrencyCap(org?.orgConcurrencyCap ?? 0, organizationId);
     if (cap > 0) {
       const inflight = await withTenant(organizationId, (tx) =>
         tx.agentStep.count({

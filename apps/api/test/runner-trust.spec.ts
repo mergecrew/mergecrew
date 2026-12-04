@@ -55,7 +55,7 @@ describe('built-in runner trust keyed on org id', () => {
         findUnique: jest.fn(async () => null),
         create: jest.fn(async ({ data }: any) => ({ id: ORG_B, ...data })),
       },
-      membership: { create: jest.fn(async () => ({})) },
+      membership: { create: jest.fn(async () => ({})), count: jest.fn(async () => 0) },
       runnerProfile: { create: jest.fn(async () => ({})) },
     };
     const svc = new OrgService(fakePrisma(tx), fakeTenant(), { emit: jest.fn() } as unknown as TelemetryService);
