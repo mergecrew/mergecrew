@@ -88,6 +88,8 @@ function memoryDb() {
       ],
     },
     llmProfile: { findMany: async () => [{ preferenceOrder: ['prov/m'] }] },
+    // Nothing spent this month: the org's spend limit isn't reached.
+    llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: 0 } }) },
     runnerProfile: {
       create: async ({ data }: any) => {
         const row = { id: randomUUID(), ...data };
