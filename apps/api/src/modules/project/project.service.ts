@@ -757,6 +757,7 @@ export class ProjectService {
         proposedLabel: _p,
         inProgressLabel: _ip,
         autoQueueMaintainerIssues: _a,
+        queueBacklogIssues: _qb,
         maxIssuesPerRun: _m,
         priorityOrder: _po,
         ...rest
@@ -1152,6 +1153,7 @@ const ISSUE_SETTING_KEYS = [
   'proposedLabel',
   'inProgressLabel',
   'autoQueueMaintainerIssues',
+  'queueBacklogIssues',
   'maxIssuesPerRun',
   'priorityOrder',
 ] as const;
@@ -1172,6 +1174,7 @@ type IssueBacklogSettingsInput = {
   proposedLabel?: string;
   inProgressLabel?: string;
   autoQueueMaintainerIssues?: boolean;
+  queueBacklogIssues?: boolean;
   maxIssuesPerRun?: number;
   priorityOrder?: string[];
 };
@@ -1213,6 +1216,14 @@ export function parseIssueBacklogSettings(
   if (auto !== undefined && auto !== null) {
     if (typeof auto !== 'boolean') throw new ValidationError('autoQueueMaintainerIssues must be true or false');
     if (auto) out.autoQueueMaintainerIssues = true;
+  }
+  // Backlog mode: issues a backlog-mode run files are labelled approved
+  // and queued, so the agents feed their own queue. Off by default.
+  const queueBacklog = config?.queueBacklogIssues;
+  if (queueBacklog !== undefined && queueBacklog !== null) {
+    if (typeof queueBacklog !== 'boolean')
+      throw new ValidationError('queueBacklogIssues must be true or false');
+    if (queueBacklog) out.queueBacklogIssues = true;
   }
   const max = config?.maxIssuesPerRun;
   if (max !== undefined && max !== null && max !== '') {

@@ -16,7 +16,10 @@
  * never queued on their own: they carry the proposed label (default
  * `mergecrew:proposed`) and wait for a maintainer to add the approval
  * label. The App applying the approval label doesn't count either, so
- * agents can't feed themselves work.
+ * agents can't feed themselves work, with one opt-in exception: with
+ * `queueBacklogIssues` on, issues a backlog-mode run of the same project
+ * filed (and labelled approved when filing) are queued too
+ * (`backlog-mode.ts`). That lets the agents feed their own queue.
  *
  * An issue someone already took is never queued: it has an assignee, or
  * it carries the in-progress label (default `mergecrew:in-progress`)
@@ -35,7 +38,8 @@
  *
  * Settings live on the project's tracker config (`tracker_targets.config`):
  * `approvalLabel`, `proposedLabel`, `inProgressLabel`,
- * `autoQueueMaintainerIssues`, `maxIssuesPerRun`.
+ * `autoQueueMaintainerIssues`, `maxIssuesPerRun`, `priorityOrder`,
+ * `queueBacklogIssues`.
  */
 import {
   approvalLabelOrDefault,
@@ -88,6 +92,13 @@ export interface IssueIntakeSettings {
    * tasks not from issues, come after, oldest first. Empty: oldest first.
    */
   priorityOrder: string[];
+  /**
+   * Issues a backlog-mode run files are also given the approval label
+   * and queued (same project and repo; dependencies and priority still
+   * apply). Off by default: they wait for a maintainer like any
+   * agent-filed issue. On, the agents feed their own queue.
+   */
+  queueBacklogIssues: boolean;
 }
 
 /** Most entries a priority order may have, and the longest entry. */
@@ -141,6 +152,7 @@ export function issueIntakeSettings(config: unknown): IssueIntakeSettings {
     autoQueueMaintainerIssues: c.autoQueueMaintainerIssues === true,
     maxIssuesPerRun: maxIssuesPerRunOrDefault(c.maxIssuesPerRun),
     priorityOrder: priorityOrderOrDefault(c.priorityOrder),
+    queueBacklogIssues: c.queueBacklogIssues === true,
   };
 }
 
@@ -309,7 +321,7 @@ export interface IssueLike {
 }
 
 export type IssueQueueVerdict =
-  | { queue: true; via: 'approval_label' | 'maintainer_opened' }
+  | { queue: true; via: 'approval_label' | 'maintainer_opened' | 'backlog_run' }
   | {
       queue: false;
       reason:
@@ -379,10 +391,17 @@ export async function issueQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
   settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
-    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel' | 'queueBacklogIssues'>>,
   opts: {
     labeledBy?: GitHubActor | null;
     heldHere?: boolean;
+    /**
+     * Whether a backlog-mode run of this project filed the issue with
+     * the approval label (its recorded `tracker.create_issue` call). Only
+     * asked when `queueBacklogIssues` is on and the App both opened the
+     * issue and applied the label. Omitted: such issues aren't queued.
+     */
+    filedByBacklogRun?: () => Promise<boolean>;
     /**
      * The issue's dependencies that are still open. Only called when the
      * issue would otherwise be queued, so unapproved issues cost no
@@ -401,8 +420,12 @@ async function baseQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
   settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
-    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
-  opts: { labeledBy?: GitHubActor | null; heldHere?: boolean },
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel' | 'queueBacklogIssues'>>,
+  opts: {
+    labeledBy?: GitHubActor | null;
+    heldHere?: boolean;
+    filedByBacklogRun?: () => Promise<boolean>;
+  },
 ): Promise<IssueQueueVerdict> {
   if (issue.pull_request) return { queue: false, reason: 'pull_request' };
   if ((issue.state ?? 'open') !== 'open') return { queue: false, reason: 'closed' };
@@ -420,6 +443,18 @@ async function baseQueueVerdict(
     // (or anyone else's) never queues work.
     if (approver && !isBot(approver) && (await gate.isTrustedActor(approver))) {
       return { queue: true, via: 'approval_label' };
+    }
+    // Opt-in exception: the project lets its backlog-mode runs queue the
+    // issues they file. The App must have opened the issue and applied
+    // the label, and this project's own run must have filed it so.
+    if (
+      settings.queueBacklogIssues === true &&
+      opts.filedByBacklogRun &&
+      gate.isAppBot(issue.user) &&
+      gate.isAppBot(approver) &&
+      (await opts.filedByBacklogRun())
+    ) {
+      return { queue: true, via: 'backlog_run' };
     }
   }
   if (gate.isAppBot(issue.user)) return { queue: false, reason: 'app_proposed' };

@@ -11,6 +11,7 @@ import {
   issueQueueVerdict,
   issueSourceKey,
   issueTaskBody,
+  isQueuedBacklogFiling,
   parseIssueSourceKey,
   planIssueTask,
   type ExistingIssueTask,
@@ -88,6 +89,17 @@ export interface IssueTaskStore {
   ): Promise<void>;
   /** Cancel tasks that are still queued. */
   cancel(ids: string[], reason: string): Promise<void>;
+  /**
+   * Whether a backlog-mode run of this project filed issue `number` of
+   * `repoFullName` with the approval label (`queueBacklogIssues`), from
+   * the project's recorded `tracker.create_issue` calls. Omitted: never.
+   */
+  filedByBacklogRun?(args: {
+    projectId: string;
+    repoFullName: string;
+    number: number;
+    approvalLabel: string;
+  }): Promise<boolean>;
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -168,6 +180,21 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         }),
       );
     },
+    async filedByBacklogRun(args) {
+      const rows = await withTenant(organizationId, (tx) =>
+        tx.toolCall.findMany({
+          where: {
+            skillName: 'tracker.create_issue',
+            isError: false,
+            output: { path: ['output', 'id'], equals: String(args.number) },
+            step: { workflowRun: { dailyRun: { projectId: args.projectId } } },
+          },
+          select: { output: true },
+          take: 5,
+        }),
+      );
+      return rows.some((r) => isQueuedBacklogFiling(r.output, args));
+    },
   };
 }
 
@@ -209,10 +236,21 @@ export async function syncIssue(args: {
           return open;
         }
       : undefined;
+  const filedByBacklogRun =
+    target.settings.queueBacklogIssues && store.filedByBacklogRun
+      ? () =>
+          store.filedByBacklogRun!({
+            projectId: target.projectId,
+            repoFullName: target.repoFullName,
+            number: issue.number,
+            approvalLabel: target.settings.approvalLabel,
+          })
+      : undefined;
   const verdict = await issueQueueVerdict(gate, issue, target.settings, {
     labeledBy: args.labeledBy,
     heldHere,
     openDependencies,
+    filedByBacklogRun,
   });
   const body = issueTaskBody(issue, { budgetProfiles: target.budgetProfiles ?? [] });
   const queueRank = issueQueueRank(issue, target.settings.priorityOrder ?? []);

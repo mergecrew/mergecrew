@@ -231,6 +231,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
         proposedLabel: ' ai:idea ',
         inProgressLabel: ' ai:working ',
         autoQueueMaintainerIssues: true,
+        queueBacklogIssues: true,
         maxIssuesPerRun: 3,
         priorityOrder: [' Mobile web ', '', 'mobile web', 'bug'],
       },
@@ -240,6 +241,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
       proposedLabel: 'ai:idea',
       inProgressLabel: 'ai:working',
       autoQueueMaintainerIssues: true,
+      queueBacklogIssues: true,
       maxIssuesPerRun: 3,
       priorityOrder: ['Mobile web', 'bug'],
     });
@@ -253,6 +255,7 @@ describe('github-issues tracker is limited to the connected repo', () => {
         proposedLabel: '',
         inProgressLabel: ' ',
         autoQueueMaintainerIssues: false,
+        queueBacklogIssues: false,
         priorityOrder: [' '],
       },
     });
@@ -268,6 +271,8 @@ describe('github-issues tracker is limited to the connected repo', () => {
       { approvalLabel: 'go', inProgressLabel: 'go' },
       { proposedLabel: 'idea', inProgressLabel: 'IDEA' },
       { autoQueueMaintainerIssues: 'yes' },
+      { queueBacklogIssues: 'true' },
+      { queueBacklogIssues: 1 },
       { maxIssuesPerRun: -1 },
       { maxIssuesPerRun: 1.5 },
       { maxIssuesPerRun: 1000 },
