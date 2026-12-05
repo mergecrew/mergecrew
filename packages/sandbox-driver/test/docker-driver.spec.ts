@@ -121,7 +121,7 @@ describe('DockerDriver', () => {
       workspacePath: workspace,
     });
     const args = execaCalls[0]!.args;
-    expect(args).toContain('node:20-bookworm-slim');
+    expect(args).toContain('node:26-bookworm-slim');
   });
 
   it('joins the configured egress network when egressAllowlist is set', async () => {
