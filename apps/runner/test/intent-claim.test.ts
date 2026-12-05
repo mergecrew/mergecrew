@@ -10,7 +10,13 @@
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildClientForUrl } from '@mergecrew/db';
-import { claimQueuedIntent, contextPathsInstruction, releaseUnclaimedRunTask } from '../src/intent-claim.js';
+import {
+  claimQueuedIntent,
+  contextPathsInstruction,
+  releaseUnclaimedRunTask,
+  runPickedUpTask,
+  takeRunTask,
+} from '../src/intent-claim.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 const prisma = hasDb ? buildClientForUrl(process.env.DATABASE_URL!) : (null as never);
@@ -169,6 +175,57 @@ describe.skipIf(!hasDb)('claimQueuedIntent', () => {
     const s = await seed('empty');
     await intent(s, 'gone', { status: 'cancelled', at: 1_000 });
     expect(await claimQueuedIntent(s.organizationId, s.projectId, s.runId)).toBeNull();
+  });
+});
+
+describe.skipIf(!hasDb)('takeRunTask (no-plan Coder)', () => {
+  it("claims the run's task in claim order, once, and announces only that claim", async () => {
+    const s = await seed('take');
+    await intent(s, 'withdrawn', { status: 'cancelled', at: 500 });
+    const first = await intent(s, '[quick] Fix the footer link', {
+      contextPaths: ['docs/'],
+      at: 1_000,
+    });
+    await intent(s, 'later task', { at: 2_000 });
+    const announced: string[] = [];
+    const onClaimed = async (i: { id: string }) => announced.push(i.id);
+
+    expect(await runPickedUpTask(s.organizationId, s.projectId, s.runId)).toBeNull();
+    const taken = await takeRunTask(s.organizationId, s.projectId, s.runId, onClaimed);
+    expect(taken).toMatchObject({
+      id: first.id,
+      body: '[quick] Fix the footer link',
+      contextPaths: ['docs/'],
+    });
+    const row = await prisma.intentInboxItem.findUniqueOrThrow({ where: { id: first.id } });
+    expect(row).toMatchObject({ status: 'picked_up', pickedUpRunId: s.runId });
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run).toMatchObject({ taskTitle: 'Fix the footer link', taskIntentId: first.id });
+
+    // A loop-back round keeps the same task: no second claim, no second announcement.
+    const again = await takeRunTask(s.organizationId, s.projectId, s.runId, onClaimed);
+    expect(again?.id).toBe(first.id);
+    expect(announced).toEqual([first.id]);
+    expect(
+      await prisma.intentInboxItem.count({ where: { projectId: s.projectId, status: 'queued' } }),
+    ).toBe(1);
+    expect((await runPickedUpTask(s.organizationId, s.projectId, s.runId))?.id).toBe(first.id);
+  });
+
+  it('takes the task saved on the run first', async () => {
+    const s = await seed('take-saved');
+    await intent(s, 'older task', { at: 1_000 });
+    const chosen = await intent(s, '[quick] This one', { at: 2_000 });
+    await prisma.dailyRun.update({
+      where: { id: s.runId },
+      data: { taskTitle: 'This one', taskIntentId: chosen.id },
+    });
+    expect((await takeRunTask(s.organizationId, s.projectId, s.runId))?.id).toBe(chosen.id);
+  });
+
+  it('returns null when nothing is queued', async () => {
+    const s = await seed('take-empty');
+    expect(await takeRunTask(s.organizationId, s.projectId, s.runId)).toBeNull();
   });
 });
 

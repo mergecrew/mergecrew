@@ -302,13 +302,16 @@ export type BudgetProfileAgentOverride = z.infer<typeof BudgetProfileAgentOverri
  * `[name]` tag in its intent body; `default` (when defined) applies to
  * every other run. `run` caps the whole run's spend: when it is hit the
  * run stops as failed with reason `run_budget_exhausted`. `agents`
- * overrides agent budgets for that run only.
+ * overrides agent budgets for that run only. `workflow` names the
+ * workflow the run starts with (default: the first one), e.g. one
+ * without a Planner for small tasks.
  */
 export const BudgetProfile = z
   .object({
     description: z.string().optional(),
     run: BudgetSpec.strict().optional(),
     agents: z.record(z.string(), BudgetProfileAgentOverride).default({}),
+    workflow: z.string().min(1).optional(),
   })
   .strict();
 export type BudgetProfile = z.infer<typeof BudgetProfile>;
@@ -354,9 +357,10 @@ const MergecrewConfigShape = z.object({
 
 /**
  * Cross-field checks: every agent a workflow or budget profile names
- * must exist (defined under `agents:` or built in), profile names must
- * be usable as intent tags, and custom skills can't take a built-in
- * skill's name or a reserved prefix.
+ * must exist (defined under `agents:` or built in), a profile's
+ * `workflow` must be one of the lifecycle's workflows, profile names
+ * must be usable as intent tags, and custom skills can't take a
+ * built-in skill's name or a reserved prefix.
  */
 export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
   const known = new Set<string>([...Object.keys(cfg.agents ?? {}), ...BUILTIN_AGENT_REFS]);
@@ -394,6 +398,17 @@ export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
           message: `budget profile "${name}" names unknown agent "${ref}" (defined: ${definedList()})`,
         });
       }
+    }
+    if (
+      profile.workflow !== undefined &&
+      !cfg.lifecycle.workflows.some((wf) => wf.id === profile.workflow)
+    ) {
+      const ids = cfg.lifecycle.workflows.map((wf) => wf.id).join(', ') || '(none)';
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['budgetProfiles', name, 'workflow'],
+        message: `budget profile "${name}" names unknown workflow "${profile.workflow}" (workflows: ${ids})`,
+      });
     }
   }
 });

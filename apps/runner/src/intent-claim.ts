@@ -83,6 +83,40 @@ export async function claimQueuedIntent(
   return null;
 }
 
+/** The task this run already picked up (its first, if several), or null. */
+export async function runPickedUpTask(
+  organizationId: string,
+  projectId: string,
+  runId: string,
+): Promise<ClaimedIntent | null> {
+  const mine = await withTenant(organizationId, (tx) =>
+    tx.intentInboxItem.findFirst({
+      where: { projectId, pickedUpRunId: runId },
+      orderBy: { createdAt: 'asc' },
+      select: INTENT_SELECT,
+    }),
+  );
+  return mine ? { ...mine, contextPaths: mine.contextPaths ?? [] } : null;
+}
+
+/**
+ * The task this run works on: the one it already picked up (a Coder
+ * loop-back round), else a fresh claim (`claimQueuedIntent`), with
+ * `onClaimed` called only for a fresh claim. Null when nothing is left.
+ */
+export async function takeRunTask(
+  organizationId: string,
+  projectId: string,
+  runId: string,
+  onClaimed?: (intent: ClaimedIntent) => Promise<unknown>,
+): Promise<ClaimedIntent | null> {
+  const mine = await runPickedUpTask(organizationId, projectId, runId);
+  if (mine) return mine;
+  const claimed = await claimQueuedIntent(organizationId, projectId, runId);
+  if (claimed) await onClaimed?.(claimed);
+  return claimed;
+}
+
 /** Point the run's saved task at the task it just claimed. */
 async function recordClaimedRunTask(
   organizationId: string,
