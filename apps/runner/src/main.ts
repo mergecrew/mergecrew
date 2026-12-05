@@ -28,7 +28,9 @@ import {
   DockerDriver,
   HttpSandboxDriver,
   resolveSandboxMode,
+  sandboxEgressFromEnv,
   type SandboxDriver,
+  type SandboxEgressSettings,
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
@@ -123,6 +125,35 @@ try {
 }
 logger.info({ event: 'runner.sandbox_limits', ...sandboxLimits }, 'sandbox resource ceilings');
 
+// Sandbox egress (docs/runners.md#network-egress): the egress proxy
+// when RUNNER_SANDBOX_NETWORK + RUNNER_EGRESS_PROXY_SECRET are set, the
+// deprecated RUNNER_EGRESS_NETWORK, or none. Validated here so a bad
+// value stops the runner at boot.
+let sandboxEgress: SandboxEgressSettings;
+try {
+  sandboxEgress = sandboxEgressFromEnv(process.env);
+} catch (err: any) {
+  logger.fatal({ event: 'runner.sandbox_egress_invalid' }, err.message);
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${err.message}\n`);
+  process.exit(1);
+}
+for (const note of sandboxEgress.notes) {
+  logger.warn({ event: 'runner.sandbox_egress_setting' }, note);
+}
+logger.info(
+  {
+    event: 'runner.sandbox_egress',
+    mode: sandboxEgress.mode,
+    network: sandboxEgress.mode === 'off' ? 'none' : sandboxEgress.network,
+    proxyUrl: sandboxEgress.mode === 'proxy' ? sandboxEgress.proxyUrl : undefined,
+  },
+  sandboxEgress.mode === 'proxy'
+    ? 'sandbox egress: through the egress proxy (package registries + runner.egress.allow)'
+    : sandboxEgress.mode === 'network'
+      ? 'sandbox egress: deprecated egress network'
+      : 'sandbox egress: off (sandboxes run with --network none)',
+);
+
 const url = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const conn = new IORedis(url, { maxRetriesPerRequest: null });
 const pubsub = new RedisPubSub(url);
@@ -148,8 +179,16 @@ const driverFactoryOpts = {
   defaultImage: process.env.RUNNER_DEFAULT_IMAGE,
   ociRuntime: process.env.RUNNER_OCI_RUNTIME,
   dockerBin: process.env.RUNNER_DOCKER_BIN,
-  egressNetwork: process.env.RUNNER_EGRESS_NETWORK,
-  dnsResolver: process.env.RUNNER_DNS_RESOLVER,
+  egressProxy:
+    sandboxEgress.mode === 'proxy'
+      ? {
+          network: sandboxEgress.network,
+          proxyUrl: sandboxEgress.proxyUrl,
+          secret: sandboxEgress.secret,
+        }
+      : undefined,
+  egressNetwork: sandboxEgress.mode === 'network' ? sandboxEgress.network : undefined,
+  dnsResolver: sandboxEgress.mode === 'network' ? sandboxEgress.dnsResolver : undefined,
   limits: sandboxPolicy.limits,
   allowedImagePrefixes: sandboxPolicy.allowedImagePrefixes,
   maxLifetimeMs: sandboxPolicy.maxLifetimeMs,

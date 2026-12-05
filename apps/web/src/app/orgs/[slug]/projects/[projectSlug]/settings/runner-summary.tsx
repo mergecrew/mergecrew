@@ -33,6 +33,7 @@ interface RunnerConfig {
   };
   egress?: {
     allow?: string[];
+    registries?: boolean;
   };
 }
 
@@ -62,10 +63,10 @@ const EXAMPLES: Array<{ title: string; description: string; yaml: string }> = [
     yaml: `runner:\n  cache:\n    paths:\n      - ~/.cache/pip\n      - ~/.local/share/mise\n      - .next/cache`,
   },
   {
-    title: 'Hostname egress allowlist',
+    title: 'Sandbox egress',
     description:
-      'Per-project hostname allowlist. Used by HTTP-bound skills and (when the docker/k8s/fargate driver is configured) by the per-run network namespace + DNS resolver. `*.example.com` matches strict subdomains; `*` is explicit allow-all.',
-    yaml: `runner:\n  egress:\n    allow:\n      - api.github.com\n      - "*.npmjs.org"\n      - "*.pypi.org"`,
+      'Build commands reach the package registries for your stack (npm, PyPI, Go, crates.io, RubyGems, Maven, Packagist, NuGet) through the egress proxy when the runner has one. `allow` adds hosts; `registries: false` turns the registries off. `*.example.com` matches strict subdomains.',
+    yaml: `runner:\n  egress:\n    allow:\n      - api.github.com\n      - "*.githubusercontent.com"\n    registries: true`,
   },
 ];
 
@@ -132,9 +133,14 @@ export function RunnerSummary({
           <Row label="Command timeout" value={runner.resources?.timeout ?? 'unset (20m default)'} />
           <Row label="Setup commands" value={fmtList(runner.setup, '(none)')} />
           <Row label="Cache paths" value={fmtList(runner.cache?.paths, '(none)')} />
+          <Row label="Egress allowlist" value={fmtList(runner.egress?.allow, '(none)')} />
           <Row
-            label="Egress allowlist"
-            value={fmtList(runner.egress?.allow, '(none — sandbox blocks all)')}
+            label="Package registries"
+            value={
+              runner.egress?.registries === false
+                ? 'off'
+                : 'on (for the detected stack, when the runner has the egress proxy)'
+            }
           />
         </tbody>
       </table>
