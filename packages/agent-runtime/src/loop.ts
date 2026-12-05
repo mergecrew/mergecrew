@@ -24,6 +24,9 @@ import {
   extractUsage,
   isTruncatedReply,
   priceFor,
+  promptTokens,
+  appliedToolClears,
+  supportsContextEditing,
 } from '@mergecrew/llm';
 import { SkillExecutor, type SkillExecutionContext } from '@mergecrew/skills';
 import { Eventlog } from '@mergecrew/eventlog';
@@ -38,6 +41,13 @@ import { StateGraph, Annotation, END, START } from '@langchain/langgraph';
 import { PolicyEngine, type PolicyDecision } from './policy.js';
 import { BudgetTracker } from './budget.js';
 import { READ_ONLY_CAPPED_FETCH_SKILL, skillUseCaps } from './skill-caps.js';
+import {
+  CLEARABLE_TOOL_RESULTS,
+  EMPTY_CONTEXT_TRIM_STATE,
+  estimateMessagesTokens,
+  resolveContextTrim,
+  trimToolResults,
+} from './context-trim.js';
 import {
   WEB_SEARCH_USD_PER_REQUEST,
   anthropicWebSearchTool,
@@ -241,6 +251,73 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
   };
 
+  // Old read results cleared from the model's context. Claude models with
+  // context editing have the API do it (nothing sent changes, so thinking
+  // stays valid); other models get the client-side trim (context-trim.ts).
+  // Capped skills stay: the model may not be able to call them again.
+  const trimOptions = resolveContextTrim(agent.contextTrim);
+  const isClearable = (name: string) => CLEARABLE_TOOL_RESULTS.has(name) && !useCaps.has(name);
+  const keptToolWireNames = tools
+    .filter((t) => !isClearable(t.name))
+    .map((t) => sanitizeToolName(t.name));
+  let trimState = EMPTY_CONTEXT_TRIM_STATE;
+  // Prompt size the provider reported for the last call, and how many
+  // messages that call sent; the next estimate adds what came since.
+  let lastPrompt: { tokens: number; messages: number } | null = null;
+  const contextFor = async (messages: BaseMessage[]): Promise<BaseMessage[]> => {
+    if (!trimOptions) return messages;
+    const r = trimToolResults({
+      messages,
+      state: trimState,
+      options: trimOptions,
+      isClearable,
+      toolName: (wire) => wireToOriginal.get(wire) ?? wire,
+      contextTokens: lastPrompt
+        ? lastPrompt.tokens + estimateMessagesTokens(messages.slice(lastPrompt.messages))
+        : undefined,
+    });
+    trimState = r.state;
+    if (r.trimmed) {
+      await ctx.eventlog.emit({
+        organizationId: ctx.organizationId,
+        projectId: ctx.projectId,
+        dailyRunId: ctx.runId,
+        workflowRunId: ctx.workflowRunId,
+        agentStepId: ctx.agentStepId,
+        changesetId: ctx.changesetId ?? null,
+        type: 'AGENT_CONTEXT_TRIMMED',
+        actor: { kind: 'agent', id: ctx.agentStepId, agentKind: ctx.agent.kind },
+        payload: r.trimmed,
+      });
+    }
+    return r.messages;
+  };
+  // Tool uses the API had cleared on the last call; an event when it changes.
+  let serverCleared = 0;
+  const reportServerClears = async (aiMessage: AIMessage, usage: Usage): Promise<void> => {
+    const applied = appliedToolClears(aiMessage);
+    const cleared = applied?.clearedToolUses ?? 0;
+    if (cleared === serverCleared) return;
+    serverCleared = cleared;
+    if (!applied || cleared === 0) return;
+    await ctx.eventlog.emit({
+      organizationId: ctx.organizationId,
+      projectId: ctx.projectId,
+      dailyRunId: ctx.runId,
+      workflowRunId: ctx.workflowRunId,
+      agentStepId: ctx.agentStepId,
+      changesetId: ctx.changesetId ?? null,
+      type: 'AGENT_CONTEXT_TRIMMED',
+      actor: { kind: 'agent', id: ctx.agentStepId, agentKind: ctx.agent.kind },
+      payload: {
+        server: true,
+        results: applied.clearedToolUses,
+        tokensCleared: applied.clearedInputTokens,
+        contextTokens: promptTokens(usage),
+      },
+    });
+  };
+
   // Replies cut off at the output token limit (see handleTruncatedReply).
   let truncatedInARow = 0;
   let truncatedText: string[] = [];
@@ -303,23 +380,40 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     // conversation. Cache breakpoints let the next turn read that prefix
     // at ~0.1x instead of paying full input price again. `state.messages`
     // is append-only and the AI messages (thinking blocks included) are
-    // replayed as returned, so the prefix stays byte-identical.
+    // replayed as returned, so the prefix stays byte-identical, apart from
+    // the rare, large client-side clears for non-Claude models (contextFor).
     // maxTokens is left to the model's default (its output limit, capped
     // at what a non-streaming request allows), so a coder writing a whole
     // file isn't cut off at a few thousand tokens.
+    const serverTools =
+      webSearch && cfg.kind === 'anthropic'
+        ? [anthropicWebSearchTool(resolved.modelId, webSearch.maxUses)]
+        : [];
+    // Context editing options when the API clears old results this call.
+    const serverTrim =
+      trimOptions && supportsContextEditing(cfg.kind, resolved.modelId) ? trimOptions : null;
     const model = ctx.router.registryHandle().buildModel(resolved.providerId, resolved.modelId, {
       temperature: 0.2,
       promptCaching: true,
+      ...(serverTrim
+        ? {
+            contextEditing: {
+              ...serverTrim,
+              excludeTools: [...keptToolWireNames, ...serverTools.map((t) => t.name)],
+            },
+          }
+        : {}),
     });
-    const serverTools =
-      webSearch && cfg.kind === 'anthropic' ? [anthropicWebSearchTool(resolved.modelId, webSearch.maxUses)] : [];
     const allTools = [...boundTools, ...serverTools];
     const bound = allTools.length ? model.bindTools!(allTools) : model;
 
+    // Client-side trimming changes only what is sent: state.messages (and
+    // so the transcript) keeps every tool output in full.
+    const sent = serverTrim ? state.messages : await contextFor(state.messages);
     const startedAt = Date.now();
     let aiMessage: AIMessage;
     try {
-      const res = await bound.invoke(state.messages, { signal: abortSignal });
+      const res = await bound.invoke(sent, { signal: abortSignal });
       aiMessage = res as AIMessage;
       ctx.router.recordOutcome(resolved.providerId, resolved.modelId, true);
     } catch (e: any) {
@@ -351,6 +445,14 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const latencyMs = Date.now() - startedAt;
 
     const usage = extractUsage(aiMessage);
+    if (serverTrim) await reportServerClears(aiMessage, usage);
+    // Context size for the next call: this prompt plus the reply, which
+    // is always appended next. Server tool turns (web search) report cache
+    // reads summed over their inner calls, so estimate from text then.
+    lastPrompt =
+      promptTokens(usage) > 0 && webSearchRequests(aiMessage) === 0
+        ? { tokens: promptTokens(usage) + usage.outputTokens, messages: state.messages.length + 1 }
+        : null;
     // Never $0 for an unknown model: an unpriced model is charged at the
     // provider's highest list rate, so USD budgets and caps still trip.
     const priced = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());

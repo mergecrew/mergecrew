@@ -78,6 +78,31 @@ export const RunWhenDef = z
   .strict();
 export type RunWhenDef = z.infer<typeof RunWhenDef>;
 
+/**
+ * Clearing of old read-only tool results in long agent steps. Once the
+ * conversation passes `trigger` tokens, the oldest results of re-runnable
+ * reads (`repo.read_file`, `repo.search`, …) go to the model as a short
+ * stub, keeping the last `keep` results; `clearAtLeast` tokens must be
+ * cleared at once or nothing is. Each clear breaks the prompt cache, so
+ * it happens rarely and in large chunks. Transcripts keep the full output.
+ * On by default; `false` turns it off, `true` uses the defaults.
+ */
+export const ContextTrimDef = z
+  .object({
+    trigger: z.number().int().min(1000).optional(),
+    keep: z.number().int().min(0).optional(),
+    clearAtLeast: z.number().int().positive().optional(),
+  })
+  .strict()
+  .refine(
+    (t) => t.trigger === undefined || t.clearAtLeast === undefined || t.clearAtLeast < t.trigger,
+    {
+      message: 'contextTrim.clearAtLeast must be below contextTrim.trigger',
+      path: ['clearAtLeast'],
+    },
+  );
+export type ContextTrimDef = z.infer<typeof ContextTrimDef>;
+
 export const AgentDefinition = z.object({
   kind: z.string(),
   /**
@@ -95,6 +120,8 @@ export const AgentDefinition = z.object({
   maxStepsPerRun: z.number().int().positive().default(DEFAULT_MAX_STEPS_PER_RUN),
   /** Tool calls across all turns of one agent step. */
   maxToolCallsPerStep: z.number().int().positive().default(DEFAULT_MAX_TOOL_CALLS_PER_STEP),
+  /** Clear old read-only tool results in long steps (default on). */
+  contextTrim: z.union([z.boolean(), ContextTrimDef]).optional(),
   budget: z
     .object({
       tokens: z.number().int().positive().optional(),

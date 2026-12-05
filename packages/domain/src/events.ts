@@ -63,6 +63,13 @@ export const TimelineEventType = z.enum([
   // trip. Payload: { providerKind, modelId, inputPerMillionUsd,
   // outputPerMillionUsd }. Emitted once per model per agent step.
   'MODEL_PRICE_MISSING',
+  // Old read-only tool results were cleared from an agent step's context
+  // (agent `contextTrim`). Client-side (non-Claude models), per clear:
+  // { results, tokensCleared, contextTokens, reasoningDropped }. Server-side
+  // (Claude context editing), when the API's cleared count changes:
+  // { server: true, results, tokensCleared, contextTokens }, totals for
+  // that request. Transcripts keep the full output either way.
+  'AGENT_CONTEXT_TRIMMED',
   // Multi-agent (#332-#334). PLAN_PROPOSED carries the planner's
   // markdown plan; the coder consumes it. REVIEW_APPROVED /
   // REVIEW_CHANGES_REQUESTED gate the changeset before PR open.
