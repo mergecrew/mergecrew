@@ -818,3 +818,63 @@ describe('issues of merged pull requests', () => {
     expect(mem.rows.map((row) => row.issueNumber)).toEqual([127]);
   });
 });
+
+describe('queueBacklogIssues: issues a backlog-mode run filed', () => {
+  // Filed by the App with the proposed and approval labels (backlog mode, setting on).
+  const backlogIssue = (n: number) =>
+    issue(n, { user: APP, labels: ['mergecrew:proposed', DEFAULT_APPROVAL_LABEL] });
+  const labeledByApp: GitHubIssueEvent[] = [
+    { event: 'labeled', label: { name: DEFAULT_APPROVAL_LABEL }, actor: APP },
+  ];
+  /** The store, plus which issues this project's backlog runs filed with the approval label. */
+  function storeFiling(filed: number[]) {
+    const mem = memoryStore();
+    const asked: Array<Record<string, unknown>> = [];
+    mem.store.filedByBacklogRun = async (a) => {
+      asked.push(a);
+      return filed.includes(a.number);
+    };
+    return { ...mem, asked };
+  }
+  const labeled = (n: number) =>
+    hook('labeled', backlogIssue(n), { sender: APP, label: { name: DEFAULT_APPROVAL_LABEL } });
+
+  it("setting on: queued when this project's backlog run filed it", async () => {
+    const issues = new Map([[61, backlogIssue(61)]]);
+    const mem = storeFiling([61]);
+    await handleIssuesWebhook(
+      labeled(61),
+      deps(target({ queueBacklogIssues: true }), fakeGitHub(issues, { 61: labeledByApp }), mem),
+    );
+    expect(mem.rows.map((r) => r.issueNumber)).toEqual([61]);
+    expect(mem.asked).toEqual([
+      {
+        projectId: 'proj-1',
+        repoFullName: REPO,
+        number: 61,
+        approvalLabel: DEFAULT_APPROVAL_LABEL,
+      },
+    ]);
+  });
+
+  it('setting off (default): never queued, and the store is not asked', async () => {
+    const issues = new Map([[62, backlogIssue(62)]]);
+    const mem = storeFiling([62]);
+    await handleIssuesWebhook(
+      labeled(62),
+      deps(target(), fakeGitHub(issues, { 62: labeledByApp }), mem),
+    );
+    expect(mem.rows).toHaveLength(0);
+    expect(mem.asked).toHaveLength(0);
+  });
+
+  it('setting on: an App-labelled issue no backlog run of this project filed is not queued', async () => {
+    const issues = new Map([[63, backlogIssue(63)]]);
+    const mem = storeFiling([]);
+    await handleIssuesWebhook(
+      labeled(63),
+      deps(target({ queueBacklogIssues: true }), fakeGitHub(issues, { 63: labeledByApp }), mem),
+    );
+    expect(mem.rows).toHaveLength(0);
+  });
+});

@@ -31,6 +31,7 @@ export * from './task-intent.js';
 export * from './run-options.js';
 export * from './run-workflow.js';
 export * from './github-issue-intake.js';
+export * from './backlog-mode.js';
 export * from './run-readiness.js';
 export * from './agent-tool-policy.js';
 export * from './agent-output-formats.js';

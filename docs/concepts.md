@@ -53,7 +53,7 @@ Each run works on one task: its planner (or PM) claims the next queued task.
 
 An **agent** is a model with a role, a prompt, a set of tools (called skills), a budget and loop limits. Its **kind** decides which tools it can actually use:
 
-- Planners, reviewers, discovery and PM agents only read the repo.
+- Planners, reviewers, discovery and PM agents only read the repo. In [backlog mode](#tasks-the-backlog) a planner or PM can also list and file issues.
 - QA can also install dependencies and run the test suite.
 - Post-deploy reporters (observation, design reviewer, bug triage) read and can file issues.
 - Coders and engineers can edit files, run checks and commit.
@@ -171,9 +171,13 @@ Adding a task never starts a run. Runs still come only from the schedule or Run 
 
 **Dependencies.** An issue whose body has a line like `Depends on: #12, #14` waits until those issues are closed. You can approve a whole sequence of issues at once, and each one queues when the issues before it are closed.
 
-**What agents file.** Agents record follow-up work as GitHub issues with the `mergecrew:proposed` label, not in TODO files. Those issues wait until a maintainer approves them, so agents can't feed themselves work.
+**What agents file.** Agents record follow-up work as GitHub issues with the `mergecrew:proposed` label, not in TODO files. Those issues wait until a maintainer approves them, so agents can't feed themselves work (unless you turn on queueing for backlog mode, below).
 
-**Nothing queued.** In the careful flow, a run with no task has the planner look at the repo and propose three directions, then stop. Turn the one you like into a task.
+**Nothing queued.** In the careful flow, a run on a new project with no task has the planner look at the repo and propose three directions, then stop. Turn the one you like into a task.
+
+**Backlog mode.** When the queue is empty, the project has a GitHub Issues tracker, and earlier runs have made changes, the planner (or PM) writes the backlog instead of code. It reads the mission, docs and code, lists the open issues so it doesn't file duplicates, and files up to **Most issues an agent run may file** (default 5) issues. Each issue has a goal, the files to change, steps, acceptance checks, and a `Depends on: #n` line when it builds on another issue. The run then stops: no coder, no pull request. The run is titled "Wrote N backlog issues". Agents never track plans, backlogs or TODO lists in markdown files in the repo, in any mode. A run started with an instruction, or with 0 as the issue limit, skips backlog mode.
+
+By default, backlog issues get the `mergecrew:proposed` label and wait for a maintainer like any other agent-filed issue. Under Project settings → Issue tracker, **Queue the issues backlog runs file** (`queueBacklogIssues`, off by default) also gives them the approval label, so they're queued: only for this project and repo, and dependencies and the priority order still apply. **This lets the agents feed their own queue.** Later runs then work on issues no person reviewed, so turn it on only if you're fine with that.
 
 ## Changesets and pull requests
 

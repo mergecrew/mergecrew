@@ -123,6 +123,12 @@ import {
 import { buildPrBody } from './pr-body.js';
 import { issueFilingPolicyForRun } from './issue-filing.js';
 import {
+  finishBacklogModeStep,
+  grantBacklogModeSkills,
+  isBacklogModeInput,
+  loadBacklogModeInput,
+} from './backlog-mode.js';
+import {
   announceIssueClaim,
   claimQueuedIntent,
   contextPathsInstruction,
@@ -159,6 +165,7 @@ import {
   DOC_WRITER_AGENT_KIND,
   PLANNER_DISCOVERY_SYSTEM_PROMPT,
   resolveSystemPrompt,
+  PLANNER_BACKLOG_SYSTEM_PROMPT,
   parseBugTriageReport,
   parseDesignReviewVerdict,
   parseDocWriterReport,
@@ -981,6 +988,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const allowedSkillNames = agentDef.skills.map((s) =>
     typeof s === 'string' ? s : s.name,
   );
+  // Set once the step input is known: a backlog-mode step files issues
+  // (granted skills, and the approval label when the project opted in).
+  let backlogMode = false;
 
   const skills = new SkillExecutor({ policy: skillPolicy ?? undefined });
   skills.registerAll(stockSkills);
@@ -1117,8 +1127,15 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         const gate = await checkDeployAllowed({ workspacePath, branch, baseBranch: repo.defaultBranch });
         if (!gate.ok) throw new ValidationError(`deploy refused: ${gate.message}`);
       },
-      // `tracker.create_issue`: per-run cap, proposed label, no approval label.
-      ...(trackerTarget ? { issueFiling: issueFilingPolicyForRun(organizationId, runId, trackerTarget.config) } : {}),
+      // `tracker.create_issue`: per-run cap, proposed label, no approval label
+      // (except backlog mode with `queueBacklogIssues` on).
+      ...(trackerTarget
+        ? {
+            issueFiling: issueFilingPolicyForRun(organizationId, runId, trackerTarget.config, {
+              backlogMode,
+            }),
+          }
+        : {}),
       // `repo.git.open_pr`: issues (same repo) this run's tasks came
       // from, so the PR body says `Closes #<n>`.
       closesIssues: async (): Promise<number[]> => {
@@ -1203,9 +1220,26 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   }
 
   const initialInput = withRunInstruction(
-    await synthesizeAgentInput(organizationId, projectId, runId, agentRef, agentDef, cfg, (intent) =>
-      // Issue-backed task: the orchestrator comments on the issue once.
-      announceIssueClaim({ intent, organizationId, projectId, runId, workflowRunId, stepId, eventlog, logger }),
+    await synthesizeAgentInput(
+      organizationId,
+      projectId,
+      runId,
+      agentRef,
+      agentDef,
+      cfg,
+      (intent) =>
+        // Issue-backed task: the orchestrator comments on the issue once.
+        announceIssueClaim({
+          intent,
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          stepId,
+          eventlog,
+          logger,
+        }),
+      { hasRunInstruction: !!runOpts.instruction },
     ),
     runOpts.instruction,
   );
@@ -1231,6 +1265,16 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   ) {
     agentDef.systemPrompt = withNoPlanNote(resolveSystemPrompt(agentDef));
   }
+  // Backlog mode: the queue is empty, so this Planner / PM step files
+  // tickets instead of planning code. Same prompt swap as discovery, plus
+  // the tracker skills for this step only (see backlog-mode.ts).
+  backlogMode =
+    (agentDef.kind === PLANNER_AGENT_KIND || agentDef.kind === PM_AGENT_KIND) &&
+    isBacklogModeInput(initialInput);
+  const grantedSkills = backlogMode ? grantBacklogModeSkills(allowedSkillNames) : undefined;
+  if (backlogMode) {
+    agentDef.systemPrompt = PLANNER_BACKLOG_SYSTEM_PROMPT;
+  }
 
   const outcome = await runAgentStep({
     organizationId,
@@ -1247,8 +1291,12 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     budget,
     buildSkillContext,
     abortSignal: abortController.signal,
-    capabilityFromAgent: () => ({ tools: agentDef.skills.length > 0, longContext: 200_000 }),
+    capabilityFromAgent: () => ({
+      tools: agentDef.skills.length > 0 || (grantedSkills?.length ?? 0) > 0,
+      longContext: 200_000,
+    }),
     initialInput,
+    ...(grantedSkills ? { grantedSkills } : {}),
     // The org's monthly spend limit (#888), re-read before every model
     // call: other runs in the org spend against it too. Reached: the
     // step stops before the call, and the run stops below.
@@ -1652,7 +1700,15 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // directions }` instead of `{ planMarkdown }` and emit
   // PLANNER_DIRECTIONS_PROPOSED. The orchestrator routes on
   // `output.mode === 'discovery'` to terminate the chain.
-  if (
+  //
+  // Backlog mode records `{ mode: 'backlog', issues, markdown }` on any
+  // clean finish, even an empty final message: the orchestrator ends the
+  // run on that mode, so no Coder / engineer runs after it.
+  if (backlogMode && outcome.kind === 'completed') {
+    const markdown = typeof outcome.output === 'string' ? outcome.output.trim() : '';
+    const output = await finishBacklogModeStep({ organizationId, runId, stepId, markdown });
+    await writeStep({ output: output as any });
+  } else if (
     agentDef.kind === PLANNER_AGENT_KIND &&
     outcome.kind === 'completed' &&
     typeof outcome.output === 'string' &&
@@ -1696,6 +1752,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // the operator sees why the chain stopped advancing.
   if (
     agentDef.kind === PM_AGENT_KIND &&
+    !backlogMode &&
     outcome.kind === 'completed' &&
     typeof outcome.output === 'string' &&
     outcome.output.trim().length > 0
@@ -2974,6 +3031,7 @@ async function synthesizeAgentInput(
   cfg: MergecrewConfig,
   /** Called after this step claims a queued task (Planner / PM, or a no-plan Coder). */
   onClaimed?: (intent: ClaimedIntent) => Promise<unknown>,
+  opts: { hasRunInstruction?: boolean } = {},
 ): Promise<unknown> {
   // A run on a workflow without a Planner (picked by a budget profile):
   // the Coder takes the task and plans it itself.
@@ -2984,6 +3042,16 @@ async function synthesizeAgentInput(
     return runSkipsPlanning(cfg, run?.metadata, (ref) => agentKindFor(cfg, ref));
   };
 
+  // Backlog mode (see backlog-mode.ts): asked only after the step found
+  // no task to claim.
+  const backlogInput = () =>
+    loadBacklogModeInput({
+      organizationId,
+      projectId,
+      runId,
+      agentRef,
+      hasRunInstruction: opts.hasRunInstruction === true,
+    });
   // Discovery mode for the planner (#492). When a project has no
   // queued intent AND no prior changesets, there is no concrete task
   // to plan against — the default planner prompt would degenerate to
@@ -3425,10 +3493,13 @@ async function synthesizeAgentInput(
         },
       };
     }
-    // No queued intent. The roster graph's discovery edge should have
-    // routed to __end__ before reaching here, but if it didn't (custom
-    // graph, hand-edited dispatch), return a stub input — the PM agent
-    // will emit `SPEC_GAP` since there's nothing to scope.
+    // No queued intent: write the backlog when the project qualifies.
+    const backlog = await backlogInput();
+    if (backlog) return backlog;
+    // The roster graph's discovery edge should have routed to __end__
+    // before reaching here, but if it didn't (custom graph, hand-edited
+    // dispatch), return a stub input — the PM agent will emit `SPEC_GAP`
+    // since there's nothing to scope.
     return {
       runId,
       agentRef,
@@ -3460,6 +3531,9 @@ async function synthesizeAgentInput(
         ...(intent.contextPaths.length > 0 ? { contextPaths: intent.contextPaths } : {}),
       };
     }
+    // Nothing to plan against: write the backlog when the project qualifies.
+    const backlog = await backlogInput();
+    if (backlog) return backlog;
   }
 
   // Implementing agents on a tests_failed loop or PR review pass should see

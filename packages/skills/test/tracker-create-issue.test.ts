@@ -31,12 +31,13 @@ function fakeTracker(open: Array<{ id: string; title: string }> = []) {
 }
 
 /** Same counting rules as the runner's policy, in memory. */
-function policy(max: number, filedBefore = 0): IssueFilingPolicy {
+function policy(max: number, filedBefore = 0, queueLabel?: string): IssueFilingPolicy {
   let used = filedBefore;
   return {
     maxPerRun: max,
     proposedLabel: 'mergecrew:proposed',
     approvalLabel: 'mergecrew:ready',
+    ...(queueLabel ? { queueLabel } : {}),
     async reserve() {
       if (used >= max) return false;
       used++;
@@ -66,6 +67,17 @@ describe('tracker.create_issue', () => {
       body: 'Exports fail on timeouts.',
       labels: ['bug', 'mergecrew:proposed'],
     });
+  });
+
+  it('backlog mode with queueBacklogIssues on: also applies the approval label', async () => {
+    const t = fakeTracker();
+    const out = await skill.execute(
+      { title: 'Add CSV export to reports', body: 'Goal: ...', labels: ['enhancement'] },
+      ctx(t.tracker, policy(5, 0, 'mergecrew:ready')),
+    );
+    expect(t.created[0]!.labels).toEqual(['enhancement', 'mergecrew:proposed', 'mergecrew:ready']);
+    // The recorded output carries the labels: the issue sync reads them back.
+    expect((out.output as { labels: string[] }).labels).toContain('mergecrew:ready');
   });
 
   it('stops at the per-run cap', async () => {
@@ -121,5 +133,16 @@ describe('issueLabels', () => {
   it('keeps labels as given without a policy', () => {
     expect(issueLabels(['a', ' ', 3])).toEqual(['a']);
     expect(issueLabels(undefined)).toBeUndefined();
+  });
+
+  it('never drops the proposed or queue label for a long caller list', () => {
+    const many = Array.from({ length: 15 }, (_, i) => `l${i}`);
+    const base = { approvalLabel: 'ok', proposedLabel: 'prop' };
+    const plain = issueLabels(many, base)!;
+    expect(plain).toHaveLength(10);
+    expect(plain).toContain('prop');
+    const queued = issueLabels(many, { ...base, queueLabel: 'ok' })!;
+    expect(queued).toHaveLength(10);
+    expect(queued.slice(-2)).toEqual(['prop', 'ok']);
   });
 });

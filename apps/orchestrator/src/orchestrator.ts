@@ -21,6 +21,7 @@ import {
   GRAPH_END,
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
+  BACKLOG_MODE,
   PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
   effectiveOrgConcurrencyCap,
@@ -28,6 +29,7 @@ import {
   findNextGraphNode,
   getNodeAgents,
   graphEntryForWorkflow,
+  isBacklogModeOutput,
   newRunIdForDate,
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
@@ -1078,6 +1080,9 @@ export class Orchestrator {
     if (!step?.graphNodeKey) return false;
     // Plan-only run: the plan (or spec) is done; nothing after it runs.
     if (isPlanningKind(step.agentKind) && (await this.isPlanOnly(organizationId, runId))) return false;
+    // Backlog mode: the Planner / PM filed issues instead of planning
+    // code. The chain ends here whatever edges the graph has.
+    if (isPlanningKind(step.agentKind) && isBacklogModeOutput(step.output)) return false;
 
     const project = await withTenant(organizationId, (tx) =>
       tx.project.findUnique({
@@ -1754,7 +1759,8 @@ export class Orchestrator {
     const stop =
       run?.status === 'cancelled' ||
       outcome.status === 'cancelled' ||
-      (await this.planOnlyPlanned(organizationId, runId));
+      (await this.planOnlyPlanned(organizationId, runId)) ||
+      (await this.wroteBacklog(organizationId, runId));
     const next = stop ? [] : (wf?.out ?? []);
     if (next.length === 0) {
       await this.finalizeRun(organizationId, projectId, runId);
@@ -1763,6 +1769,25 @@ export class Orchestrator {
     for (const n of next) {
       await this.startWorkflow(organizationId, projectId, runId, n);
     }
+  }
+
+  /**
+   * A run whose Planner / PM finished in backlog mode (it filed issues
+   * instead of planning code): no further workflow starts, so lifecycles
+   * without a graph end there too.
+   */
+  private async wroteBacklog(organizationId: string, runId: string): Promise<boolean> {
+    const n = await withTenant(organizationId, (tx) =>
+      tx.agentStep.count({
+        where: {
+          workflowRun: { dailyRunId: runId },
+          agentKind: { in: [...PLANNING_AGENT_KINDS] },
+          status: 'done',
+          output: { path: ['mode'], equals: BACKLOG_MODE },
+        },
+      }),
+    );
+    return n > 0;
   }
 
   /** A plan-only run whose planning agent finished: no further workflow starts. */

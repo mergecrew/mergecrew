@@ -121,6 +121,63 @@ describe('issueQueueVerdict (trust decisions)', () => {
     expect(v).toEqual({ queue: false, reason: 'app_proposed' });
   });
 
+  describe('queueBacklogIssues (backlog mode feeding its own queue)', () => {
+    const appIssue = issue({ user: APP, labels: [DEFAULT_APPROVAL_LABEL, 'mergecrew:proposed'] });
+    const BACKLOG_ON = { ...OFF, queueBacklogIssues: true };
+
+    it("on, App-opened and App-labelled, filed by this project's backlog run: queued", async () => {
+      const g = gate({ events: [labeledBy(APP)] });
+      const v = await issueQueueVerdict(g.gate, appIssue, BACKLOG_ON, {
+        filedByBacklogRun: async () => true,
+      });
+      expect(v).toEqual({ queue: true, via: 'backlog_run' });
+    });
+
+    it('off (the default): the App label still does not count, and nothing is looked up', async () => {
+      let asked = 0;
+      const v = await issueQueueVerdict(gate({ events: [labeledBy(APP)] }).gate, appIssue, OFF, {
+        filedByBacklogRun: async () => {
+          asked++;
+          return true;
+        },
+      });
+      expect(v).toEqual({ queue: false, reason: 'app_proposed' });
+      expect(asked).toBe(0);
+    });
+
+    it('on, but no backlog run of this project filed it: not queued', async () => {
+      for (const filedByBacklogRun of [async () => false, undefined]) {
+        const v = await issueQueueVerdict(
+          gate({ events: [labeledBy(APP)] }).gate,
+          appIssue,
+          BACKLOG_ON,
+          { filedByBacklogRun },
+        );
+        expect(v).toEqual({ queue: false, reason: 'app_proposed' });
+      }
+    });
+
+    it('on: an issue someone else opened, labelled by the App, is not queued', async () => {
+      const v = await issueQueueVerdict(
+        gate({ events: [labeledBy(APP)] }).gate,
+        issue({ user: STRANGER, author_association: 'NONE', labels: [DEFAULT_APPROVAL_LABEL] }),
+        BACKLOG_ON,
+        { filedByBacklogRun: async () => true },
+      );
+      expect(v).toEqual({ queue: false, reason: 'auto_queue_off' });
+    });
+
+    it('on: still waits for open dependencies', async () => {
+      const v = await issueQueueVerdict(
+        gate({ events: [labeledBy(APP)] }).gate,
+        appIssue,
+        BACKLOG_ON,
+        { filedByBacklogRun: async () => true, openDependencies: async () => [3] },
+      );
+      expect(v).toEqual({ queue: false, reason: 'waiting', openDependencies: [3] });
+    });
+  });
+
   it('labeled by a maintainer: queued (always, toggle off too), including App-opened issues', async () => {
     const events = [labeledBy(MAINTAINER)];
     for (const user of [STRANGER, APP, MAINTAINER]) {
@@ -401,6 +458,7 @@ describe('settings, source keys and bodies', () => {
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
       priorityOrder: [],
+      queueBacklogIssues: false,
     });
     expect(DEFAULT_IN_PROGRESS_LABEL).toBe('mergecrew:in-progress');
     expect(
@@ -410,6 +468,7 @@ describe('settings, source keys and bodies', () => {
         inProgressLabel: ' busy ',
         autoQueueMaintainerIssues: true,
         maxIssuesPerRun: 2,
+        queueBacklogIssues: true,
       }),
     ).toEqual({
       approvalLabel: 'go',
@@ -418,11 +477,17 @@ describe('settings, source keys and bodies', () => {
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 2,
       priorityOrder: [],
+      queueBacklogIssues: true,
     });
     expect(
-      issueIntakeSettings({ autoQueueMaintainerIssues: 'yes', maxIssuesPerRun: -1 }),
+      issueIntakeSettings({
+        autoQueueMaintainerIssues: 'yes',
+        maxIssuesPerRun: -1,
+        queueBacklogIssues: 'true',
+      }),
     ).toMatchObject({
       autoQueueMaintainerIssues: false,
+      queueBacklogIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
     });
     expect(issueIntakeSettings({ maxIssuesPerRun: 0 }).maxIssuesPerRun).toBe(0);
