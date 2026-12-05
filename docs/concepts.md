@@ -134,6 +134,8 @@ budgetProfiles:
 
 New projects start from the full roster lifecycle, with a $10 cap per run, unless your org has its own default template. A task picks a budget profile when its text starts with the profile name in brackets, such as `[research] Compare the queue libraries`.
 
+**Long steps.** Every model call re-sends the whole conversation, so old file reads get paid for again on each turn. Once a step's context passes 60k tokens, the oldest results of re-runnable reads (`repo.read_file`, `repo.search`, `repo.list_paths`, …) go to the model as a one-line note that names the call, so it can read again if needed. The last 6 results are always kept, and clearing happens rarely and in large chunks so the prompt cache keeps working. The step's transcript keeps every output in full. Tune it per agent with `contextTrim: { trigger: 60000, keep: 6, clearAtLeast: 20000 }`, or turn it off with `contextTrim: false`.
+
 ## Tasks: the backlog
 
 **Tasks** are the queue of work on the project's Tasks page. They come from:

@@ -24,6 +24,7 @@ import {
   extractUsage,
   isTruncatedReply,
   priceFor,
+  promptTokens,
 } from '@mergecrew/llm';
 import { SkillExecutor, type SkillExecutionContext } from '@mergecrew/skills';
 import { Eventlog } from '@mergecrew/eventlog';
@@ -38,6 +39,13 @@ import { StateGraph, Annotation, END, START } from '@langchain/langgraph';
 import { PolicyEngine, type PolicyDecision } from './policy.js';
 import { BudgetTracker } from './budget.js';
 import { READ_ONLY_CAPPED_FETCH_SKILL, skillUseCaps } from './skill-caps.js';
+import {
+  CLEARABLE_TOOL_RESULTS,
+  EMPTY_CONTEXT_TRIM_STATE,
+  estimateMessagesTokens,
+  resolveContextTrim,
+  trimToolResults,
+} from './context-trim.js';
 import {
   WEB_SEARCH_USD_PER_REQUEST,
   anthropicWebSearchTool,
@@ -241,6 +249,43 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     }
   };
 
+  // Old read results cleared from what the model is sent (context-trim.ts).
+  // Capped skills stay: the model may not be able to call them again.
+  const trimOptions = resolveContextTrim(agent.contextTrim);
+  const isClearable = (name: string) => CLEARABLE_TOOL_RESULTS.has(name) && !useCaps.has(name);
+  let trimState = EMPTY_CONTEXT_TRIM_STATE;
+  // Prompt size the provider reported for the last call, and how many
+  // messages that call sent; the next estimate adds what came since.
+  let lastPrompt: { tokens: number; messages: number } | null = null;
+  const contextFor = async (messages: BaseMessage[]): Promise<BaseMessage[]> => {
+    if (!trimOptions) return messages;
+    const r = trimToolResults({
+      messages,
+      state: trimState,
+      options: trimOptions,
+      isClearable,
+      toolName: (wire) => wireToOriginal.get(wire) ?? wire,
+      contextTokens: lastPrompt
+        ? lastPrompt.tokens + estimateMessagesTokens(messages.slice(lastPrompt.messages))
+        : undefined,
+    });
+    trimState = r.state;
+    if (r.trimmed) {
+      await ctx.eventlog.emit({
+        organizationId: ctx.organizationId,
+        projectId: ctx.projectId,
+        dailyRunId: ctx.runId,
+        workflowRunId: ctx.workflowRunId,
+        agentStepId: ctx.agentStepId,
+        changesetId: ctx.changesetId ?? null,
+        type: 'AGENT_CONTEXT_TRIMMED',
+        actor: { kind: 'agent', id: ctx.agentStepId, agentKind: ctx.agent.kind },
+        payload: r.trimmed,
+      });
+    }
+    return r.messages;
+  };
+
   // Replies cut off at the output token limit (see handleTruncatedReply).
   let truncatedInARow = 0;
   let truncatedText: string[] = [];
@@ -303,7 +348,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     // conversation. Cache breakpoints let the next turn read that prefix
     // at ~0.1x instead of paying full input price again. `state.messages`
     // is append-only and the AI messages (thinking blocks included) are
-    // replayed as returned, so the prefix stays byte-identical.
+    // replayed as returned, so the prefix stays byte-identical, apart from
+    // the rare, large clears of old tool results (contextFor).
     // maxTokens is left to the model's default (its output limit, capped
     // at what a non-streaming request allows), so a coder writing a whole
     // file isn't cut off at a few thousand tokens.
@@ -316,10 +362,13 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const allTools = [...boundTools, ...serverTools];
     const bound = allTools.length ? model.bindTools!(allTools) : model;
 
+    // Trimming changes only what is sent: state.messages (and so the
+    // transcript) keeps every tool output in full.
+    const sent = await contextFor(state.messages);
     const startedAt = Date.now();
     let aiMessage: AIMessage;
     try {
-      const res = await bound.invoke(state.messages, { signal: abortSignal });
+      const res = await bound.invoke(sent, { signal: abortSignal });
       aiMessage = res as AIMessage;
       ctx.router.recordOutcome(resolved.providerId, resolved.modelId, true);
     } catch (e: any) {
@@ -351,6 +400,13 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const latencyMs = Date.now() - startedAt;
 
     const usage = extractUsage(aiMessage);
+    // Context size for the next call: this prompt plus the reply, which
+    // is always appended next. Server tool turns (web search) report cache
+    // reads summed over their inner calls, so estimate from text then.
+    lastPrompt =
+      promptTokens(usage) > 0 && webSearchRequests(aiMessage) === 0
+        ? { tokens: promptTokens(usage) + usage.outputTokens, messages: state.messages.length + 1 }
+        : null;
     // Never $0 for an unknown model: an unpriced model is charged at the
     // provider's highest list rate, so USD budgets and caps still trip.
     const priced = await priceFor(ctx.organizationId, cfg.kind, resolved.modelId, new Date());
