@@ -5,32 +5,12 @@ import { GitHubActionsForm, githubActionsDefaultConfig } from './github-actions'
 import { VercelForm, vercelDefaultConfig } from './vercel';
 import { NetlifyForm, netlifyDefaultConfig } from './netlify';
 import { RenderForm, renderDefaultConfig } from './render';
-import { FlyForm, flyDefaultConfig } from './fly';
-import { RailwayForm, railwayDefaultConfig } from './railway';
 import { AwsDirectForm, awsDirectDefaultConfig } from './aws-direct';
 import { ExternalCiForm, externalCiDefaultConfig } from './external-ci';
 import type { AdapterFormProps } from './shared';
+import type { AdapterId } from '@/lib/deploy-targets';
 
-export type AdapterId =
-  | 'external-ci'
-  | 'github-actions'
-  | 'vercel'
-  | 'netlify'
-  | 'render'
-  | 'fly'
-  | 'railway'
-  | 'aws-direct';
-
-export const ADAPTERS: Array<{ id: AdapterId; label: string }> = [
-  { id: 'external-ci', label: 'External CI/CD (just record the URL)' },
-  { id: 'github-actions', label: 'GitHub Actions' },
-  { id: 'vercel', label: 'Vercel' },
-  { id: 'netlify', label: 'Netlify' },
-  { id: 'render', label: 'Render' },
-  { id: 'fly', label: 'Fly.io' },
-  { id: 'railway', label: 'Railway' },
-  { id: 'aws-direct', label: 'AWS (direct SDK)' },
-];
+export { ADAPTERS, type AdapterId } from '@/lib/deploy-targets';
 
 const FORMS: Record<AdapterId, (props: AdapterFormProps) => ReactElement> = {
   'external-ci': ExternalCiForm,
@@ -38,8 +18,6 @@ const FORMS: Record<AdapterId, (props: AdapterFormProps) => ReactElement> = {
   vercel: VercelForm,
   netlify: NetlifyForm,
   render: RenderForm,
-  fly: FlyForm,
-  railway: RailwayForm,
   'aws-direct': AwsDirectForm,
 };
 
@@ -49,8 +27,6 @@ const DEFAULTS: Record<AdapterId, () => Record<string, unknown>> = {
   vercel: vercelDefaultConfig,
   netlify: netlifyDefaultConfig,
   render: renderDefaultConfig,
-  fly: flyDefaultConfig,
-  railway: railwayDefaultConfig,
   'aws-direct': awsDirectDefaultConfig,
 };
 

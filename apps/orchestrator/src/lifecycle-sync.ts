@@ -1,13 +1,13 @@
 import type { Logger } from 'pino';
 import { effectiveBaseBranch, installationAuthorizerForOrg, withTenant } from '@mergecrew/db';
-import { parseMergecrewYaml } from '@mergecrew/config-yaml';
+import { parseMergecrewYaml, safeParseMergecrewYaml } from '@mergecrew/config-yaml';
 import { createBoundGitHubProvider, getGitHubAppCredentials } from '@mergecrew/adapters-vcs';
 import type { MergecrewConfig } from '@mergecrew/domain';
 
 const CONFIG_PATH = 'mergecrew.yaml';
 
 type SyncOutcome =
-  | { synced: false; reason: string }
+  | { synced: false; reason: string; message?: string }
   | { synced: true; version: number };
 
 /** Reads `mergecrew.yaml` from the project's connected repo; throws when it isn't there. */
@@ -32,6 +32,30 @@ export function lifecycleFromRepoYaml(yaml: string): MergecrewConfig {
 }
 
 /**
+ * Why a repo's `mergecrew.yaml` can't be used, in words for the run
+ * page. The common case gets its own explanation: a file with only
+ * `runner:` / `build:` blocks, written as if it were merged into the
+ * saved lifecycle, when a committed file replaces the whole lifecycle.
+ */
+export function repoYamlProblem(yaml: string): string {
+  const head = 'mergecrew.yaml in the repo was not applied';
+  const tail = 'This run uses the lifecycle saved in Mergecrew.';
+  const result = safeParseMergecrewYaml(yaml);
+  if (result.ok) return `${head}. ${tail}`;
+  const topLevel = new Set(result.issues.filter((i) => i.kind === 'schema').map((i) => i.path));
+  if (topLevel.has('lifecycle') || topLevel.has('version')) {
+    return `${head}: it has no \`version: 1\` and \`lifecycle:\` sections. A committed mergecrew.yaml replaces the whole lifecycle, so it must be the full file (start from the YAML on the Lifecycle page). To change only the \`runner:\` or \`build:\` settings, edit them on the Lifecycle page instead. ${tail}`;
+  }
+  const first = result.issues[0];
+  const where = first?.line ? ` (line ${first.line})` : '';
+  // YAML syntax errors carry a code frame after the first line.
+  const firstLine = first?.message.split('\n')[0]?.replace(/:\s*$/, '').trim();
+  const what = first ? `${first.path ? `${first.path}: ` : ''}${firstLine}` : 'it is not valid';
+  const more = result.issues.length > 1 ? ` and ${result.issues.length - 1} more problem(s)` : '';
+  return `${head}: ${what}${where}${more}. ${tail}`;
+}
+
+/**
  * Pull `mergecrew.yaml` from the project's connected repo at run-start and
  * persist it as a new Lifecycle version when it differs from the last
  * snapshot. Stored as written (`lifecycleFromRepoYaml`), like a lifecycle
@@ -43,8 +67,10 @@ export function lifecycleFromRepoYaml(yaml: string): MergecrewConfig {
  *   - the file is missing in the repo (project hasn't opted in)
  *   - the yaml hasn't changed since the last persisted version
  *
- * Parse failures are logged but non-fatal — the run continues with whatever
- * lifecycle version is already in the DB.
+ * Parse failures are non-fatal — the run continues with whatever lifecycle
+ * version is already in the DB — and come back with a `message` the
+ * orchestrator records on the run (CONFIG_NOT_APPLIED) so the user sees
+ * why their file was ignored.
  */
 export async function syncLifecycleFromRepo(opts: {
   organizationId: string;
@@ -110,7 +136,7 @@ export async function syncLifecycleFromRepo(opts: {
       { projectId, err: e?.message ?? e },
       'lifecycle-sync: mergecrew.yaml in repo failed to parse; keeping last DB version',
     );
-    return { synced: false, reason: 'parse-failed' };
+    return { synced: false, reason: 'parse-failed', message: repoYamlProblem(yaml) };
   }
 
   const nextVersion = (last?.version ?? 0) + 1;

@@ -8,10 +8,20 @@ export interface DeployTargetRef {
 }
 
 export interface DeployOpts {
+  /** The commit to deploy: the branch's head SHA when the caller knows it. */
   ref: string;
   branch: string;
   envOverrides?: Record<string, string>;
   correlationId: string;
+}
+
+/**
+ * Branch and commit for URL placeholders (`${branch}`, `${sha}`), passed
+ * alongside `resolveUrlForRef`'s single `ref` by callers that know both.
+ */
+export interface DeployRefs {
+  branch?: string;
+  sha?: string;
 }
 
 export interface DeployHandle {
@@ -53,7 +63,12 @@ export interface DeployProvider {
   getStatus(handle: DeployHandle): Promise<DeployStatus>;
   awaitCompletion(handle: DeployHandle, timeoutMs: number, abort: AbortSignal): Promise<DeployResult>;
 
-  resolveUrlForRef(target: DeployTargetRef, ref: string): Promise<string | null>;
+  /**
+   * The URL a deploy of `ref` (a branch or a commit) is reachable at,
+   * when the adapter can tell without a handle. `refs` carries the
+   * branch and SHA separately for adapters that template both.
+   */
+  resolveUrlForRef(target: DeployTargetRef, ref: string, refs?: DeployRefs): Promise<string | null>;
   fetchLogs(handle: DeployHandle, opts: { sinceMs?: number; tailLines?: number }): Promise<LogChunk[]>;
 
   rollbackProduction(target: DeployTargetRef, toRef: string): Promise<DeployHandle>;

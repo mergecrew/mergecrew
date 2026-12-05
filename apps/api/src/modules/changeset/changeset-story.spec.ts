@@ -191,6 +191,29 @@ describe('buildTimeline', () => {
     expect(timeline[3]!.title).toBe('Review loop stopped after 3 rounds');
   });
 
+  it('says when mergecrew merged the pull request itself', () => {
+    const pr = {
+      state: 'merged' as const,
+      mergedAt: '2026-01-01T10:30:00Z',
+      closedAt: null,
+      url: 'u',
+      commits: [],
+      ci: null,
+    };
+    const merged = (events: Parameters<typeof buildTimeline>[0]['events']) =>
+      buildTimeline({ steps: [], events, pr }).find((e) => e.kind === 'merged')?.title;
+    expect(merged([])).toBe('Merged');
+    expect(
+      merged([
+        {
+          type: 'CHANGESET_MERGED',
+          occurredAt: '2026-01-01T10:30:00Z',
+          payload: { prNumber: 9, sha: 'abc' },
+        },
+      ]),
+    ).toBe('Merged by mergecrew');
+  });
+
   it('is empty for a changeset with nothing recorded', () => {
     expect(buildTimeline({ steps: [], events: [] })).toEqual([]);
   });

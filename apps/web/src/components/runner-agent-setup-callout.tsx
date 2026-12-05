@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { runnerAgentCommand } from '@/lib/runner-setup';
 
 /**
  * One-time-display callout shown right after a runner-agent token is
@@ -26,18 +27,7 @@ export function RunnerAgentSetupCallout({
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  // Two backslashes per line because we want the rendered string to
-  // contain a literal backslash followed by a newline (shell line-
-  // continuation), and the source-string escape doubles them.
-  const command = `docker run -d --restart unless-stopped \\
-  --name mergecrew-agent \\
-  -v /var/run/docker.sock:/var/run/docker.sock \\
-  ghcr.io/mergecrew/runner-agent:latest \\
-    --token ${token} \\
-    --api-url ${apiUrl} \\
-    --name ${agentName} \\
-    --driver docker \\
-    --concurrency 2`;
+  const command = runnerAgentCommand({ apiUrl, orgSlug: '', name: agentName, token });
 
   async function copy(text: string, setter: (v: boolean) => void) {
     await navigator.clipboard.writeText(text);

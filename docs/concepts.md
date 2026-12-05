@@ -88,7 +88,7 @@ You can manage it in three ways:
 
 - **Lifecycle page.** Edit the YAML or the agents, or start from a template: `roster` (the default), `generic-careful`, `nextjs-vercel`, `python-render` or `go-fly`.
 - **Org lifecycle templates.** Save a lifecycle once and reuse it across projects.
-- **`mergecrew.yaml` in your repo.** Commit it at the repository root on the branch pull requests target. At the start of each run, Mergecrew reads it and saves a new lifecycle version if it changed. If the file exists, it wins over edits made on the Lifecycle page. A file that doesn't parse is ignored and the run keeps the last good version.
+- **`mergecrew.yaml` in your repo.** Commit it at the repository root on the branch pull requests target. At the start of each run, Mergecrew reads it and saves a new lifecycle version if it changed. If the file exists, it wins over edits made on the Lifecycle page. A file that doesn't parse or fails the schema is ignored and the run keeps the last good version; the run page says why at the top. The file replaces the whole lifecycle, so one with only `runner:` or `build:` blocks is ignored this way: change those on the Lifecycle page, or commit the full file.
 
 Every save creates a new version, and the Lifecycle page keeps the history.
 
@@ -133,6 +133,29 @@ budgetProfiles:
 ```
 
 New projects start from the full roster lifecycle, with a $10 cap per run, unless your org has its own default template. A task picks a budget profile when its text starts with the profile name in brackets, such as `[research] Compare the queue libraries`.
+
+**Long steps.** Every model call re-sends the whole conversation, so old file reads get paid for again on each turn. Once a step's context passes 60k tokens, the oldest results of re-runnable reads (`repo.read_file`, `repo.search`, `repo.list_paths`, …) are cleared, so the model reads again if it needs them. On Claude (Anthropic API and Bedrock) the API does this with context editing; on other models Mergecrew replaces them with a one-line note that names the call. The last 6 results are always kept, and clearing happens in large chunks so the prompt cache keeps working. The step's transcript keeps every output in full. Tune it per agent with `contextTrim: { trigger: 60000, keep: 6, clearAtLeast: 20000 }`, or turn it off with `contextTrim: false`.
+
+### Plan and code in one step
+
+A budget profile can also pick the workflow a run starts with. Small, well-specified tasks can then skip the separate planner: one coder step reads the task, decides the minimal change and makes it, and the reviewer checks it as usual.
+
+```yaml
+lifecycle:
+  workflows:
+    - id: multi-agent
+      agents: [planner, coder, reviewer]
+    - id: quick
+      agents: [coder, reviewer]
+budgetProfiles:
+  quick:
+    description: Small, well-specified issues. One Coder step plans and codes.
+    workflow: quick
+```
+
+A task starting with `[quick]` (or a GitHub issue with the `quick` label, or a run started with the `quick` profile) runs the `quick` workflow. In a workflow without a planner or PM, the coder takes the task itself and gets its text where it would get the plan. With the careful graph, the run starts at the coder. Specialist reviewers run only if the workflow lists them.
+
+Without `workflow:` a profile keeps the first workflow. Runs with no task queued and plan-only runs always use the first workflow, so discovery and planning work as before. The workflow must be one of `lifecycle.workflows`, or the lifecycle doesn't save.
 
 ## Tasks: the backlog
 

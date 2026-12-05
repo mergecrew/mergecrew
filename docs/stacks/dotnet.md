@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash git tini \
  && groupadd --system --gid 1001 mergecrew \
  && useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash mergecrew \
  && mkdir -p /workspace && chown 1001:1001 /workspace && chmod 0775 /workspace
-ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 HOME=/home/mergecrew
 USER mergecrew
 WORKDIR /workspace
 ENTRYPOINT ["/usr/bin/tini", "--"]
@@ -31,20 +31,28 @@ runner:
 
 Sandboxes only pull from registries the operator allows (`RUNNER_SANDBOX_IMAGE_REGISTRIES`; by default Docker Hub official images and Mergecrew's own). Ask your operator to add yours. See [runners](../runners.md) for the full image contract.
 
-## Which commands should I set?
+## What commands does Mergecrew run?
 
-Mergecrew doesn't detect .NET projects, so no build step runs until you set the commands yourself:
+A `.sln`, `.slnx`, `.csproj`, `.fsproj` or `.vbproj` file in the repo root marks a .NET project (it wins over a root `package.json`).
+
+| Step              | Command                             |
+| ----------------- | ----------------------------------- |
+| Install           | `dotnet restore`                    |
+| Typecheck         | `dotnet build --no-restore`         |
+| Lint              | `dotnet format --verify-no-changes` |
+| Unit tests        | `dotnet test`                       |
+| Integration tests | none                                |
+
+If the repo root has more than one project or solution file, `dotnet` can't pick one: override the commands to name it. An override replaces the detected command completely:
 
 ```yaml
 build:
   commands:
-    install: { cmd: dotnet, args: [restore] }
-    typecheck: { cmd: dotnet, args: [build, --no-restore] }
-    lint: { cmd: dotnet, args: [format, --verify-no-changes] }
-    test: { cmd: dotnet, args: [test] }
+    typecheck: { cmd: dotnet, args: [build, MyApp.sln, --no-restore] }
+    test: { cmd: dotnet, args: [test, MyApp.sln] }
 ```
 
-If the repo root has more than one project or solution file, name the one to build, for example `args: [build, MyApp.sln, --no-restore]`. Add an `integration` command if you have a separate suite.
+Add an `integration` command if you have a separate suite.
 
 The sandbox's root filesystem is read-only. NuGet packages go to the home directory, a scratch area wiped after every step, so each step restores again. `bin/` and `obj/` land in the checkout; keep them in `.gitignore`.
 

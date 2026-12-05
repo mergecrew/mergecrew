@@ -1,9 +1,14 @@
 # mergecrew/runner-agent — BYO runner agent image (V2.af, #764).
 #
-# Skeleton release: --dry-run only. Job pull lands in #766. The base
-# image carries the `docker` CLI so the agent can later use the docker
-# sandbox driver against a bind-mounted /var/run/docker.sock (recommended)
-# or against a remote docker host (DOCKER_HOST).
+# The image carries the `docker` CLI for the docker sandbox driver (a
+# bind-mounted /var/run/docker.sock, or a remote DOCKER_HOST), and `git`
+# for the process driver, where GitHub Actions and BYO Fargate agents
+# run the step's commands, clone included, in this container.
+#
+# It runs as `node` (uid 1000). For the docker driver the host's socket
+# group is added at run time (`--group-add`), and the workspace root
+# (/var/lib/mergecrew-runner) is a host directory owned by 1000:1000,
+# mounted at the same path. See docs/runners.md#bring-your-own-runner.
 ARG NODE_VERSION=26-bookworm
 
 FROM node:${NODE_VERSION} AS base
@@ -29,7 +34,7 @@ RUN pnpm --filter @mergecrew/runner-agent... build
 FROM node:${NODE_VERSION}-slim AS runtime
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates docker.io \
+      ca-certificates docker.io git \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /repo/node_modules /app/node_modules
 COPY --from=build /repo/apps/runner-agent/node_modules /app/apps/runner-agent/node_modules

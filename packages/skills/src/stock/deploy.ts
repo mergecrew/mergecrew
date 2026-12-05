@@ -164,6 +164,7 @@ const deployUrlForBranchSkill: AnySkill = {
     const url = await ctx.adapters.deploy.resolveUrlForRef(
       { id: input.targetId, kind: 'dev', adapterId: ctx.adapters.deploy.id, config: (ctx.config?.adapterConfig ?? {}) as Record<string, unknown> },
       input.branch,
+      { branch: input.branch },
     );
     return { output: { url }, brief: url ?? 'no URL' };
   },

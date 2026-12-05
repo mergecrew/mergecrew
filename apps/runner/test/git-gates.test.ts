@@ -3,7 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkDeployAllowed, getLocalBranchStats, scanChangesetBeforePush } from '../src/git-gates.js';
+import {
+  branchHeadSha,
+  checkDeployAllowed,
+  getLocalBranchStats,
+  scanChangesetBeforePush,
+} from '../src/git-gates.js';
 
 let ws: string;
 
@@ -41,6 +46,21 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await fs.rm(ws, { recursive: true, force: true });
+});
+
+describe('branchHeadSha', () => {
+  it('returns the head commit of the local branch, then of origin/<branch>', async () => {
+    await commitFile('src/a.ts', 'x\n');
+    const head = g(['rev-parse', 'HEAD']).trim();
+    expect(await branchHeadSha(ws, 'mergecrew/run-1')).toBe(head);
+    g(['update-ref', 'refs/remotes/origin/only-remote', 'HEAD']);
+    expect(await branchHeadSha(ws, 'only-remote')).toBe(head);
+  });
+
+  it('returns null for an unknown or invalid branch', async () => {
+    expect(await branchHeadSha(ws, 'mergecrew/nope')).toBeNull();
+    expect(await branchHeadSha(ws, '--output=x')).toBeNull();
+  });
 });
 
 describe('checkDeployAllowed', () => {

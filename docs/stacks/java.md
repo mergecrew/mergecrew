@@ -13,11 +13,11 @@ runner:
   image: ghcr.io/mergecrew/runner-java:25
 ```
 
-If your Gradle wrapper pins its own Gradle version, `./gradlew` downloads it on the first run.
+If your Gradle wrapper pins its own Gradle version, `./gradlew` downloads it on the first run. Without a committed wrapper, the image's `gradle` runs instead.
 
 ## What commands does Mergecrew run?
 
-A `pom.xml` marks a Maven project. A `gradlew`, `build.gradle` or `build.gradle.kts` marks a Gradle project, always run through `./gradlew`; without a committed wrapper, override the commands to use `gradle`. Maven wins when both are present.
+A `pom.xml` marks a Maven project. A `gradlew`, `build.gradle` or `build.gradle.kts` marks a Gradle project, run through `./gradlew` when the repo has the wrapper and `gradle` otherwise. Maven wins when both are present.
 
 | Step              | Maven                          | Gradle                      |
 | ----------------- | ------------------------------ | --------------------------- |
@@ -26,6 +26,8 @@ A `pom.xml` marks a Maven project. A `gradlew`, `build.gradle` or `build.gradle.
 | Lint              | `mvn -B -q spotless:check`     | `./gradlew spotlessCheck`   |
 | Unit tests        | `mvn -B -q test`               | `./gradlew test`            |
 | Integration tests | `mvn -B -q verify`             | `./gradlew integrationTest` |
+
+Without `gradlew`, the Gradle commands are the same with `gradle` in place of `./gradlew`.
 
 Lint assumes the Spotless plugin. If you use something else, or your tasks have other names, override them. An override replaces the detected command completely:
 

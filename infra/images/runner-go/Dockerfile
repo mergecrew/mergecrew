@@ -64,10 +64,24 @@ RUN mkdir -p /workspace \
     && chown 1001:1001 /workspace \
     && chmod 0775 /workspace
 
-# Pre-create GOPATH so the unprivileged user can write to it on first
-# `go mod download` without falling back to a tmpfs $HOME.
-RUN mkdir -p /go/pkg /go/bin /go/src \
-    && chown -R 1001:1001 /go
+# The sandbox runs as whatever uid the driver picks (often without a
+# passwd entry, so no home of its own), with a read-only root and a
+# writable tmpfs at /home/mergecrew. Point HOME there, keep mise's
+# installs there too, and put its shims first on PATH so the versions a
+# repo pins in .tool-versions / .mise.toml win over the image's.
+ENV HOME=/home/mergecrew \
+    MISE_DATA_DIR=/home/mergecrew/.local/share/mise \
+    MISE_TRUSTED_CONFIG_PATHS=/workspace \
+    MISE_YES=1
+ENV PATH=/home/mergecrew/.local/share/mise/shims:/home/mergecrew/.local/bin:${PATH}
+
+# Go writes its module and build caches under GOPATH and the user cache
+# dir. /go is on the read-only root, so keep both in the home tmpfs (or
+# in a `runner.cache.paths` mount, see docs/stacks/go.md).
+ENV GOPATH=/home/mergecrew/go \
+    GOMODCACHE=/home/mergecrew/go/pkg/mod \
+    GOCACHE=/home/mergecrew/.cache/go-build
+ENV PATH=/home/mergecrew/go/bin:${PATH}
 
 USER mergecrew
 WORKDIR /workspace

@@ -27,16 +27,20 @@ import {
   findGraphEntryNode,
   findNextGraphNode,
   getNodeAgents,
+  graphEntryForWorkflow,
   newRunIdForDate,
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
   isPlanningKind,
+  profilesPickWorkflows,
   resolveAgentByRef,
   runBatchOf,
   runOptionsOf,
   runTaskColumns,
+  selectRunWorkflow,
   shortId,
   specialistReviewerRefs,
+  type RunWorkflowChoice,
 } from '@mergecrew/domain';
 
 // Mirrors agent-runtime's exported kind constants. Inlined here (rather
@@ -421,13 +425,15 @@ export class Orchestrator {
     // Lifecycle version if it changed. Best-effort — failures fall through
     // to whatever lifecycle version is already in the DB. Done AFTER the
     // pause check so a paused project doesn't waste the GitHub call.
-    await syncLifecycleFromRepo({
+    const sync = await syncLifecycleFromRepo({
       organizationId,
       projectId,
       logger: this.deps.logger,
     }).catch((err) => {
       this.deps.logger.warn({ err: err?.message ?? err, projectId }, 'lifecycle-sync: unexpected error');
+      return null;
     });
+    const configNotApplied = sync && !sync.synced && sync.message ? sync.message : null;
 
     const lc = await withTenant(organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
@@ -514,6 +520,7 @@ export class Orchestrator {
 
     const cfg = lc.parsed as MergecrewConfig;
     await this.recordRunTask(organizationId, projectId, run.id, project, cfg);
+    const choice = await this.chooseRunWorkflow(organizationId, projectId, run.id, cfg);
 
     await this.deps.eventlog.emit({
       organizationId,
@@ -526,12 +533,109 @@ export class Orchestrator {
         lifecycleVersion: lc.version,
         ...(project.dryRun ? { dryRun: true } : {}),
         ...this.runStartPayload(run),
+        ...(choice?.profile
+          ? { workflow: { id: choice.workflowId, profile: choice.profile } }
+          : {}),
       },
     });
+    if (configNotApplied) {
+      // The repo's mergecrew.yaml didn't parse; say so on the run, not
+      // just in the orchestrator log.
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: run.id,
+        type: 'CONFIG_NOT_APPLIED',
+        actor: { kind: 'system' },
+        payload: {
+          path: 'mergecrew.yaml',
+          message: configNotApplied,
+          lifecycleVersion: lc.version,
+        },
+      });
+    }
 
-    const first = cfg.lifecycle.workflows[0];
-    if (!first) return;
-    await this.startWorkflow(organizationId, projectId, run.id, first.id);
+    if (!choice) return;
+    await this.startWorkflow(organizationId, projectId, run.id, choice.workflowId, undefined, {
+      pickedByProfile: !!choice.profile,
+    });
+  }
+
+  /**
+   * The workflow the run starts with: the one its task's budget profile
+   * names (`budgetProfiles.<name>.workflow`), else the first. The task is
+   * the one the run will take: the task saved on the run (Run now on a
+   * task, or recordRunTask), else the next queued one in claim order. A
+   * profile's choice is recorded on `daily_runs.metadata.workflow` (the
+   * runner reads it) and the run's task is pointed at that task, so the
+   * claim and the budget profile see the same one. No task queued, a
+   * plan-only run, or an error: the first workflow.
+   */
+  private async chooseRunWorkflow(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    cfg: MergecrewConfig,
+  ): Promise<RunWorkflowChoice | null> {
+    const first = cfg.lifecycle?.workflows?.[0];
+    if (!first) return null;
+    const fallback = { workflowId: first.id, profile: null };
+    if (!profilesPickWorkflows(cfg)) return fallback;
+    try {
+      const run = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({
+          where: { id: runId },
+          select: { metadata: true, taskIntentId: true },
+        }),
+      );
+      if (!run) return fallback;
+      const options = runOptionsOf(run.metadata);
+      const task =
+        (run.taskIntentId
+          ? await withTenant(organizationId, (tx) =>
+              tx.intentInboxItem.findFirst({
+                where: { id: run.taskIntentId!, projectId, status: INTENT_STATUS_QUEUED },
+                select: { id: true, body: true },
+              }),
+            )
+          : null) ??
+        (await withTenant(organizationId, (tx) =>
+          tx.intentInboxItem.findFirst({
+            where: { projectId, status: INTENT_STATUS_QUEUED },
+            orderBy: QUEUED_TASK_ORDER,
+            select: { id: true, body: true },
+          }),
+        ));
+      const choice = selectRunWorkflow(cfg, {
+        taskBody: task?.body ?? null,
+        budgetProfile: options.budgetProfile,
+        planOnly: options.planOnly,
+      });
+      if (!task || !choice?.profile || choice.workflowId === first.id) return fallback;
+      await withTenant(organizationId, (tx) =>
+        tx.dailyRun.update({
+          where: { id: runId },
+          data: {
+            metadata: {
+              ...((run.metadata ?? {}) as Record<string, unknown>),
+              workflow: { id: choice.workflowId, profile: choice.profile, intentId: task.id },
+            } as any,
+            ...(run.taskIntentId === task.id ? {} : runTaskColumns(task)),
+          },
+        }),
+      );
+      this.deps.logger.info(
+        { runId, workflowId: choice.workflowId, profile: choice.profile },
+        'run.due: budget profile picked the workflow',
+      );
+      return choice;
+    } catch (err) {
+      this.deps.logger.warn(
+        { runId, err: (err as Error)?.message ?? err },
+        'run workflow: could not choose; using the first',
+      );
+      return fallback;
+    }
   }
 
   /**
@@ -541,8 +645,9 @@ export class Orchestrator {
    * a specific task already has it (RunService.runNow). Otherwise it's
    * the oldest queued task — the one the Planner / PM claims — and only
    * when the run's agents include a Planner or PM: other runs don't take
-   * tasks and stay untitled. The runner corrects it when the claim
-   * lands on a different task (intent-claim.ts).
+   * tasks and stay untitled (a no-plan workflow's run gets its task in
+   * chooseRunWorkflow). The runner corrects it when the claim lands on a
+   * different task (intent-claim.ts).
    */
   private async recordRunTask(
     organizationId: string,
@@ -831,6 +936,8 @@ export class Orchestrator {
     runId: string,
     workflowId: string,
     parentWorkflowRunId?: string,
+    /** The run's budget profile picked this workflow (see graphEntryForWorkflow). */
+    opts?: { pickedByProfile?: boolean },
   ): Promise<string> {
     const wfr = await withTenant(organizationId, (tx) =>
       tx.workflowRun.create({
@@ -883,7 +990,11 @@ export class Orchestrator {
     );
     const graph = this.resolveProjectGraph(project, cfg, { runId, workflowRunId: wfr.id });
     if (graph) {
-      await this.dispatchGraphEntry(organizationId, projectId, runId, wfr.id, cfg, graph);
+      // A profile's workflow without a Planner enters past the planning node.
+      const entry = opts?.pickedByProfile
+        ? graphEntryForWorkflow(graph, wf, (ref) => agentDefinitionFor(cfg, ref)?.kind)
+        : undefined;
+      await this.dispatchGraphEntry(organizationId, projectId, runId, wfr.id, cfg, graph, entry);
       return wfr.id;
     }
 
@@ -1208,8 +1319,9 @@ export class Orchestrator {
     workflowRunId: string,
     cfg: MergecrewConfig,
     graph: GraphDefinition,
+    entryOverride?: string,
   ) {
-    const entry = findGraphEntryNode(graph);
+    const entry = entryOverride ?? findGraphEntryNode(graph);
     if (!entry) {
       this.deps.logger.warn(
         { runId, workflowRunId },

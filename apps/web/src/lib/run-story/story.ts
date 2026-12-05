@@ -8,7 +8,7 @@ import { safeVcsUrl } from '../pr-links';
 import { explainFailure, type FailureExplanation } from './failures';
 import { summarizeActivity, type ActivityLine } from './skills';
 import { firstSentences, humanizeRef, paragraphs, stripMarkdown, truncate } from './text';
-import type { StoryAgentStep, StoryInput } from './types';
+import type { StoryAgentStep, StoryEvent, StoryInput } from './types';
 
 export type StepResult =
   | { type: 'plan'; summary: string | null; points: string[]; morePoints: number; full: string }
@@ -80,6 +80,11 @@ export interface RunStory {
   outcome: string;
   /** Why the run itself failed, when that isn't a step's failure. */
   runFailure: FailureExplanation | null;
+  /**
+   * Things the user should know that didn't stop the run, such as a
+   * repo mergecrew.yaml that wasn't applied (CONFIG_NOT_APPLIED).
+   */
+  notices: string[];
   steps: StoryStep[];
   costs: CostRow[];
 }
@@ -436,9 +441,24 @@ export function buildRunStory(input: StoryInput, now: number = Date.now()): RunS
     issues: issueLinks(input, allSteps),
     outcome: outcomeOf(input, steps, prs, live, plan !== undefined),
     runFailure,
+    notices: noticesOf(input.events ?? []),
     steps,
     costs,
   };
+}
+
+function noticesOf(events: StoryEvent[]): string[] {
+  const out: string[] = [];
+  for (const e of events) {
+    if (e.type !== 'CONFIG_NOT_APPLIED') continue;
+    const message = (e.payload as { message?: unknown } | undefined)?.message;
+    const text =
+      typeof message === 'string' && message.trim()
+        ? message.trim()
+        : 'mergecrew.yaml in the repo was not applied.';
+    if (!out.includes(text)) out.push(text);
+  }
+  return out;
 }
 
 function outcomeOf(

@@ -2,11 +2,13 @@ import type {
   DeployHandle,
   DeployOpts,
   DeployProvider,
+  DeployRefs,
   DeployResult,
   DeployStatus,
   DeployTargetRef,
   LogChunk,
 } from './types.js';
+import { refsForUrl, renderUrlPattern } from './url-pattern.js';
 
 interface ExternalCiTargetConfig {
   /**
@@ -42,13 +44,9 @@ export class ExternalCiProvider implements DeployProvider {
     return target.config as unknown as ExternalCiTargetConfig;
   }
 
-  private resolveUrl(target: DeployTargetRef, opts: { ref?: string; branch?: string }): string {
+  private resolveUrl(target: DeployTargetRef, refs: { branch: string; sha: string }): string {
     const cfg = this.cfgFrom(target);
-    if (cfg.urlPattern) {
-      return cfg.urlPattern
-        .replace(/\$\{branch\}/g, opts.branch ?? '')
-        .replace(/\$\{sha\}/g, opts.ref ?? '');
-    }
+    if (cfg.urlPattern) return renderUrlPattern(cfg.urlPattern, refs);
     return cfg.urlFixed ?? '';
   }
 
@@ -82,8 +80,12 @@ export class ExternalCiProvider implements DeployProvider {
     };
   }
 
-  async resolveUrlForRef(target: DeployTargetRef, ref: string): Promise<string | null> {
-    const url = this.resolveUrl(target, { ref });
+  async resolveUrlForRef(
+    target: DeployTargetRef,
+    ref: string,
+    refs?: DeployRefs,
+  ): Promise<string | null> {
+    const url = this.resolveUrl(target, refsForUrl(ref, refs));
     return url || null;
   }
 

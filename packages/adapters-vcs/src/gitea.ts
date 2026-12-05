@@ -212,6 +212,7 @@ export class GiteaProvider implements VcsProvider {
         Do: opts.method, // gitea field name
         MergeTitleField: opts.commitTitle,
         MergeMessageField: opts.commitMessage,
+        head_commit_id: opts.sha,
       }),
     });
     const pr = await this.api<any>(`/repos/${owner}/${name}/pulls/${prNumber}`);

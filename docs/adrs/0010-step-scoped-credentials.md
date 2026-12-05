@@ -53,4 +53,5 @@ We will give each dispatched step a short-lived credential signed by the orchest
 ## Realized in
 
 - #1041: credential signing, the two API routes, the runner client (`apps/runner/src/step-credentials.ts`), the compose and preflight changes.
+- #1070: GitHub Actions dev deploys. The installation token may add Actions and Deployments **read** when the project's dev target is a GitHub Actions workflow on the connected repository, and a third route, `POST /v1/runner/steps/:stepId/deploy-dispatch`, has the API start that stored workflow on a changeset branch. The runner still never gets Actions write.
 - [Security § Secret handling](../internals/security.md) and [VM deploy § 6](../self-hosting.md#deploy-on-a-single-host) describe the result.

@@ -27,7 +27,7 @@ A `pyproject.toml` or `requirements.txt` at the repo root marks a Python project
 | Unit tests        | `poetry run pytest`               | `uv run pytest`       | `pytest`                          |
 | Integration tests | none                              | none                  | none                              |
 
-A `pyproject.toml` project with neither lockfile nor `requirements.txt` gets the pip column, which fails on install. Commit a lockfile or override `install`. There's no default integration step; add one if you have a suite. An override replaces the detected command completely:
+In the pip column, a repo without `requirements.txt` installs the project itself with `pip install -e .` (test dependencies kept in an extra need an override, for example `args: [install, -e, '.[test]']`). There's no default integration step; add one if you have a suite. An override replaces the detected command completely:
 
 ```yaml
 build:

@@ -64,7 +64,7 @@ describe('GitHub App provider construction', () => {
     expect(callers(/createBoundGitHubActionsProvider\s*\(/)).toEqual([
       'apps/api/src/common/github-actions-provider.ts', // githubActionsProviderForOrg: installationAuthorizer(org)
       'apps/dogfood-smoke/src/main.ts',
-      'apps/runner/src/step.ts',
+      'apps/runner/src/dev-deploy.ts', // selectDevDeployProvider: installationAuthorizerForOrg(run org)
       'packages/adapters-deploy/src/github-actions.ts',
     ]);
   });

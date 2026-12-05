@@ -13,10 +13,11 @@ runner:
   image: ghcr.io/mergecrew/runner-go:1.27
   cache:
     paths:
-      - /go/pkg/mod
+      - ~/go/pkg/mod
+      - ~/.cache/go-build
 ```
 
-Keep the `cache` entry. The sandbox's root filesystem is read-only, and the module cache lives under `/go`; the cache path mounts a writable, per-project directory there that also survives between runs.
+The sandbox's root filesystem is read-only, so the image keeps `GOPATH`, the module cache (`GOMODCACHE`) and the build cache (`GOCACHE`) in the home directory: `~/go`, `~/go/pkg/mod` and `~/.cache/go-build`. The home directory is a 512 MB scratch area wiped after every step, so the `cache` entries are optional but keep downloads and builds between steps and runs, and out of that 512 MB.
 
 golangci-lint v2 reads a new config format. If your repo has a v1 `.golangci.yml`, run `golangci-lint migrate` or override the lint command.
 

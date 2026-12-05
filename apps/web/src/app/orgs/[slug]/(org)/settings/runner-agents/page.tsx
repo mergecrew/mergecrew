@@ -5,7 +5,7 @@ import { hasRole } from '@/lib/role';
 import Link from 'next/link';
 import { Card, Button } from '@/components/ui';
 import { RunnerAgentSetupCallout } from '@/components/runner-agent-setup-callout';
-import { publicBaseUrl } from '@/lib/public-url';
+import { publicApiBaseUrl } from '@/lib/public-url';
 import { oneTimeSecretCookieOpts } from '@/lib/one-time-cookie';
 
 interface RunnerAgentSummary {
@@ -86,7 +86,7 @@ export default async function RunnerAgentsPage({
     api<{ kind: string }>(`/v1/orgs/${slug}/runner-profile`, { session }).catch(() => ({
       kind: 'none' as string,
     })),
-    publicBaseUrl(),
+    publicApiBaseUrl(),
   ]);
   const onAgentKind = profile.kind === 'agent';
 

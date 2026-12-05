@@ -25,6 +25,18 @@ export interface StepCredentialClient {
   /** The step's decrypted secrets; fetched once per client. */
   secrets(): Promise<StepSecrets>;
   mintInstallationToken(req: InstallationTokenRequest): Promise<string>;
+  /**
+   * Ask the API to start the project's GitHub Actions dev deploy
+   * workflow on a changeset branch (the runner never holds Actions write).
+   */
+  dispatchDeployWorkflow(req: DeployDispatchRequest): Promise<{ correlationInputSent: boolean }>;
+}
+
+export interface DeployDispatchRequest {
+  branch: string;
+  /** Head commit (40 hex); omitted when unknown. */
+  sha?: string;
+  correlationId: string;
 }
 
 /** True when tenant secrets must come from the API (no KMS master key in this process). */
@@ -90,6 +102,12 @@ export function stepCredentialClient(opts: {
       const r = await call<{ token?: string }>('installation-token', req);
       if (!r?.token) throw new Error('credential request installation-token returned no token');
       return r.token;
+    },
+    async dispatchDeployWorkflow(req) {
+      const body: DeployDispatchRequest = { branch: req.branch, correlationId: req.correlationId };
+      if (req.sha && /^[0-9a-f]{40}$/.test(req.sha)) body.sha = req.sha;
+      const r = await call<{ correlationInputSent?: boolean }>('deploy-dispatch', body);
+      return { correlationInputSent: r?.correlationInputSent !== false };
     },
   };
 }

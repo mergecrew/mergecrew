@@ -1,5 +1,4 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   buildSandboxDriverAsync,
@@ -8,7 +7,7 @@ import {
   type SandboxStartOpts,
   type ExecOpts,
 } from '@mergecrew/sandbox-driver';
-import type { AgentConfig } from './config.js';
+import { defaultWorkspaceRoot, type AgentConfig } from './config.js';
 import type { Logger } from './logger.js';
 import {
   OpVerificationError,
@@ -120,7 +119,7 @@ export async function runSandboxOpsLoop(deps: SandboxOpsLoopDeps): Promise<void>
       }
 
       try {
-        const result = await executeOp(driver, handle, popped, logger);
+        const result = await executeOp(driver, handle, popped, logger, cfg.workspaceRoot);
         if (popped.op === 'start') {
           handle = result as SandboxHandle;
         }
@@ -172,6 +171,8 @@ export async function executeOp(
   handle: SandboxHandle | null,
   envelope: OpEnvelope,
   logger: Logger,
+  /** Root for per-run workspaces; the agent's `--workspace-root`. */
+  workspaceRoot: string = defaultWorkspaceRoot('process'),
 ): Promise<unknown> {
   const { op, args } = envelope;
   logger.debug({ op, opId: envelope.opId }, 'agent: executing op');
@@ -182,7 +183,7 @@ export async function executeOp(
     // The supervisor's workspacePath is its own host path; the agent
     // always uses its own per-run dir, and drops cache mounts and any
     // other option that would bind a host path into the sandbox.
-    const agentLocal = await ensureAgentWorkspace(runId);
+    const agentLocal = await ensureAgentWorkspace(workspaceRoot, runId);
     const started = await driver.start(sanitizeStartOpts(args, agentLocal));
     return started;
   }
@@ -216,9 +217,7 @@ export async function executeOp(
   throw new Error(`unknown sandbox op: ${op}`);
 }
 
-async function ensureAgentWorkspace(runId: string): Promise<string> {
-  const root = process.env.MERGECREW_AGENT_WORKSPACE_ROOT
-    ?? path.join(os.tmpdir(), 'mergecrew-runner-agent');
+async function ensureAgentWorkspace(root: string, runId: string): Promise<string> {
   const dir = path.join(root, runId);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;

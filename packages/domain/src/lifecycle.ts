@@ -78,6 +78,31 @@ export const RunWhenDef = z
   .strict();
 export type RunWhenDef = z.infer<typeof RunWhenDef>;
 
+/**
+ * Clearing of old read-only tool results in long agent steps. Once the
+ * conversation passes `trigger` tokens, the oldest results of re-runnable
+ * reads (`repo.read_file`, `repo.search`, …) go to the model as a short
+ * stub, keeping the last `keep` results; `clearAtLeast` tokens must be
+ * cleared at once or nothing is. Each clear breaks the prompt cache, so
+ * it happens rarely and in large chunks. Transcripts keep the full output.
+ * On by default; `false` turns it off, `true` uses the defaults.
+ */
+export const ContextTrimDef = z
+  .object({
+    trigger: z.number().int().min(1000).optional(),
+    keep: z.number().int().min(0).optional(),
+    clearAtLeast: z.number().int().positive().optional(),
+  })
+  .strict()
+  .refine(
+    (t) => t.trigger === undefined || t.clearAtLeast === undefined || t.clearAtLeast < t.trigger,
+    {
+      message: 'contextTrim.clearAtLeast must be below contextTrim.trigger',
+      path: ['clearAtLeast'],
+    },
+  );
+export type ContextTrimDef = z.infer<typeof ContextTrimDef>;
+
 export const AgentDefinition = z.object({
   kind: z.string(),
   /**
@@ -95,6 +120,8 @@ export const AgentDefinition = z.object({
   maxStepsPerRun: z.number().int().positive().default(DEFAULT_MAX_STEPS_PER_RUN),
   /** Tool calls across all turns of one agent step. */
   maxToolCallsPerStep: z.number().int().positive().default(DEFAULT_MAX_TOOL_CALLS_PER_STEP),
+  /** Clear old read-only tool results in long steps (default on). */
+  contextTrim: z.union([z.boolean(), ContextTrimDef]).optional(),
   budget: z
     .object({
       tokens: z.number().int().positive().optional(),
@@ -275,13 +302,16 @@ export type BudgetProfileAgentOverride = z.infer<typeof BudgetProfileAgentOverri
  * `[name]` tag in its intent body; `default` (when defined) applies to
  * every other run. `run` caps the whole run's spend: when it is hit the
  * run stops as failed with reason `run_budget_exhausted`. `agents`
- * overrides agent budgets for that run only.
+ * overrides agent budgets for that run only. `workflow` names the
+ * workflow the run starts with (default: the first one), e.g. one
+ * without a Planner for small tasks.
  */
 export const BudgetProfile = z
   .object({
     description: z.string().optional(),
     run: BudgetSpec.strict().optional(),
     agents: z.record(z.string(), BudgetProfileAgentOverride).default({}),
+    workflow: z.string().min(1).optional(),
   })
   .strict();
 export type BudgetProfile = z.infer<typeof BudgetProfile>;
@@ -327,9 +357,10 @@ const MergecrewConfigShape = z.object({
 
 /**
  * Cross-field checks: every agent a workflow or budget profile names
- * must exist (defined under `agents:` or built in), profile names must
- * be usable as intent tags, and custom skills can't take a built-in
- * skill's name or a reserved prefix.
+ * must exist (defined under `agents:` or built in), a profile's
+ * `workflow` must be one of the lifecycle's workflows, profile names
+ * must be usable as intent tags, and custom skills can't take a
+ * built-in skill's name or a reserved prefix.
  */
 export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
   const known = new Set<string>([...Object.keys(cfg.agents ?? {}), ...BUILTIN_AGENT_REFS]);
@@ -367,6 +398,17 @@ export const MergecrewConfig = MergecrewConfigShape.superRefine((cfg, ctx) => {
           message: `budget profile "${name}" names unknown agent "${ref}" (defined: ${definedList()})`,
         });
       }
+    }
+    if (
+      profile.workflow !== undefined &&
+      !cfg.lifecycle.workflows.some((wf) => wf.id === profile.workflow)
+    ) {
+      const ids = cfg.lifecycle.workflows.map((wf) => wf.id).join(', ') || '(none)';
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['budgetProfiles', name, 'workflow'],
+        message: `budget profile "${name}" names unknown workflow "${profile.workflow}" (workflows: ${ids})`,
+      });
     }
   }
 });

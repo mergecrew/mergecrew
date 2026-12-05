@@ -64,6 +64,8 @@ export interface MergeOpts {
   method: 'merge' | 'squash' | 'rebase';
   commitTitle?: string;
   commitMessage?: string;
+  /** Head SHA the merge expects; the host refuses when the head moved. */
+  sha?: string;
 }
 
 export interface MergeResult {

@@ -120,6 +120,24 @@ describe('budget profiles: schema', () => {
     expect(issues(withProfiles({ r: { runCap: { usd: 4 } } })).length).toBeGreaterThan(0);
     expect(issues(withProfiles({ r: { run: { usd: 0 } } })).map((i) => i.path)).toEqual(['budgetProfiles.r.run.usd']);
   });
+
+  it('accepts a workflow the lifecycle defines', () => {
+    const cfg = withProfiles({ quick: { description: 'small tasks', workflow: 'quick' } });
+    cfg.lifecycle.workflows.push({ id: 'quick', agents: ['coder', 'reviewer'] });
+    expect(issues(cfg)).toEqual([]);
+  });
+
+  it('rejects a workflow the lifecycle does not define', () => {
+    expect(issues(withProfiles({ quick: { workflow: 'quik' } }))).toEqual([
+      {
+        path: 'budgetProfiles.quick.workflow',
+        message: 'budget profile "quick" names unknown workflow "quik" (workflows: multi-agent)',
+      },
+    ]);
+    expect(new Set(issues(withProfiles({ quick: { workflow: '' } })).map((i) => i.path))).toEqual(
+      new Set(['budgetProfiles.quick.workflow']),
+    );
+  });
 });
 
 describe('custom skills: names', () => {

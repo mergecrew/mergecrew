@@ -10,6 +10,7 @@ import {
   StepSupersededError,
   dispatchGeneration,
   spendLimitStopReason,
+  withoutNul,
   withTenant,
 } from '@mergecrew/db';
 import { stepWriter, type StepUpdate } from './step-writer.js';
@@ -29,9 +30,9 @@ import {
   issuesClosedByRun,
   backlogFileEdits,
   parsePackageJsonDiff,
-  usesOperatorDeployCredentials,
   resolveAgentByRef,
   runDryRunOf,
+  runSkipsPlanning,
   agentKindWritablePaths,
   lifecycleSkillWarnings,
   promptAsksForOutputFormat,
@@ -82,19 +83,26 @@ import {
   type SkillExecutionContext,
 } from '@mergecrew/skills';
 import { gitStageAllAndList } from '@mergecrew/adapters-vcs';
-import { checkDeployAllowed, getLocalBranchStats, scanChangesetBeforePush } from './git-gates.js';
+import {
+  branchHeadSha,
+  checkDeployAllowed,
+  getLocalBranchStats,
+  scanChangesetBeforePush,
+} from './git-gates.js';
 import type { SandboxDriver, SandboxHandle } from '@mergecrew/sandbox-driver';
 import { GitHubProvider, createBoundGitHubProvider, getGitHubAppCredentials, type VcsProvider } from '@mergecrew/adapters-vcs';
+import type { DeployHandle, DeployProvider } from '@mergecrew/adapters-deploy';
 import {
-  AwsDirectProvider,
-  ExternalCiProvider,
-  createBoundGitHubActionsProvider,
-  VercelProvider,
-  NetlifyProvider,
-  RenderProvider,
-  type DeployProvider,
-} from '@mergecrew/adapters-deploy';
-import { LinearProvider, GitHubIssuesProvider, type TrackerProvider } from '@mergecrew/adapters-tracker';
+  deployRowUpdate,
+  devDeployWaitMs,
+  followDeploy,
+  selectDevDeployProvider,
+} from './dev-deploy.js';
+import {
+  LinearProvider,
+  GitHubIssuesProvider,
+  type TrackerProvider,
+} from '@mergecrew/adapters-tracker';
 
 import { skillOutput } from './skill-output.js';
 import { mintTrackerInstallationToken } from './tracker-token.js';
@@ -119,8 +127,11 @@ import {
   claimQueuedIntent,
   contextPathsInstruction,
   releaseUnclaimedRunTask,
+  runPickedUpTask,
+  takeRunTask,
   type ClaimedIntent,
 } from './intent-claim.js';
+import { NO_PLAN_MODE, noPlanCoderInput, withNoPlanNote } from './no-plan.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -147,6 +158,7 @@ import {
   BUG_TRIAGE_AGENT_KIND,
   DOC_WRITER_AGENT_KIND,
   PLANNER_DISCOVERY_SYSTEM_PROMPT,
+  resolveSystemPrompt,
   parseBugTriageReport,
   parseDesignReviewVerdict,
   parseDocWriterReport,
@@ -284,7 +296,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     dispatch: { stepId, generation: args.credentialGeneration ?? dispatchGeneration(args) },
     logger,
   });
-  const writeStep = (data: StepUpdate) => step.write(data);
+  // Step output can quote tool output; Postgres rejects NUL in json.
+  const writeStep = (data: StepUpdate) =>
+    step.write(data.output === undefined ? data : { ...data, output: withoutNul(data.output) });
 
   // Defense in depth: a step might have been queued before the user
   // cancelled the run. Don't waste an LLM call on it. The orchestrator
@@ -789,9 +803,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
 
   const sandbox: SandboxHandle = earlySandbox ?? (await startSandbox());
 
-  // Bootstrap project toolchain via mise (#568). No-op when there's
-  // no .tool-versions / .mise.toml or when the sentinel matches the
-  // current hash. Failure is non-fatal: we log + continue so an
+  // Bootstrap project toolchain via mise (#568), in every step: each
+  // step's sandbox starts with an empty home, where mise keeps its
+  // installs. No-op when there's no .tool-versions / .mise.toml.
+  // Failure is non-fatal: we log + continue so an
   // operator without mise in their image still gets a chance to run
   // the agent loop (build skills will fall back to whatever's on PATH).
   await maybeRunMiseInstall({
@@ -824,46 +839,21 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // Rows flagged by the installation-ownership migration / webhooks stay
   // off until the owner reconfigures them.
   const dt = dtRow && !dtRow.disabledAt ? dtRow : null;
-  let deploy: DeployProvider | undefined;
-  if (dt && usesOperatorDeployCredentials(dt.adapterId) && !isTrustedOrgId(organizationId)) {
-    // vercel / netlify / render / aws-direct run with the operator's own
-    // credentials from env; a tenant's config must never steer those at
-    // a target of its choosing. Only trusted (operator) orgs get them.
-    logger.warn(
-      { deployTargetId: dt.id, adapterId: dt.adapterId },
-      'deploy adapter uses operator credentials and this org is not trusted; deploy disabled',
-    );
-  } else if (dt?.adapterId === 'external-ci') {
-    // No vendor token / API call — adapter is a passthrough that returns
-    // the configured URL. Always selectable; needs no env (#467).
-    deploy = new ExternalCiProvider();
-  } else if (dt?.adapterId === 'github-actions' && ghCreds) {
-    // The deploy target carries its own installationId; same binding rule.
-    const dtInstallationId = String((dt.config as { installationId?: unknown } | null)?.installationId ?? '');
-    if (await withTenant(organizationId, (tx) => isInstallationBoundToOrg(tx, organizationId, dtInstallationId))) {
-      deploy = createBoundGitHubActionsProvider({ ...ghCreds, authorizeInstallation });
-    } else {
-      logger.warn({ deployTargetId: dt.id }, 'github-actions deploy target installation is not bound to this org; deploy disabled');
-    }
-  } else if (dt?.adapterId === 'vercel' && process.env.VERCEL_TOKEN) {
-    deploy = new VercelProvider({ token: process.env.VERCEL_TOKEN });
-  } else if (dt?.adapterId === 'netlify' && process.env.NETLIFY_TOKEN) {
-    deploy = new NetlifyProvider({ token: process.env.NETLIFY_TOKEN });
-  } else if (dt?.adapterId === 'render' && process.env.RENDER_TOKEN) {
-    deploy = new RenderProvider({ token: process.env.RENDER_TOKEN });
-  } else if (dt?.adapterId === 'aws-direct') {
-    // Static keys are optional — when absent the SDK uses the default
-    // credential chain (env vars, IMDS, shared config). Operators with
-    // role-based deploys pre-assume the role and pass the temporary
-    // credentials in via the AWS_* env vars; this adapter doesn't manage
-    // STS itself.
-    deploy = new AwsDirectProvider({
-      region: process.env.AWS_REGION,
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-      sessionToken: process.env.AWS_SESSION_TOKEN,
-    });
-  }
+  // Logs why when the target gets no adapter (untrusted org, missing
+  // provider token, unbound installation, unsupported adapter, ...).
+  const deploy: DeployProvider | undefined = await selectDevDeployProvider({
+    target: dt,
+    trusted: isTrustedOrgId(organizationId),
+    ghCreds,
+    credentialClient,
+    connectedRepo: dt ? await fetchConnectedRepo() : null,
+    isInstallationBound: (installationId) =>
+      withTenant(organizationId, (tx) =>
+        isInstallationBoundToOrg(tx, organizationId, installationId),
+      ),
+    authorizeInstallation,
+    logger,
+  });
 
   // Tracker adapter — per-project. Reads tracker_targets + the encrypted
   // TRACKER_TOKEN secret. If either is missing we leave it undefined so skills
@@ -1231,6 +1221,16 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   if (isPlannerDiscovery) {
     agentDef.systemPrompt = PLANNER_DISCOVERY_SYSTEM_PROMPT;
   }
+  // No-plan Coder (a budget profile's workflow without a Planner): it
+  // plans and codes in one step, so its prompt drops the plan rules.
+  if (
+    agentDef.kind === CODER_AGENT_KIND &&
+    typeof initialInput === 'object' &&
+    initialInput !== null &&
+    (initialInput as { mode?: string }).mode === NO_PLAN_MODE
+  ) {
+    agentDef.systemPrompt = withNoPlanNote(resolveSystemPrompt(agentDef));
+  }
 
   const outcome = await runAgentStep({
     organizationId,
@@ -1362,8 +1362,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             agentStepId: stepId,
             sequence: call.sequence,
             skillName: call.skillName,
-            input: call.input as any,
-            output: (call.output ?? null) as any,
+            // Tool output can contain NUL, which Postgres rejects in json.
+            input: withoutNul(call.input) as any,
+            output: withoutNul(call.output ?? null) as any,
             isError: call.isError,
             startedAt: call.startedAt,
             finishedAt: call.finishedAt,
@@ -2628,7 +2629,9 @@ async function applyAutoPromoteIfMatches(opts: {
  * Trigger the configured dev DeployTarget for each changeset whose PR is
  * open and doesn't yet have a Deploy row. Persists Deploy + sets
  * `Changeset.devDeployId` and status `dev_deployed` (optimistic — we
- * record the trigger; webhooks/poller flip the status if it fails).
+ * record the trigger), then follows the deploys for up to
+ * `MERGECREW_DEV_DEPLOY_WAIT_MS` (default 10 min) and records each
+ * Deploy row's final status and URL.
  */
 async function triggerPendingDevDeploys(opts: {
   organizationId: string;
@@ -2669,6 +2672,12 @@ async function triggerPendingDevDeploys(opts: {
     config: (deployTarget.config ?? {}) as Record<string, unknown>,
   };
 
+  const triggered: Array<{
+    deployId: string;
+    changesetId: string;
+    handle: DeployHandle;
+    url: string | null;
+  }> = [];
   for (const cs of changesets) {
     const correlationId = `${cs.id}-${Date.now()}`;
     try {
@@ -2695,13 +2704,22 @@ async function triggerPendingDevDeploys(opts: {
         );
         continue;
       }
+      // The commit being deployed, for `${ref.sha}` / `${sha}`. Falls back
+      // to the branch name (the old behavior) if the ref can't be read.
+      const sha = await branchHeadSha(workspacePath, cs.branch);
+      if (!sha) {
+        logger.warn(
+          { changesetId: cs.id },
+          'auto-deploy-dev: head commit of the branch not found; using the branch name as the ref',
+        );
+      }
       const handle = await deploy.triggerDeploy(targetRef, {
-        ref: cs.branch,
+        ref: sha ?? cs.branch,
         branch: cs.branch,
         correlationId,
       });
       const url = await deploy
-        .resolveUrlForRef(targetRef, cs.branch)
+        .resolveUrlForRef(targetRef, cs.branch, { branch: cs.branch, sha: sha ?? undefined })
         .catch(() => null);
 
       const dep = await withTenant(organizationId, (tx) =>
@@ -2742,6 +2760,7 @@ async function triggerPendingDevDeploys(opts: {
         actor: { kind: 'system' },
         payload: { deployId: dep.id, externalRunId: handle.externalRunId, url, correlationId },
       });
+      triggered.push({ deployId: dep.id, changesetId: cs.id, handle, url: url ?? null });
     } catch (e: any) {
       logger.warn(
         { changesetId: cs.id, err: e?.message ?? e },
@@ -2749,6 +2768,44 @@ async function triggerPendingDevDeploys(opts: {
       );
     }
   }
+
+  // Follow the triggered deploys (together, up to one shared wait) so
+  // each Deploy row ends with the provider's status and URL instead of
+  // staying `queued`. Rows still running when the wait ends keep their
+  // last status.
+  const timeoutMs = devDeployWaitMs();
+  await Promise.all(
+    triggered.map(async (t) => {
+      try {
+        const status = await followDeploy(deploy, t.handle, {
+          timeoutMs,
+          onError: (err) =>
+            logger.warn(
+              { changesetId: t.changesetId, err: (err as Error)?.message ?? err },
+              'auto-deploy-dev: status check failed',
+            ),
+        });
+        const update = deployRowUpdate(status, t.url);
+        await withTenant(organizationId, (tx) =>
+          tx.deploy.update({ where: { id: t.deployId }, data: update }),
+        );
+        logger.info(
+          {
+            changesetId: t.changesetId,
+            deployId: t.deployId,
+            status: update.status,
+            url: update.url,
+          },
+          'auto-deploy-dev: deploy status recorded',
+        );
+      } catch (e: any) {
+        logger.warn(
+          { changesetId: t.changesetId, deployId: t.deployId, err: e?.message ?? e },
+          'auto-deploy-dev: could not record the deploy status',
+        );
+      }
+    }),
+  );
 }
 
 const BUILD_TEST_SKILLS = new Set([
@@ -2903,16 +2960,30 @@ async function nextSequence(kind: 'model' | 'tool', stepId: string): Promise<num
   return c + 1;
 }
 
+/** An agent ref's kind, resolved the way the step resolves its definition. */
+function agentKindFor(cfg: MergecrewConfig, ref: string): string | undefined {
+  return (resolveAgentByRef(cfg.agents, ref) ?? defaultConfig().agents[ref])?.kind;
+}
+
 async function synthesizeAgentInput(
   organizationId: string,
   projectId: string,
   runId: string,
   agentRef: string,
   agentDef: { kind: string },
-  _cfg: MergecrewConfig,
-  /** Called after this step claims a queued task (Planner / PM). */
+  cfg: MergecrewConfig,
+  /** Called after this step claims a queued task (Planner / PM, or a no-plan Coder). */
   onClaimed?: (intent: ClaimedIntent) => Promise<unknown>,
 ): Promise<unknown> {
+  // A run on a workflow without a Planner (picked by a budget profile):
+  // the Coder takes the task and plans it itself.
+  const skipsPlanning = async (): Promise<boolean> => {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    );
+    return runSkipsPlanning(cfg, run?.metadata, (ref) => agentKindFor(cfg, ref));
+  };
+
   // Discovery mode for the planner (#492). When a project has no
   // queued intent AND no prior changesets, there is no concrete task
   // to plan against — the default planner prompt would degenerate to
@@ -2962,6 +3033,11 @@ async function synthesizeAgentInput(
     );
     const planMarkdown =
       (planStep?.output as { planMarkdown?: string } | null)?.planMarkdown ?? null;
+    // No plan in a no-plan run: review against the task instead.
+    const noPlanTask =
+      !planMarkdown && (await skipsPlanning())
+        ? await runPickedUpTask(organizationId, projectId, runId)
+        : null;
 
     // Most recent changeset produced in this run. The reviewer fetches
     // the actual diff via its read-only repo skills (the changeset row
@@ -3000,10 +3076,14 @@ async function synthesizeAgentInput(
       // Specialist reviewers (a Reviewer-kind agent under another ref)
       // review for what their own system prompt covers.
       instruction:
-        agentRef === 'reviewer'
+        (agentRef === 'reviewer'
           ? `You are the Reviewer agent. Decide whether the diff is ready for PR open.`
-          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`,
+          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`) +
+        (noPlanTask
+          ? ' There is no separate plan for this run: review the diff against the task (`task`).'
+          : ''),
       planMarkdown,
+      ...(noPlanTask ? { task: { id: noPlanTask.id, body: noPlanTask.body } } : {}),
       changeset: cs
         ? {
             id: cs.id,
@@ -3062,6 +3142,11 @@ async function synthesizeAgentInput(
             requestedChanges: reviewerOutput.requestedChanges ?? [],
           }
         : null;
+    if (!planMarkdown && (await skipsPlanning())) {
+      // The task stands in for the plan; the first round claims it.
+      const task = await takeRunTask(organizationId, projectId, runId, onClaimed);
+      return noPlanCoderInput({ runId, agentRef, task, carefulReviewerFeedback });
+    }
     return {
       runId,
       agentRef,

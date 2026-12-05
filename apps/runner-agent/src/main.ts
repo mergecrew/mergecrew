@@ -8,6 +8,14 @@ import {
   type AgentConfig,
 } from './config.js';
 import { runSandboxOpsLoop } from './sandbox-ops-executor.js';
+import { containerMountinfo, dockerPreflight } from './preflight.js';
+import {
+  EXIT_CONFIG,
+  EXIT_TOKEN_REJECTED,
+  REJECTED_EXIT_DELAY_MS,
+  exitCodeFor,
+  type PollerEnd,
+} from './exit-codes.js';
 
 /**
  * `mergecrew/runner-agent` CLI entry (V2.af / #764 + #774).
@@ -18,12 +26,15 @@ import { runSandboxOpsLoop } from './sandbox-ops-executor.js';
  * down org B. Specify with repeated `--token` or with
  * `MERGECREW_AGENT_TOKENS=a,b,c`.
  *
- * Usage:
- *   docker run ghcr.io/mergecrew/runner-agent:latest \
+ * Usage (see docs/runners.md#bring-your-own-runner):
+ *   docker run -d --restart unless-stopped \
+ *     --group-add "$(stat -c %g /var/run/docker.sock)" \
+ *     -v /var/run/docker.sock:/var/run/docker.sock \
+ *     -v /var/lib/mergecrew-runner:/var/lib/mergecrew-runner \
+ *     ghcr.io/mergecrew/runner-agent:latest \
  *     --token mca_acme_XXXXXXXXXXXXXXXXXXXXXXXXXX \
  *     --api-url https://mergecrew.dev \
- *     --name homelab-1 \
- *     --driver docker
+ *     --name homelab-1
  *
  * Multi-org example:
  *   docker run ghcr.io/mergecrew/runner-agent:latest \
@@ -46,8 +57,16 @@ function printHelp(): void {
       '  --name <name>          Display name in the org settings (default: hostname).',
       '  --driver <kind>        process | docker (default: docker).',
       '  --concurrency <n>      Parallel jobs per token (default: 1).',
+      '  --workspace-root <dir> Where per-run checkouts go (or',
+      '                         MERGECREW_AGENT_WORKSPACE_ROOT). Default for docker:',
+      '                         /var/lib/mergecrew-runner, mounted from the host at',
+      '                         the same path.',
       '  --dry-run              Print resolved config and exit.',
       '  --help                 Show this message.',
+      '',
+      'Exit codes: 0 stopped, 1 unexpected error, 2 bad config or setup,',
+      '4 token rejected (revoked or unknown; waits an hour first so a',
+      'restart policy does not retry it in a loop).',
       '',
       '',
     ].join('\n'),
@@ -66,6 +85,7 @@ function printConfig(cfg: AgentConfig): void {
   process.stdout.write(`  tokens      : ${cfg.tokens.length} (${cfg.tokens.map(tokenPrefix).join(', ')})\n`);
   process.stdout.write(`  driver      : ${cfg.driver}\n`);
   process.stdout.write(`  concurrency : ${cfg.concurrency}\n`);
+  process.stdout.write(`  workspace   : ${cfg.workspaceRoot}\n`);
   process.stdout.write('\n');
 }
 
@@ -85,7 +105,7 @@ async function main(): Promise<void> {
     });
   } catch (err) {
     rootLogger.error({ err: err instanceof Error ? err.message : err }, 'config error');
-    process.exit(2);
+    process.exit(EXIT_CONFIG);
   }
 
   if (cfg.dryRun) {
@@ -96,6 +116,7 @@ async function main(): Promise<void> {
         tokenPrefixes: cfg.tokens.map(tokenPrefix),
         driver: cfg.driver,
         concurrency: cfg.concurrency,
+        workspaceRoot: cfg.workspaceRoot,
       },
       'runner-agent dry-run',
     );
@@ -107,7 +128,19 @@ async function main(): Promise<void> {
     assertConfigUsable(cfg);
   } catch (err) {
     rootLogger.error({ err: err instanceof Error ? err.message : err }, 'config error');
-    process.exit(2);
+    process.exit(EXIT_CONFIG);
+  }
+
+  if (cfg.driver === 'docker') {
+    const problems = await dockerPreflight({
+      workspaceRoot: cfg.workspaceRoot,
+      env: process.env,
+      mountinfo: await containerMountinfo(),
+    });
+    for (const p of problems) {
+      rootLogger.error({ fix: p.fix }, `setup error: ${p.problem}. Fix: ${p.fix}`);
+    }
+    if (problems.length > 0) process.exit(EXIT_CONFIG);
   }
 
   // Stop signal is shared across all pollers — SIGINT/SIGTERM
@@ -115,21 +148,44 @@ async function main(): Promise<void> {
   // resolves once they all see the flag flip + complete their
   // in-flight step.
   const stopped = { value: false };
-  process.on('SIGINT', () => {
+  let wake: () => void = () => undefined;
+  const onStop = () => {
     stopped.value = true;
-  });
-  process.on('SIGTERM', () => {
-    stopped.value = true;
-  });
+    wake();
+  };
+  process.on('SIGINT', onStop);
+  process.on('SIGTERM', onStop);
 
   rootLogger.info(
     { tokens: cfg.tokens.length, apiUrl: cfg.apiUrl },
     `agent starting with ${cfg.tokens.length} token${cfg.tokens.length === 1 ? '' : 's'}`,
   );
 
-  await Promise.all(
+  const ends = await Promise.all(
     cfg.tokens.map((token) => runPollerForToken(cfg, token, () => stopped.value)),
   );
+
+  const code = exitCodeFor(ends);
+  if (code === EXIT_TOKEN_REJECTED) {
+    // A one-time code can't come back, and its launcher (GitHub
+    // Actions, Fargate) doesn't restart: exit at once. A long-lived
+    // token under `--restart unless-stopped` would otherwise be
+    // retried every minute forever.
+    const perStep = cfg.tokens.every((t) => t.startsWith(EXCHANGE_CODE_PREFIX));
+    if (!perStep && !stopped.value) {
+      rootLogger.error(
+        `every token was rejected (revoked or unknown). Issue a new token on Settings → Agent tokens and start a new container with it. Exiting with code ${EXIT_TOKEN_REJECTED} in ${Math.round(REJECTED_EXIT_DELAY_MS / 60_000)} minutes; docker stop / Ctrl-C exits now.`,
+      );
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, REJECTED_EXIT_DELAY_MS);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+    process.exit(EXIT_TOKEN_REJECTED);
+  }
 
   rootLogger.info('agent shutdown complete');
 }
@@ -158,11 +214,13 @@ async function runPollerForToken(
   cfg: AgentConfig,
   tokenOrCode: string,
   isStopped: () => boolean,
-): Promise<void> {
+): Promise<PollerEnd> {
   const log = rootLogger.child({ token: tokenPrefix(tokenOrCode) });
+  const perStep = tokenOrCode.startsWith(EXCHANGE_CODE_PREFIX);
+  let jobsRun = 0;
 
   let token = tokenOrCode;
-  if (tokenOrCode.startsWith(EXCHANGE_CODE_PREFIX)) {
+  if (perStep) {
     try {
       token = await exchangeCodeForToken(cfg, tokenOrCode);
       log.info('exchanged one-time code for a step token');
@@ -171,7 +229,7 @@ async function runPollerForToken(
         { err: err instanceof Error ? err.message : err },
         'exchange: could not redeem the one-time code (used, expired or unknown); this poller will exit',
       );
-      return;
+      return 'rejected';
     }
   }
 
@@ -181,7 +239,7 @@ async function runPollerForToken(
     });
     if (helloRes.status === 401) {
       log.error('401 from /hello — token revoked or unknown; this poller will exit');
-      return;
+      return 'rejected';
     }
     if (!helloRes.ok) {
       log.warn({ status: helloRes.status }, 'hello: unexpected status, proceeding anyway');
@@ -206,7 +264,9 @@ async function runPollerForToken(
       // would spam the API. Other tokens are unaffected because
       // they each have their own runPollerForToken.
       if (msg.includes('401 unauthorized')) {
-        return;
+        // A per-step token is retired when its step ends: that 401
+        // after the job is the normal way out.
+        return perStep && jobsRun > 0 ? 'finished' : 'rejected';
       }
       log.warn({ err: msg }, 'poll: request failed, will retry');
       await sleep(POLL_BACKOFF_MS);
@@ -225,7 +285,9 @@ async function runPollerForToken(
       logger: log,
       isStopped,
     });
+    jobsRun++;
   }
+  return 'stopped';
 }
 
 /**

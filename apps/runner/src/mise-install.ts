@@ -1,29 +1,30 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import type { Logger } from 'pino';
 import type { SandboxDriver, SandboxHandle } from '@mergecrew/sandbox-driver';
-import { readWorkspaceFile, writeWorkspaceFile } from '@mergecrew/skills';
 
 /**
  * Workspace tool-version bootstrap (#568).
  *
  * When the cloned repo contains a `.tool-versions` (asdf/mise format)
- * or `.mise.toml`, run `mise install` once per workspace so the
+ * or `.mise.toml`, run `mise install` in the step's sandbox so the
  * agent's shell skills see the project's pinned Node/Python/Go/Java/
- * Ruby/Rust versions. The sentinel file `.mergecrew-mise-installed`
- * inside the workspace caches the hash of whichever file drove the
- * install — re-running `mise install` is otherwise idempotent but
- * costs ~1s per call, and a daily run with 10+ steps would burn that
- * unnecessarily.
+ * Ruby/Rust versions.
+ *
+ * It runs in every step. mise keeps its installs in its data dir, which
+ * on the stock images is in the sandbox's home tmpfs: a new sandbox
+ * (one per step) starts without them. Remembering "installed" anywhere
+ * else (the workspace outlives the sandbox) would skip the install in
+ * later steps and lose the tools, so mise's own state is the only
+ * record: `mise install` with everything present is a quick no-op. A
+ * project that lists the data dir in `runner.cache.paths`
+ * (`~/.local/share/mise`) keeps the installs between steps and runs.
  *
  * Stays a no-op when:
  *  - neither file exists in the workspace root
- *  - the workspace has already been bootstrapped at the current hash
  *  - mise is not on PATH inside the sandbox (older custom images)
  */
 
-const SENTINEL = '.mergecrew-mise-installed';
 const TOOL_VERSIONS = '.tool-versions';
 const MISE_TOML = '.mise.toml';
 
@@ -36,7 +37,7 @@ export interface MaybeRunMiseInstallArgs {
 }
 
 export type MiseInstallOutcome =
-  | { kind: 'skipped'; reason: 'no_versions_file' | 'cached' | 'mise_not_available' }
+  | { kind: 'skipped'; reason: 'no_versions_file' | 'mise_not_available' }
   | { kind: 'installed'; durationMs: number }
   | { kind: 'failed'; durationMs: number; exitCode: number; stderr: string };
 
@@ -49,12 +50,6 @@ export async function maybeRunMiseInstall(
   if (!versionsFile) {
     return { kind: 'skipped', reason: 'no_versions_file' };
   }
-  const fileHash = await hashFile(workspacePath, versionsFile);
-  const cachedHash = await readSentinel(workspacePath);
-  if (cachedHash === fileHash) {
-    return { kind: 'skipped', reason: 'cached' };
-  }
-
   // Probe mise. Old / BYO images may not have it; skip silently rather
   // than fail the run — `runner.image` operators are expected to
   // install their own tooling.
@@ -91,8 +86,6 @@ export async function maybeRunMiseInstall(
     return { kind: 'failed', durationMs, exitCode: result.exitCode, stderr: result.stderr };
   }
 
-  // Symlink-safe: a planted sentinel symlink must not redirect this write.
-  await writeWorkspaceFile(workspacePath, SENTINEL, fileHash);
   logger.info(
     { workspacePath, versionsFile, durationMs },
     'mise install: ok',
@@ -110,20 +103,6 @@ async function pickVersionsFile(workspacePath: string): Promise<string | null> {
     }
   }
   return null;
-}
-
-async function hashFile(workspacePath: string, rel: string): Promise<string> {
-  const buf = await readWorkspaceFile(workspacePath, rel);
-  return createHash('sha256').update(buf).digest('hex');
-}
-
-async function readSentinel(workspacePath: string): Promise<string | null> {
-  try {
-    const buf = (await readWorkspaceFile(workspacePath, SENTINEL)).toString('utf8');
-    return buf.trim() || null;
-  } catch {
-    return null;
-  }
 }
 
 function tail(s: string, max: number): string {

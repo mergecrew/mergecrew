@@ -9,6 +9,12 @@ import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import { ProviderUnavailableError } from '@mergecrew/domain';
 import { createSafeFetch } from '@mergecrew/net';
 import { applyPromptCaching } from './prompt-cache.js';
+import {
+  CONTEXT_MANAGEMENT_BETA,
+  contextManagementField,
+  supportsContextEditing,
+  type ContextEditingOptions,
+} from './context-editing.js';
 import { defaultMaxTokens, modelSpec, type ModelSpec } from './model-catalog.js';
 
 /** Explicit, tenant-owned AWS credentials for a Bedrock provider. */
@@ -48,6 +54,12 @@ export interface BuildModelOptions {
    * one-shot calls: the cache write costs 1.25x and nothing would read it.
    */
   promptCaching?: boolean;
+  /**
+   * Claude on the Anthropic API or Bedrock: have the API clear old tool
+   * results once the prompt passes `trigger` (see context-editing.ts).
+   * Ignored for models without context editing.
+   */
+  contextEditing?: ContextEditingOptions;
 }
 
 /**
@@ -206,6 +218,13 @@ export function buildChatModel(
   switch (cfg.kind) {
     case 'anthropic': {
       const Anthropic = opts.promptCaching ? PromptCachingChatAnthropic : ChatAnthropic;
+      const editing =
+        opts.contextEditing && supportsContextEditing('anthropic', modelId)
+          ? {
+              contextManagement: contextManagementField(opts.contextEditing) as any,
+              betas: [CONTEXT_MANAGEMENT_BETA] as any,
+            }
+          : {};
       if (isAdaptiveThinkingClaude(modelId)) {
         // No sampling params; LangChain's default `{ type: 'disabled' }`
         // thinking is a 400 on these models, so ask for adaptive explicitly.
@@ -214,6 +233,7 @@ export function buildChatModel(
           model: modelId,
           maxTokens: adaptiveMaxTokens(opts.maxTokens ?? defaultMaxTokens('anthropic', modelId)),
           thinking: { type: 'adaptive' } as any,
+          ...editing,
         });
       }
       return new Anthropic({
@@ -224,6 +244,7 @@ export function buildChatModel(
         ...(opts.thinkingBudgetTokens
           ? { thinking: { type: 'enabled', budget_tokens: opts.thinkingBudgetTokens } as any }
           : {}),
+        ...editing,
       });
     }
     case 'openai':
@@ -266,6 +287,17 @@ export function buildChatModel(
         ...(adaptive
           ? { maxTokens: adaptiveMaxTokens(maxTokens) }
           : { temperature: opts.temperature ?? 0.2, maxTokens }),
+        // Converse passes these through to the Claude request body; the
+        // response path brings back which edits were applied.
+        ...(opts.contextEditing && supportsContextEditing('bedrock', modelId)
+          ? {
+              additionalModelRequestFields: {
+                anthropic_beta: [CONTEXT_MANAGEMENT_BETA],
+                context_management: contextManagementField(opts.contextEditing),
+              } as any,
+              additionalModelResponseFieldPaths: ['/context_management'],
+            }
+          : {}),
       });
     }
     case 'ollama':

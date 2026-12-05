@@ -166,7 +166,7 @@ export class SmokeTestService {
             : 'failed';
       const devUrl =
         result.url ??
-        (await deploy.resolveUrlForRef(targetRef, branch).catch(() => null));
+        (await deploy.resolveUrlForRef(targetRef, branch, { branch, sha }).catch(() => null));
 
       return {
         prUrl: pr.url,
