@@ -10,6 +10,7 @@ import {
   StepSupersededError,
   dispatchGeneration,
   spendLimitStopReason,
+  withoutNul,
   withTenant,
 } from '@mergecrew/db';
 import { stepWriter, type StepUpdate } from './step-writer.js';
@@ -290,7 +291,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     dispatch: { stepId, generation: args.credentialGeneration ?? dispatchGeneration(args) },
     logger,
   });
-  const writeStep = (data: StepUpdate) => step.write(data);
+  // Step output can quote tool output; Postgres rejects NUL in json.
+  const writeStep = (data: StepUpdate) =>
+    step.write(data.output === undefined ? data : { ...data, output: withoutNul(data.output) });
 
   // Defense in depth: a step might have been queued before the user
   // cancelled the run. Don't waste an LLM call on it. The orchestrator
@@ -1344,8 +1347,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             agentStepId: stepId,
             sequence: call.sequence,
             skillName: call.skillName,
-            input: call.input as any,
-            output: (call.output ?? null) as any,
+            // Tool output can contain NUL, which Postgres rejects in json.
+            input: withoutNul(call.input) as any,
+            output: withoutNul(call.output ?? null) as any,
             isError: call.isError,
             startedAt: call.startedAt,
             finishedAt: call.finishedAt,
