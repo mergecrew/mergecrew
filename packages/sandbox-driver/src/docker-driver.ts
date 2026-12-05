@@ -375,7 +375,7 @@ export class DockerDriver implements SandboxDriver {
     const result = await execa(this.bin, args, {
       ...this.cli(),
       timeout,
-      signal: opts.signal,
+      cancelSignal: opts.signal,
       stdout: 'pipe',
       stderr: 'pipe',
     })

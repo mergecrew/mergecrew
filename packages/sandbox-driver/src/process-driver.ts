@@ -82,7 +82,7 @@ export class ProcessDriver implements SandboxDriver {
       // this the scrub above is a no-op. extendEnv: false hands the
       // child *only* what we built.
       extendEnv: false,
-      signal: opts.signal,
+      cancelSignal: opts.signal,
       timeout: opts.timeoutMs ?? 0,
       reject: false,
       stdout: 'pipe',
