@@ -1,7 +1,8 @@
 /**
- * Clearing of old tool results in the loop: a long step sends the model
- * stubs for old reads, while the transcript and tool call records keep
- * every output in full.
+ * Clearing of old tool results in the loop. Claude models ask the API to
+ * clear them (context editing) and send the full history; other models
+ * get stubs for old reads client-side. Either way the transcript and tool
+ * call records keep every output in full.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -44,40 +45,74 @@ function reply(content: unknown[], stop_reason: string, inputTokens: number) {
   };
 }
 
-async function run(contextTrim: unknown) {
-  const model = buildChatModel(
-    { id: 'p', kind: 'anthropic', apiKey: 'sk-test', models: [] },
-    MODEL,
-  ) as any;
-  model.caller.maxRetries = 0;
+/** Server-side clears the fake API reports, by turn (cumulative, like the API). */
+function appliedEdits(turn: number) {
+  const cleared = turn >= 8 ? 5 : turn >= 6 ? 3 : 0;
+  return cleared
+    ? {
+        context_management: {
+          applied_edits: [
+            {
+              type: 'clear_tool_uses_20250919',
+              cleared_tool_uses: cleared,
+              cleared_input_tokens: cleared * 1000,
+            },
+          ],
+        },
+      }
+    : {};
+}
+
+/**
+ * Run a Coder step of READS file reads. `providerKind` picks the path: a
+ * Claude provider gets server-side context editing, any other kind the
+ * client-side trim. The model is always the Anthropic adapter with a fake
+ * client, so the test sees exactly what goes on the wire.
+ */
+async function run(contextTrim: unknown, providerKind = 'ollama') {
   const requests: any[] = [];
+  const beta: boolean[] = [];
   let turn = 0;
-  model.createClient = () => ({
-    messages: {
-      create: async (req: any) => {
-        requests.push(structuredClone(req));
-        // Report the prompt size the way the API would (~chars / 4).
-        const size = Math.ceil(JSON.stringify(req.messages).length / 4);
-        const i = turn++;
-        if (i < READS) {
-          return reply(
-            [
-              { type: 'thinking', thinking: `look at file ${i}`, signature: `sig${i}` },
-              {
-                type: 'tool_use',
-                id: `tu_${i}`,
-                name: 'repo_read_file',
-                input: { path: `src/f${i}.ts` },
-              },
-            ],
-            'tool_use',
-            size,
-          );
-        }
-        return reply([{ type: 'text', text: 'done' }], 'end_turn', size);
-      },
-    },
-  });
+  const create = (isBeta: boolean) => async (req: any) => {
+    requests.push(structuredClone(req));
+    beta.push(isBeta);
+    // Report the prompt size the way the API would (~chars / 4).
+    const size = Math.ceil(JSON.stringify(req.messages).length / 4);
+    const i = turn++;
+    const edits = req.context_management ? appliedEdits(i) : {};
+    if (i < READS) {
+      return {
+        ...reply(
+          [
+            { type: 'thinking', thinking: `look at file ${i}`, signature: `sig${i}` },
+            {
+              type: 'tool_use',
+              id: `tu_${i}`,
+              name: 'repo_read_file',
+              input: { path: `src/f${i}.ts` },
+            },
+          ],
+          'tool_use',
+          size,
+        ),
+        ...edits,
+      };
+    }
+    return { ...reply([{ type: 'text', text: 'done' }], 'end_turn', size), ...edits };
+  };
+  const buildModel = (_p: string, modelId: string, opts: any) => {
+    const model = buildChatModel(
+      { id: 'p', kind: 'anthropic', apiKey: 'sk-test', models: [] },
+      modelId,
+      opts,
+    ) as any;
+    model.caller.maxRetries = 0;
+    model.createClient = () => ({
+      messages: { create: create(false) },
+      beta: { messages: { create: create(true) } },
+    });
+    return model;
+  };
   const recorded: any[] = [];
   const events: any[] = [];
   const outcome = await runAgentStep({
@@ -86,13 +121,18 @@ async function run(contextTrim: unknown) {
     runId: 'run',
     workflowRunId: 'wfr',
     agentStepId: 'step',
-    agent: { kind: 'Coder', skills: ['repo.read_file'], maxStepsPerRun: 20, contextTrim } as any,
+    agent: {
+      kind: 'Coder',
+      skills: ['repo.read_file', 'repo.write_file'],
+      maxStepsPerRun: 20,
+      contextTrim,
+    } as any,
     skills: {
       get: (name: string) => ({
         name,
-        description: 'Read a file',
+        description: name,
         inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-        sideEffectClass: 'read',
+        sideEffectClass: name === 'repo.read_file' ? 'read' : 'write_workspace',
       }),
       execute: async (_name: string, input: any) => ({
         output: { content: fileBody(Number(String(input.path).match(/\d+/)![0])) },
@@ -102,7 +142,7 @@ async function run(contextTrim: unknown) {
     router: {
       resolve: () => ({ providerId: 'p', modelId: MODEL }),
       recordOutcome: () => {},
-      registryHandle: () => ({ get: () => ({ kind: 'anthropic' }), buildModel: () => model }),
+      registryHandle: () => ({ get: () => ({ kind: providerKind }), buildModel }),
     } as any,
     llmProfile: {} as any,
     policy: { checkCall: async () => ({ ok: true }) } as any,
@@ -116,7 +156,7 @@ async function run(contextTrim: unknown) {
     recordModelTurn: async () => {},
     recordToolCall: async (c: any) => void recorded.push(c),
   });
-  return { outcome, requests, recorded, events };
+  return { outcome, requests, beta, recorded, events };
 }
 
 const toolResults = (req: any) =>
@@ -126,7 +166,7 @@ const toolResults = (req: any) =>
 const resultText = (b: any) =>
   typeof b.content === 'string' ? b.content : JSON.stringify(b.content);
 
-describe('context trimming in the loop', () => {
+describe('client-side trimming (non-Claude providers)', () => {
   it('sends stubs for old reads but keeps full outputs in the transcript', async () => {
     const { outcome, requests, recorded, events } = await run({
       trigger: 6000,
@@ -196,5 +236,62 @@ describe('context trimming in the loop', () => {
     const sent = toolResults(requests.at(-1));
     expect(sent.every((b: any) => !resultText(b).includes('cleared'))).toBe(true);
     expect(events.some((e) => e.type === 'AGENT_CONTEXT_TRIMMED')).toBe(false);
+  });
+});
+
+describe('server-side context editing (Claude)', () => {
+  it('asks the API to clear old results and sends the full history', async () => {
+    const { outcome, requests, beta, events } = await run(
+      { trigger: 6000, keep: 2, clearAtLeast: 2000 },
+      'anthropic',
+    );
+    expect(outcome.kind).toBe('completed');
+    expect(beta.every(Boolean)).toBe(true);
+    for (const req of requests) {
+      expect(req.betas).toContain('context-management-2025-06-27');
+      expect(req.context_management).toEqual({
+        edits: [
+          {
+            type: 'clear_tool_uses_20250919',
+            trigger: { type: 'input_tokens', value: 6000 },
+            keep: { type: 'tool_uses', value: 2 },
+            clear_at_least: { type: 'input_tokens', value: 2000 },
+            // Every tool whose results must stay, by wire name.
+            exclude_tools: ['repo_write_file'],
+          },
+        ],
+      });
+    }
+    // Nothing is cleared or dropped client-side: results and thinking go as they came.
+    const last = requests.at(-1);
+    expect(toolResults(last).every((b: any) => !resultText(b).includes('cleared'))).toBe(true);
+    const assistant = last.messages.filter((m: any) => m.role === 'assistant');
+    expect(assistant.every((m: any) => m.content[0].type === 'thinking')).toBe(true);
+
+    // One event each time the API's cleared count changes.
+    const trims = events.filter((e) => e.type === 'AGENT_CONTEXT_TRIMMED');
+    expect(trims.map((e) => e.payload)).toEqual([
+      expect.objectContaining({ server: true, results: 3, tokensCleared: 3000 }),
+      expect.objectContaining({ server: true, results: 5, tokensCleared: 5000 }),
+    ]);
+  });
+
+  it('sends no context editing when contextTrim is false', async () => {
+    const { requests, beta, events } = await run(false, 'anthropic');
+    expect(beta.some(Boolean)).toBe(false);
+    for (const req of requests) {
+      expect(req.context_management).toBeUndefined();
+      expect(req.betas).toBeUndefined();
+    }
+    expect(events.some((e) => e.type === 'AGENT_CONTEXT_TRIMMED')).toBe(false);
+  });
+
+  it('uses the defaults when contextTrim is not set', async () => {
+    const { requests } = await run(undefined, 'anthropic');
+    expect(requests[0].context_management.edits[0]).toMatchObject({
+      trigger: { value: 60_000 },
+      keep: { value: 6 },
+      clear_at_least: { value: 20_000 },
+    });
   });
 });

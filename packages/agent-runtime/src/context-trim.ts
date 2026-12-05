@@ -1,5 +1,7 @@
 /**
- * Clearing of old tool results in long agent steps.
+ * Client-side clearing of old tool results in long agent steps, for
+ * models without server-side context editing (Claude models with it have
+ * the API clear them instead: see `@mergecrew/llm` context-editing.ts).
  *
  * Every model call re-sends the whole conversation, so a step that reads
  * many files pays for each old result again on every turn (as cache reads
@@ -16,11 +18,11 @@
  * until the conversation is back under `trigger - clearAtLeast`. Cleared
  * results stay cleared, so the prefix is stable again afterwards.
  *
- * Models with preserved thinking check each reasoning block against the
- * content that came before it when it was produced. Clearing a result
- * makes the reasoning in later assistant turns invalid, so those turns
- * are sent without their reasoning blocks (left out from the newest end,
- * which the API allows), and stay that way.
+ * Reasoning blocks can be tied to the content before them (Claude's
+ * preserved thinking checks this; a Claude model without context editing,
+ * or Bedrock reasoning, may land here). Clearing a result changes that
+ * content, so later assistant turns are sent without their reasoning
+ * blocks (left out from the newest end), and stay that way.
  */
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 
