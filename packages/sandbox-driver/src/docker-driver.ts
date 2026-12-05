@@ -387,7 +387,15 @@ export class DockerDriver implements SandboxDriver {
     // Egress proxy settings go last so a caller's env can't override
     // them (on the internal network there is nowhere else to go, so a
     // stray HTTPS_PROXY would only break installs).
-    const env = { ...(opts.env ?? {}), ...this.egressEnv(state?.egress, timeout) };
+    // HOME points at the sandbox's writable home (a tmpfs, see
+    // buildCreateArgs). The sandbox user has no passwd entry, so without
+    // it HOME is `/`, which is read-only: npm, pip, go and cargo then
+    // fail to create their caches. A caller may set its own HOME.
+    const env = {
+      HOME: SANDBOX_HOME,
+      ...(opts.env ?? {}),
+      ...this.egressEnv(state?.egress, timeout),
+    };
     if (Object.keys(env).length > 0) {
       // docker exec doesn't inherit the supervisor process.env (it
       // starts from the container's image-supplied env), so the env
@@ -764,7 +772,7 @@ export class DockerDriver implements SandboxDriver {
     // install --user` put executables in the home directory. The
     // writable checkout at /workspace is executable anyway.
     args.push('--tmpfs', '/tmp:rw,exec,size=512m,mode=1777');
-    args.push('--tmpfs', `/home/mergecrew:rw,exec,size=512m,uid=${uid},gid=${gid}`);
+    args.push('--tmpfs', `${SANDBOX_HOME}:rw,exec,size=512m,uid=${uid},gid=${gid}`);
     args.push('--volume', `${opts.workspacePath}:${CONTAINER_WORKSPACE}:rw`);
     // Git metadata is read-only inside the sandbox. The supervisor runs
     // git (add / commit / push) against this directory, so sandboxed
@@ -904,6 +912,9 @@ export class DockerDriver implements SandboxDriver {
     return host;
   }
 }
+
+/** The sandbox user's home: a writable tmpfs (caches, `pip install --user`). */
+export const SANDBOX_HOME = '/home/mergecrew';
 
 /** Variables the docker / podman CLI reads to find and talk to the daemon. */
 const DOCKER_CLI_ENV_KEYS = [

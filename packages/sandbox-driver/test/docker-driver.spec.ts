@@ -257,7 +257,7 @@ describe('DockerDriver', () => {
       execaCalls.length = 0;
       execaResponses.push({ exitCode: 0, stdout: '' });
       await d.exec(handle, { cmd: 'true', args: [] });
-      expect(execaCalls[0]!.args).not.toContain('-e');
+      expect(execaCalls[0]!.args.filter((a) => /proxy/i.test(a))).toEqual([]);
     });
 
     it('without a proxy: registries alone give no network and no warning', async () => {
@@ -270,7 +270,7 @@ describe('DockerDriver', () => {
       execaCalls.length = 0;
       execaResponses.push({ exitCode: 0, stdout: '' });
       await d.exec(handle, { cmd: 'true', args: [] });
-      expect(execaCalls[0]!.args).not.toContain('-e');
+      expect(execaCalls[0]!.args.filter((a) => /proxy/i.test(a))).toEqual([]);
     });
 
     it('without a proxy: an explicit allowlist logs one warning per start and stays offline', async () => {
@@ -387,6 +387,30 @@ describe('DockerDriver', () => {
     expect(args).toContain(handle.id);
     expect(args).toContain('echo');
     expect(args).toContain('hello');
+  });
+
+  it('exec() sets HOME to the writable sandbox home unless the caller sets it', async () => {
+    execaResponses.push({ exitCode: 0, stdout: 'cid\n' });
+    const handle = await driver.start({
+      runId: 'r',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: workspace,
+    });
+    const envOf = (args: string[]): string[] =>
+      args.flatMap((a, i) => (a === '-e' && i + 1 < args.length ? [args[i + 1]!] : []));
+
+    execaCalls.length = 0;
+    execaResponses.push({ exitCode: 0, stdout: '' });
+    await driver.exec(handle, { cmd: 'npm', args: ['ci'] });
+    expect(envOf(execaCalls[0]!.args)).toContain('HOME=/home/mergecrew');
+
+    execaCalls.length = 0;
+    execaResponses.push({ exitCode: 0, stdout: '' });
+    await driver.exec(handle, { cmd: 'npm', args: ['ci'], env: { HOME: '/tmp/h' } });
+    const env = envOf(execaCalls[0]!.args);
+    expect(env).toContain('HOME=/tmp/h');
+    expect(env).not.toContain('HOME=/home/mergecrew');
   });
 
   it('exec() forwards env via -e KEY=VAL', async () => {
