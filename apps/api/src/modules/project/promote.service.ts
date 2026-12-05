@@ -598,7 +598,8 @@ function gitEnv(): NodeJS.ProcessEnv {
 function errMsg(err: unknown): string {
   if (err instanceof Error) {
     const e = err as ExecaError;
-    return e.stderr || e.stdout || err.message;
+    const out = e.stderr || e.stdout;
+    return typeof out === 'string' && out ? out : err.message;
   }
   return String(err);
 }
