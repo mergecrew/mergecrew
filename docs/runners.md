@@ -362,7 +362,7 @@ runner:
   image: ghcr.io/mergecrew/runner-python:3.14
 ```
 
-Without `runner.image`, the runner uses `RUNNER_DEFAULT_IMAGE` (unset: `node:20-bookworm-slim`). Set it to `ghcr.io/mergecrew/runner-polyglot:lts` for a maintained default. Language-specific advice is in the [stack guides](stacks/node.md).
+Without `runner.image`, the runner uses `RUNNER_DEFAULT_IMAGE` (unset: `node:26-bookworm-slim`). Set it to `ghcr.io/mergecrew/runner-polyglot:lts` for a maintained default. Language-specific advice is in the [stack guides](stacks/node.md).
 
 | Image                                   | Contents                                                               |
 | --------------------------------------- | ---------------------------------------------------------------------- |

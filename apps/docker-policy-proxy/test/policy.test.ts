@@ -385,7 +385,7 @@ describe('policyFromEnv', () => {
     expect(p.bindRoots).toEqual(['/var/mergecrew/work', '/var/mergecrew/cache']);
     expect(p.networks).toEqual(['none']);
     expect(p.runtime).toBeUndefined();
-    expect(p.defaultImage).toBe('node:20-bookworm-slim');
+    expect(p.defaultImage).toBe('node:26-bookworm-slim');
     expect(p.imagePrefixes).toEqual(['docker.io/library/', 'ghcr.io/mergecrew/']);
     expect(p.maxNanoCpus).toBe(2e9);
     expect(p.maxMemoryBytes).toBe(2 * 1024 ** 3);

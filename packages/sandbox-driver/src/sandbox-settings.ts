@@ -26,7 +26,7 @@ import { parseImagePrefixes } from './sandbox-limits.js';
 export const SANDBOX_SETTINGS_DEFAULTS = {
   workspaceRoot: '/var/mergecrew/work',
   cacheRoot: '/var/mergecrew/cache',
-  defaultImage: 'node:20-bookworm-slim',
+  defaultImage: 'node:26-bookworm-slim',
   imageRegistries: 'docker.io/library/,ghcr.io/mergecrew/',
   maxCpu: 2,
   maxMemory: '2Gi',
