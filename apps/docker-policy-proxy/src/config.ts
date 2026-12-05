@@ -11,7 +11,8 @@
  *                              may connect (empty = any)     default empty
  *   DOCKER_POLICY_SANDBOX_USER uid:gid sandboxes run as      default 1001:1001
  *   RUNNER_WORKSPACE_ROOT, RUNNER_CACHE_ROOT   allowed bind-mount roots
- *   RUNNER_EGRESS_NETWORK      allowed network besides none
+ *   RUNNER_SANDBOX_NETWORK     allowed network besides none (egress proxy)
+ *   RUNNER_EGRESS_NETWORK      deprecated; also allowed when set
  *   RUNNER_OCI_RUNTIME         required OCI runtime (unset = daemon default)
  *   RUNNER_DEFAULT_IMAGE, RUNNER_SANDBOX_IMAGE_REGISTRIES   allowed images
  *   RUNNER_SANDBOX_MAX_CPU, RUNNER_SANDBOX_MAX_MEMORY, RUNNER_SANDBOX_MAX_PIDS

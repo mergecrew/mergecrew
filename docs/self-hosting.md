@@ -13,6 +13,7 @@ This page is for running your own production Mergecrew: what the pieces are, how
 | `worker-cron`                   | Periodic jobs: schedules, digests, nightly evals, cleanup.                                                                       |
 | Redis                           | Job queues and live run events. Password-protected, on an internal network.                                                      |
 | `docker-policy`, `docker-proxy` | Restricted Docker API in front of the host's Docker socket, for the runner's sandboxes ([Runners](runners.md#docker-api-proxy)). |
+| `runner-egress-proxy`           | The sandboxes' only way out: package registries and the hosts each project allows ([Runners](runners.md#network-egress)).        |
 | `prepare-volumes`, `migrate`    | One-shot jobs: fix data directory ownership, apply database migrations.                                                          |
 | Postgres 18                     | All state. Usually installed on the host, or managed. Needs `pgvector`, `uuid-ossp`, `pgcrypto`.                                 |
 | Transcript store                | Agent transcripts: an S3-compatible bucket or a local directory.                                                                 |
@@ -23,7 +24,7 @@ Postgres is used through three roles, so tenant isolation is enforced by row-lev
 - `mergecrew_system` (`DATABASE_SYSTEM_URL`): cross-tenant system queries; bypasses RLS but can only read and write rows, owns nothing.
 - `mergecrew_migrator` (`DATABASE_MIGRATE_URL`): owns the tables; used only by the `migrate` job.
 
-Every service runs with no Linux capabilities, `no-new-privileges`, a read-only root filesystem and its own uid (10001–10005). Each container gets only the environment variables on its allowlist in `docker-compose.prod.yml`, so `web` never sees a database URL and the runner never sees the encryption key. More detail: [Architecture](internals/architecture.md) and [Security](internals/security.md).
+Every service runs with no Linux capabilities, `no-new-privileges`, a read-only root filesystem and its own uid (10001–10006). Each container gets only the environment variables on its allowlist in `docker-compose.prod.yml`, so `web` never sees a database URL and the runner never sees the encryption key. More detail: [Architecture](internals/architecture.md) and [Security](internals/security.md).
 
 ## Deploy on a single host
 
@@ -101,6 +102,7 @@ docker compose -f docker-compose.prod.yml ps                 # every service hea
 docker logs mergecrew-runner 2>&1 | grep 'sandbox driver'    # "sandbox driver: docker (...)"
 docker exec mergecrew-runner docker version                   # works through the proxies
 docker exec mergecrew-runner docker ps 2>&1 | tail -1          # refused: the runner can't list containers
+docker logs mergecrew-runner 2>&1 | grep 'sandbox egress'     # "through the egress proxy" once RUNNER_EGRESS_PROXY_SECRET is set
 ```
 
 Then sign in, create your organization, and [trust it for the built-in runner](#trusted-orgs) if you want to use the host's runner.
@@ -119,6 +121,7 @@ Then sign in, create your organization, and [trust it for the built-in runner](#
 | `JWT_SECRET`, `NEXTAUTH_SECRET`, `BFF_TRUST_TOKEN`            | boot               | `openssl rand -hex 32` each.                                                                                         |
 | `MERGECREW_STEP_CREDENTIAL_KEY`                               | preflight          | `openssl rand -hex 32`. Signs per-step runner credentials. Must differ from the next one.                            |
 | `SKILL_SIGNING_KEY`                                           | preflight          | `openssl rand -hex 32`. Without it the runner refuses commits, PRs and deploys.                                      |
+| `RUNNER_EGRESS_PROXY_SECRET`                                  | preflight          | `openssl rand -hex 32`, different from the two keys above. Without it build sandboxes have no network, so installs and tests that download packages fail ([Runners](runners.md#network-egress)). |
 | `DOCKER_GID`                                                  | preflight, compose | Group id of `/var/run/docker.sock`.                                                                                  |
 | `MERGECREW_DEV_AUTO_LOGIN`                                    | preflight, boot    | `false`.                                                                                                             |
 | `NEXTAUTH_URL`, `WEB_BASE_URL`                                |                    | Your public URL, for example `https://mergecrew.example.com`.                                                        |

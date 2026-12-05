@@ -480,12 +480,12 @@ importers:
 
   apps/runner-egress-proxy:
     dependencies:
-      pino:
-        specifier: ^10.3.1
-        version: 10.3.1
-      pino-pretty:
-        specifier: ^11.3.0
-        version: 11.3.0
+      '@mergecrew/net':
+        specifier: workspace:*
+        version: link:../../packages/net
+      '@mergecrew/sandbox-driver':
+        specifier: workspace:*
+        version: link:../../packages/sandbox-driver
     devDependencies:
       '@types/node':
         specifier: ^26.6.6

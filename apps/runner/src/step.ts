@@ -198,6 +198,7 @@ import {
   type StepSecrets,
 } from './step-credentials.js';
 import { resolveCacheMounts } from './cache-mounts.js';
+import { sandboxEgressRequest } from './sandbox-egress.js';
 
 interface StepArgs {
   organizationId: string;
@@ -522,12 +523,13 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     return [];
   });
 
-  // Egress allowlist for the sandbox network layer (#573). Pulled
-  // from `runner.egress.allow` in mergecrew.yaml. When set + a custom
-  // egress network is configured on the supervisor, the driver flips
-  // from `--network none` to the operator-provisioned network whose
-  // nftables ruleset accepts traffic to these hosts only.
-  const sandboxEgressAllow = earlyCfg.runner?.egress?.allow ?? null;
+  // Sandbox egress: `runner.egress.allow` from mergecrew.yaml plus the
+  // package registries for the project's stack (unless
+  // `runner.egress.registries: false`). The docker driver enforces them
+  // through the egress proxy when the runner has one; otherwise the
+  // sandbox stays on `--network none` (see sandbox-egress.ts). Resolved
+  // when the sandbox starts, after the checkout exists.
+  const sandboxEgressConfig = earlyCfg.runner?.egress;
 
   // Start the per-step sandbox (#556, #559, #572, #573). Provisions a
   // per-run container with image + resources + cache mounts + egress
@@ -543,16 +545,19 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // the docker driver can mount the cloned `.git` read-only into the
   // container from the very first step.
   const startSandbox = async (): Promise<SandboxHandle> => {
+    const egress = await sandboxEgressRequest(sandboxEgressConfig, workspacePath);
     const sandboxStartedAt = Date.now();
     const handle: SandboxHandle = await driver.start({
       runId,
+      stepId,
       projectId,
       organizationId,
       workspacePath,
       image: sandboxImage,
       resources: sandboxResources,
       cacheMounts,
-      egressAllowlist: sandboxEgressAllow,
+      egressAllowlist: egress.allow,
+      egressDefaultHosts: egress.defaultHosts,
     });
     const sandboxColdStartMs = Date.now() - sandboxStartedAt;
     await eventlog.emit({

@@ -13,7 +13,10 @@
  *   RUNNER_SANDBOX_MAX_CPU           logical CPUs per sandbox
  *   RUNNER_SANDBOX_MAX_MEMORY        memory per sandbox (2Gi, 1536Mi, 2048)
  *   RUNNER_SANDBOX_MAX_PIDS          processes per sandbox
- *   RUNNER_EGRESS_NETWORK            network for projects with an egress allowlist
+ *   RUNNER_SANDBOX_NETWORK           internal network for sandboxes that use the
+ *                                    egress proxy (see egress.ts)
+ *   RUNNER_EGRESS_NETWORK            deprecated network for projects with an
+ *                                    egress allowlist
  *   RUNNER_OCI_RUNTIME               OCI runtime for sandboxes (runc, runsc, ...)
  *
  * Pure: no I/O, no dependencies, so the proxy can load it on its own.
@@ -140,10 +143,15 @@ export function sandboxCacheRootFromEnv(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Networks a sandbox may join: `none`, plus RUNNER_EGRESS_NETWORK when
- * the operator provisioned one.
+ * Networks a sandbox may join: `none`, plus RUNNER_SANDBOX_NETWORK (the
+ * internal network behind the egress proxy) and the deprecated
+ * RUNNER_EGRESS_NETWORK when set.
  */
 export function sandboxNetworksFromEnv(env: NodeJS.ProcessEnv): string[] {
-  const egress = value(env.RUNNER_EGRESS_NETWORK);
-  return egress ? ['none', egress] : ['none'];
+  const out = ['none'];
+  for (const key of ['RUNNER_SANDBOX_NETWORK', 'RUNNER_EGRESS_NETWORK'] as const) {
+    const n = value(env[key]);
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
 }

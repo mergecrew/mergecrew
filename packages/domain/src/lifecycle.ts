@@ -207,20 +207,24 @@ export const RunnerSetupConfig = z.array(z.string().min(1));
 export type RunnerSetupConfig = z.infer<typeof RunnerSetupConfig>;
 
 /**
- * Per-project egress allowlist (#573). When set, the sandbox runs on
- * a docker network configured to drop all outbound except to these
- * hostnames. When unset, the driver uses `--network none` (the safe
- * baseline — no outbound at all). See
- * docs/runners.md#network-egress for the operator
- * setup that backs the allowlist.
+ * Per-project sandbox egress. On a runner with the egress proxy
+ * (docs/runners.md#network-egress), build commands reach these hosts,
+ * plus the package registries for the project's stack, through the
+ * proxy and nothing else. With no hosts at all, or on a runner without
+ * the proxy, the sandbox runs with `--network none`.
  */
 export const RunnerEgressConfig = z.object({
   /**
-   * List of hostnames the sandbox is allowed to reach. Wildcards via
-   * `*.example.com`. The DNS resolver (#574) translates these to IPs;
-   * the nftables ruleset accepts traffic to those IPs only.
+   * Hostnames the sandbox may reach, on top of the registries.
+   * Wildcards via `*.example.com`.
    */
   allow: z.array(z.string().min(1)).default([]),
+  /**
+   * Allow the package registries for the detected stack (npm, PyPI, Go
+   * module proxy, crates.io, RubyGems, Maven Central / Gradle, Packagist,
+   * NuGet). Default true; `false` limits egress to `allow`.
+   */
+  registries: z.boolean().optional(),
 });
 export type RunnerEgressConfig = z.infer<typeof RunnerEgressConfig>;
 

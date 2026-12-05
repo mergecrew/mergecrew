@@ -70,6 +70,18 @@ MERGECREW_OWNER_ORG_ID=00000000-0000-4000-8000-00000000de01
 
 The built-in runner runs each step's commands in its own Docker container (`RUNNER_SANDBOX=docker`). For faster local hacking, you can set `RUNNER_SANDBOX=process` instead. That runs commands straight on your machine, with no isolation, so use it only with code you trust. [Runners](runners.md) covers the other options.
 
+### Sandbox egress
+
+Docker sandboxes have no network, so `npm ci` and friends fail in them. To let them reach package registries the way production does, start the egress proxy and point the runner at it:
+
+```bash
+echo "RUNNER_EGRESS_PROXY_SECRET=$(openssl rand -hex 32)" >> .env
+echo "RUNNER_SANDBOX_NETWORK=mergecrew-sandbox" >> .env
+docker compose --profile egress up -d runner-egress-proxy
+```
+
+Restart `pnpm dev`. The runner logs `sandbox egress: through the egress proxy`, and `docker logs -f mergecrew-runner-egress-proxy` shows each request. How it works: [Runners](runners.md#network-egress).
+
 ## Add a model
 
 No LLM provider is registered out of the box. The free path is a local Ollama:
@@ -181,8 +193,8 @@ apps/
   worker-cron/          Starts scheduled runs
   runner-agent/         Bring-your-own runner container
   docker-policy-proxy/  Checks sandbox container requests against policy
-  runner-dns/           Allowlisting DNS resolver for sandboxes
-  runner-egress-proxy/  Allowlisting HTTP(S) proxy for sandboxes
+  runner-dns/           Allowlisting DNS resolver (deprecated egress network only)
+  runner-egress-proxy/  The sandboxes' only way out: allowlisting HTTP(S) proxy
   eval-runner/, e2e-loop/, dogfood-smoke/   Eval CLI and end-to-end tests
 packages/
   domain/               Shared types and rules

@@ -11,8 +11,8 @@
     "test": "tsc -p tsconfig.test.json && vitest run"
   },
   "dependencies": {
-    "pino": "^10.3.1",
-    "pino-pretty": "^11.3.0"
+    "@mergecrew/net": "workspace:*",
+    "@mergecrew/sandbox-driver": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

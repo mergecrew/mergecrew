@@ -23,7 +23,7 @@
  * Pulls:
  *   - SANDBOX_STARTED (#565) → cold-start ms p50/p95, per driver.
  *   - AgentStep.status / startedAt / finishedAt → pass rate + p50/p95 step latency.
- *   - egress.blocked logs are NOT in the eventlog (they live in the
+ *   - egress.denied logs are NOT in the eventlog (they live in the
  *     runner-egress-proxy logs); this report leaves that row blank
  *     and the operator pastes the value from their log shipper.
  *   - OOM kills: the docker driver emits `sandbox.oom_suspected` to
@@ -248,9 +248,15 @@ async function main(): Promise<void> {
   console.log(`| Egress blocks / day          | n/a              | (see proxy logs) |`);
   console.log('');
   console.log('Notes:');
-  console.log(' - OOM kills are emitted as pino events (`sandbox.oom_suspected`) by the docker driver — count them from your log shipper.');
-  console.log(' - Egress blocks are emitted by `runner-egress-proxy` as `egress.blocked` — count them from the proxy logs.');
-  console.log(' - p50 cold-start `n/a` in the before window means SANDBOX_STARTED didn\'t exist yet (pre-#565). That\'s expected.');
+  console.log(
+    ' - OOM kills are emitted as pino events (`sandbox.oom_suspected`) by the docker driver — count them from your log shipper.',
+  );
+  console.log(
+    ' - Egress blocks are emitted by `runner-egress-proxy` as `egress.denied` — count them from the proxy logs.',
+  );
+  console.log(
+    " - p50 cold-start `n/a` in the before window means SANDBOX_STARTED didn't exist yet (pre-#565). That's expected.",
+  );
   if (afterProcess && afterProcess.stepsRun > 0) {
     console.log(` - WARNING: the AFTER window still contains ${afterProcess.stepsRun} process-driver steps — verify the flip actually took effect.`);
   }

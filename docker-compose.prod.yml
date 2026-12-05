@@ -47,6 +47,7 @@
 #   10003  runner, and the sandbox containers it starts (its own uid)
 #   10004  redis
 #   10005  docker-policy
+#   10006  runner-egress-proxy
 #   65534  docker-proxy, plus the Docker socket's group (DOCKER_GID)
 #
 # `prepare-volumes` runs once before the stack starts and hands the data
@@ -136,6 +137,11 @@ x-env-sandbox-policy: &env-sandbox-policy
   RUNNER_DEFAULT_IMAGE:
   RUNNER_SANDBOX_IMAGE_REGISTRIES:
   RUNNER_OCI_RUNTIME:
+  # Internal network (below) that sandboxes with egress join; its only
+  # way out is runner-egress-proxy. Used once RUNNER_EGRESS_PROXY_SECRET
+  # is set (docs/runners.md#network-egress).
+  RUNNER_SANDBOX_NETWORK: mergecrew-sandbox
+  # Deprecated host-managed egress network; leave unset.
   RUNNER_EGRESS_NETWORK:
   # Per-sandbox ceilings on runner.resources from mergecrew.yaml
   # (#899); defaults 2 CPUs / 2Gi / 1024 pids. Sandboxes run outside the
@@ -314,7 +320,7 @@ services:
   #     privileged mode, added capabilities, devices, host namespaces,
   #     other security options, runtimes, cgroup parents, sysctls or
   #     mounts beyond binds from the two sandbox trees; the network is
-  #     none or RUNNER_EGRESS_NETWORK; cpu, memory and pids are set and
+  #     none or RUNNER_SANDBOX_NETWORK; cpu, memory and pids are set and
   #     within RUNNER_SANDBOX_MAX_*; the name is a sandbox name;
   #   - image pull: the image is from RUNNER_SANDBOX_IMAGE_REGISTRIES (or
   #     is RUNNER_DEFAULT_IMAGE), resolved like the driver resolves it;
@@ -628,6 +634,11 @@ services:
       RUNNER_REMOTE_STEP_MAX_MS:
       RUNNER_AGENT_EXCHANGE_CODE_TTL_MS:
       RUNNER_DOCKER_BIN:
+      # Sandbox egress through runner-egress-proxy: the same secret as
+      # that service. Unset = sandboxes get no network.
+      RUNNER_EGRESS_PROXY_SECRET:
+      RUNNER_EGRESS_PROXY_URL:
+      # Deprecated, only with RUNNER_EGRESS_NETWORK.
       RUNNER_DNS_RESOLVER:
       # More operator ceilings for sandbox containers (apps/runner/src/
       # sandbox-policy-env.ts): per-command timeout, container lifetime,
@@ -785,31 +796,52 @@ services:
           cpus: '${WEB_CPU_LIMIT:-0.5}'
           memory: ${WEB_MEM_LIMIT:-512m}
 
-  # Optional per-run DNS resolver (#574 / #834). Returns NXDOMAIN
-  # for hostnames outside the operator-managed allowlist; forwards
-  # permitted queries upstream. Sandboxes that join the egress
-  # network get their /etc/resolv.conf pointed here via the
-  # driver's --dns flag (set RUNNER_DNS_RESOLVER=<this container's
-  # IP> in .env). See docs/runners.md#network-egress.
-  #
-  # Opt in by uncommenting this block AND the `egress` network
-  # definition below, then run `sudo bash scripts/provision-egress-network.sh`.
-  #
-  # runner-dns:
-  #   build:
-  #     context: .
-  #     dockerfile: infra/docker/Dockerfile.runner-dns
-  #   image: ghcr.io/mergecrew/runner-dns:${MERGECREW_TAG:?set MERGECREW_TAG}
-  #   container_name: mergecrew-runner-dns
-  #   restart: unless-stopped
-  #   logging: *logging
-  #   environment:
-  #     RUNNER_DNS_PORT: "53"
-  #     # Comma-separated; supports *.suffix.tld wildcards. Union of every
-  #     # project's runner.egress.allow that this operator hosts.
-  #     RUNNER_DNS_ALLOWLIST: "api.github.com,*.fastly.net,*.pypi.org,files.pythonhosted.org"
-  #     RUNNER_DNS_UPSTREAM: "1.1.1.1:53"
-  #   networks: [egress]
+  # Sandbox egress proxy (apps/runner-egress-proxy,
+  # docs/runners.md#network-egress). Build sandboxes with egress join the
+  # `sandbox` network, which is `internal` (no route off the host); this
+  # proxy is the only other container on it and the only way out. Each
+  # sandbox command carries a short-lived credential, signed by the runner
+  # with RUNNER_EGRESS_PROXY_SECRET, that lists the hosts it may reach:
+  # the package registries for the project's stack plus
+  # `runner.egress.allow`. The proxy also refuses any host that resolves to
+  # a private, loopback, link-local or metadata address, and logs every
+  # decision as JSON (`docker logs mergecrew-runner-egress-proxy`).
+  # Without RUNNER_EGRESS_PROXY_SECRET it refuses everything and the runner
+  # keeps sandboxes on `--network none`. No host firewall changes.
+  runner-egress-proxy:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.runner-egress-proxy
+    image: ghcr.io/mergecrew/runner-egress-proxy:${MERGECREW_TAG:?set MERGECREW_TAG to the image tag to run (a commit SHA or release tag)}
+    container_name: mergecrew-runner-egress-proxy
+    restart: unless-stopped
+    logging: *logging
+    <<: *hardening
+    user: '10006:10006'
+    environment:
+      <<: *env-node
+      RUNNER_EGRESS_PROXY_SECRET:
+      # Destination ports (default 443,80) and host names that may
+      # resolve to private addresses (an internal package mirror).
+      RUNNER_EGRESS_PROXY_ALLOWED_PORTS:
+      RUNNER_EGRESS_PROXY_PRIVATE_HOSTS:
+    # `sandbox` for the sandboxes, `egress` for the way out. Not on
+    # `internal`, so the other services' names don't even resolve here.
+    networks: [sandbox, egress]
+    healthcheck:
+      <<: *healthcheck
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('net').connect(3128,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))",
+        ]
+    deploy:
+      resources:
+        limits:
+          cpus: '${EGRESS_PROXY_CPU_LIMIT:-0.5}'
+          memory: ${EGRESS_PROXY_MEM_LIMIT:-256m}
 
 networks:
   internal:
@@ -823,20 +855,15 @@ networks:
   # docker-policy <-> docker-proxy only; the runner is not on it.
   docker-upstream:
     internal: true
-  # Optional per-project egress network (#834). External so the
-  # operator provisions it via scripts/provision-egress-network.sh
-  # which also installs the matching nftables ruleset. The
-  # runner-dns service + the sandbox containers (when a project
-  # sets runner.egress.allow) join this network; the host nftables
-  # default-drops outbound traffic from the bridge unless the
-  # destination is in the operator-managed allowlist set.
-  #
-  # Leave this disabled (commented) for the default single-tenant
-  # path — the skill-layer allowlist still works, this just adds
-  # the container-namespace layer.
-  # egress:
-  #   external: true
-  #   name: mergecrew-egress
+  # Build sandboxes with egress + runner-egress-proxy. `internal`: no route
+  # off the host, no DNS forwarding (Docker 26+), and nothing but
+  # the proxy to talk to. A fixed name, because the runner passes it to
+  # `docker create` (RUNNER_SANDBOX_NETWORK).
+  sandbox:
+    name: mergecrew-sandbox
+    internal: true
+  # runner-egress-proxy's way out; nothing else joins it.
+  egress:
 
 volumes:
   redis_data:
