@@ -32,6 +32,7 @@ import {
   parsePackageJsonDiff,
   resolveAgentByRef,
   runDryRunOf,
+  runSkipsPlanning,
   agentKindWritablePaths,
   lifecycleSkillWarnings,
   promptAsksForOutputFormat,
@@ -126,8 +127,11 @@ import {
   claimQueuedIntent,
   contextPathsInstruction,
   releaseUnclaimedRunTask,
+  runPickedUpTask,
+  takeRunTask,
   type ClaimedIntent,
 } from './intent-claim.js';
+import { NO_PLAN_MODE, noPlanCoderInput, withNoPlanNote } from './no-plan.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -154,6 +158,7 @@ import {
   BUG_TRIAGE_AGENT_KIND,
   DOC_WRITER_AGENT_KIND,
   PLANNER_DISCOVERY_SYSTEM_PROMPT,
+  resolveSystemPrompt,
   parseBugTriageReport,
   parseDesignReviewVerdict,
   parseDocWriterReport,
@@ -1215,6 +1220,16 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     (initialInput as { mode?: string }).mode === 'discovery';
   if (isPlannerDiscovery) {
     agentDef.systemPrompt = PLANNER_DISCOVERY_SYSTEM_PROMPT;
+  }
+  // No-plan Coder (a budget profile's workflow without a Planner): it
+  // plans and codes in one step, so its prompt drops the plan rules.
+  if (
+    agentDef.kind === CODER_AGENT_KIND &&
+    typeof initialInput === 'object' &&
+    initialInput !== null &&
+    (initialInput as { mode?: string }).mode === NO_PLAN_MODE
+  ) {
+    agentDef.systemPrompt = withNoPlanNote(resolveSystemPrompt(agentDef));
   }
 
   const outcome = await runAgentStep({
@@ -2945,16 +2960,30 @@ async function nextSequence(kind: 'model' | 'tool', stepId: string): Promise<num
   return c + 1;
 }
 
+/** An agent ref's kind, resolved the way the step resolves its definition. */
+function agentKindFor(cfg: MergecrewConfig, ref: string): string | undefined {
+  return (resolveAgentByRef(cfg.agents, ref) ?? defaultConfig().agents[ref])?.kind;
+}
+
 async function synthesizeAgentInput(
   organizationId: string,
   projectId: string,
   runId: string,
   agentRef: string,
   agentDef: { kind: string },
-  _cfg: MergecrewConfig,
-  /** Called after this step claims a queued task (Planner / PM). */
+  cfg: MergecrewConfig,
+  /** Called after this step claims a queued task (Planner / PM, or a no-plan Coder). */
   onClaimed?: (intent: ClaimedIntent) => Promise<unknown>,
 ): Promise<unknown> {
+  // A run on a workflow without a Planner (picked by a budget profile):
+  // the Coder takes the task and plans it itself.
+  const skipsPlanning = async (): Promise<boolean> => {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    );
+    return runSkipsPlanning(cfg, run?.metadata, (ref) => agentKindFor(cfg, ref));
+  };
+
   // Discovery mode for the planner (#492). When a project has no
   // queued intent AND no prior changesets, there is no concrete task
   // to plan against — the default planner prompt would degenerate to
@@ -3004,6 +3033,11 @@ async function synthesizeAgentInput(
     );
     const planMarkdown =
       (planStep?.output as { planMarkdown?: string } | null)?.planMarkdown ?? null;
+    // No plan in a no-plan run: review against the task instead.
+    const noPlanTask =
+      !planMarkdown && (await skipsPlanning())
+        ? await runPickedUpTask(organizationId, projectId, runId)
+        : null;
 
     // Most recent changeset produced in this run. The reviewer fetches
     // the actual diff via its read-only repo skills (the changeset row
@@ -3042,10 +3076,14 @@ async function synthesizeAgentInput(
       // Specialist reviewers (a Reviewer-kind agent under another ref)
       // review for what their own system prompt covers.
       instruction:
-        agentRef === 'reviewer'
+        (agentRef === 'reviewer'
           ? `You are the Reviewer agent. Decide whether the diff is ready for PR open.`
-          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`,
+          : `You are the ${agentRef} reviewer. Review the diff for what your instructions cover and give your verdict.`) +
+        (noPlanTask
+          ? ' There is no separate plan for this run: review the diff against the task (`task`).'
+          : ''),
       planMarkdown,
+      ...(noPlanTask ? { task: { id: noPlanTask.id, body: noPlanTask.body } } : {}),
       changeset: cs
         ? {
             id: cs.id,
@@ -3104,6 +3142,11 @@ async function synthesizeAgentInput(
             requestedChanges: reviewerOutput.requestedChanges ?? [],
           }
         : null;
+    if (!planMarkdown && (await skipsPlanning())) {
+      // The task stands in for the plan; the first round claims it.
+      const task = await takeRunTask(organizationId, projectId, runId, onClaimed);
+      return noPlanCoderInput({ runId, agentRef, task, carefulReviewerFeedback });
+    }
     return {
       runId,
       agentRef,
