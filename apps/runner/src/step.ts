@@ -1110,6 +1110,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     config: {
       // Per-skill / per-step config bag the runner injects.
       adapterConfig: dt?.config ?? {},
+      // The lifecycle's `build.commands` overrides, read by the build.*
+      // skills in place of the detected stack commands.
+      build: cfg.build,
       // Applied inside `repo.git.commit` after staging, right before the
       // commit object is written: hard-blocked paths can never be
       // committed even if something raced the loop-level gate.
