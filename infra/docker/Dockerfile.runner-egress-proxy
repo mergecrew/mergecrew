@@ -1,8 +1,16 @@
-# Container image for the runner egress proxy sidecar (#575).
-# Pairs with infra/docker/Dockerfile.runner-dns and the existing
-# infra/docker/Dockerfile.* family for the supervisor services.
-
+# syntax=docker/dockerfile:1.7
+# mergecrew/runner-egress-proxy: the only way out of the internal sandbox
+# network. A forward HTTP(S) proxy that checks each sandbox command's
+# signed credential, the destination host and its addresses
+# (apps/runner-egress-proxy, docs/runners.md#network-egress).
+#
+# The runtime image holds Node, the proxy, the egress part of
+# @mergecrew/sandbox-driver and @mergecrew/net, nothing else: no
+# third-party packages. docker-compose.prod.yml runs it as 10006 with a
+# read-only root and no capabilities.
 ARG NODE_VERSION=26-bookworm
+ARG NODE_SLIM_VERSION=26-bookworm-slim
+
 FROM node:${NODE_VERSION} AS base
 WORKDIR /repo
 # Node 25+ no longer bundles corepack: install the pnpm pinned in
@@ -10,23 +18,35 @@ WORKDIR /repo
 COPY package.json ./
 RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
+# Every workspace package.json, and nothing else, so the install layer
+# stays cached until a manifest (or the lockfile) changes.
+FROM base AS manifests
+COPY apps /src/apps
+COPY packages /src/packages
+RUN mkdir -p /manifests && cd /src \
+  && find apps packages -mindepth 2 -maxdepth 2 -name package.json -exec cp --parents {} /manifests/ \;
+
 FROM base AS deps
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
-COPY apps/runner-egress-proxy/package.json apps/runner-egress-proxy/
-COPY packages/ packages/
-RUN pnpm install --frozen-lockfile
+COPY pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
+COPY --from=manifests /manifests/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=pnpm-store \
+    pnpm install --frozen-lockfile --filter "@mergecrew/runner-egress-proxy..."
 
 FROM deps AS build
 COPY . .
-RUN pnpm --filter @mergecrew/runner-egress-proxy build
+RUN pnpm --filter "@mergecrew/runner-egress-proxy..." build
 
-FROM node:${NODE_VERSION} AS runtime
+FROM node:${NODE_SLIM_VERSION} AS runtime
 WORKDIR /app
-COPY --from=build /repo/node_modules /app/node_modules
-COPY --from=build /repo/apps/runner-egress-proxy/node_modules /app/apps/runner-egress-proxy/node_modules
-COPY --from=build /repo/apps/runner-egress-proxy/dist /app/apps/runner-egress-proxy/dist
-COPY --from=build /repo/apps/runner-egress-proxy/package.json /app/apps/runner-egress-proxy/package.json
-RUN chown -R node:node /app
-USER node
-WORKDIR /app/apps/runner-egress-proxy
+ENV NODE_ENV=production
+COPY --from=build /repo/apps/runner-egress-proxy/package.json /app/package.json
+COPY --from=build /repo/apps/runner-egress-proxy/dist /app/dist
+COPY --from=build /repo/packages/sandbox-driver/package.json /app/node_modules/@mergecrew/sandbox-driver/package.json
+COPY --from=build /repo/packages/sandbox-driver/dist /app/node_modules/@mergecrew/sandbox-driver/dist
+COPY --from=build /repo/packages/net/package.json /app/node_modules/@mergecrew/net/package.json
+COPY --from=build /repo/packages/net/dist /app/node_modules/@mergecrew/net/dist
+# Fail the build if the proxy doesn't load on its own.
+RUN node -e "require('/app/dist/proxy.js'); require('/app/dist/config.js').configFromEnv({})"
+USER 10006:10006
+EXPOSE 3128
 CMD ["node", "dist/main.js"]

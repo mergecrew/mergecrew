@@ -59,6 +59,30 @@ describe('checkContainerCreate: allowed', () => {
     expect(() => checkContainerCreate(fixture('create-cli-20.10.json'), q(), policy)).not.toThrow();
   });
 
+  it('accepts a sandbox on the internal sandbox network (RUNNER_SANDBOX_NETWORK), and no other', () => {
+    const policy = policyFromEnv({
+      DOCKER_POLICY_SANDBOX_USER: '10003:10003',
+      RUNNER_OCI_RUNTIME: 'runc',
+      RUNNER_SANDBOX_NETWORK: 'mergecrew-sandbox',
+    });
+    // The docker CLI (29.x) sends `--network <user-defined>` as NetworkMode
+    // with an empty EndpointsConfig.
+    const b = withHost({ NetworkMode: 'mergecrew-sandbox' });
+    expect(() => checkContainerCreate(b, q(), policy)).not.toThrow();
+    refuse(withHost({ NetworkMode: 'mergecrew-sandbox' }), /NetworkMode/);
+    refuse(withHost({ NetworkMode: 'mergecrew-egress' }), /NetworkMode/, policy);
+    refuse(
+      {
+        ...withHost({ NetworkMode: 'mergecrew-sandbox' }),
+        NetworkingConfig: {
+          EndpointsConfig: { 'mergecrew-sandbox': { Aliases: ['runner-egress-proxy'] } },
+        },
+      },
+      /EndpointsConfig/,
+      policy,
+    );
+  });
+
   it('accepts the default image from any registry, and unknown fields left at their zero value', () => {
     const policy = { ...POLICY, defaultImage: 'registry.example.com/team/sandbox:1' };
     const b = good();
@@ -372,6 +396,7 @@ describe('policyFromEnv', () => {
     const p = policyFromEnv({
       DOCKER_POLICY_SANDBOX_USER: '10003:10003',
       RUNNER_EGRESS_NETWORK: 'mergecrew-egress',
+      RUNNER_SANDBOX_NETWORK: 'mergecrew-sandbox',
       RUNNER_OCI_RUNTIME: 'runsc',
       RUNNER_SANDBOX_MAX_CPU: '1.5',
       RUNNER_SANDBOX_MAX_MEMORY: '4Gi',
@@ -380,7 +405,7 @@ describe('policyFromEnv', () => {
     });
     expect(p).toMatchObject({
       sandboxUser: '10003:10003',
-      networks: ['none', 'mergecrew-egress'],
+      networks: ['none', 'mergecrew-sandbox', 'mergecrew-egress'],
       runtime: 'runsc',
       maxNanoCpus: 1.5e9,
       maxMemoryBytes: 4 * 1024 ** 3,

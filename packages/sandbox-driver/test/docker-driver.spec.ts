@@ -31,6 +31,7 @@ import {
   isNoSuchContainer,
 } from '../src/docker-driver.js';
 import { parseImagePrefixes } from '../src/sandbox-limits.js';
+import { verifyEgressCredential } from '../src/egress.js';
 import { inspect2010, inspectCurrent, ZERO_TIME, type FixtureContainer } from './fixtures/docker-inspect.js';
 
 describe('DockerDriver', () => {
@@ -163,6 +164,138 @@ describe('DockerDriver', () => {
     });
     const args = execaCalls[0]!.args;
     expect(args[args.indexOf('--network') + 1]).toBe('none');
+  });
+
+  describe('egress proxy', () => {
+    const SECRET = 'x'.repeat(48);
+    const proxy = {
+      network: 'mergecrew-sandbox',
+      proxyUrl: 'http://runner-egress-proxy:3128',
+      secret: SECRET,
+    };
+    const base = () => ({
+      runId: 'r',
+      stepId: 's',
+      projectId: 'p',
+      organizationId: 'o',
+      workspacePath: workspace,
+    });
+    const networkOf = (args: string[]) => args[args.indexOf('--network') + 1];
+    const execEnv = (args: string[]) => {
+      const env: Record<string, string> = {};
+      for (let i = 0; i < args.length - 1; i++) {
+        if (args[i] === '-e') {
+          const [k, ...v] = args[i + 1]!.split('=');
+          env[k!] = v.join('=');
+        }
+      }
+      return env;
+    };
+    const credentialOf = (env: Record<string, string>) =>
+      verifyEgressCredential(new URL(env.HTTPS_PROXY!).password, SECRET);
+
+    it('joins the sandbox network with the stack registries when the project sets no allowlist', async () => {
+      const d = new DockerDriver({ egressProxy: proxy, egressNetwork: 'legacy-egress' });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      const handle = await d.start({ ...base(), egressDefaultHosts: ['registry.npmjs.org'] });
+      const create = execaCalls[0]!.args;
+      expect(networkOf(create)).toBe('mergecrew-sandbox');
+      expect(create).not.toContain('--dns');
+      // No proxy settings baked into the container: they come per command.
+      expect(create.join(' ')).not.toMatch(/PROXY|egress/i);
+
+      execaCalls.length = 0;
+      execaResponses.push({ exitCode: 0, stdout: '' });
+      await d.exec(handle, {
+        cmd: 'npm',
+        args: ['ci'],
+        env: { HTTPS_PROXY: 'http://elsewhere:1' },
+      });
+      const env = execEnv(execaCalls[0]!.args);
+      expect(env.HTTPS_PROXY).toMatch(/^http:\/\/mergecrew:v1\.[^@]+@runner-egress-proxy:3128$/);
+      expect(env.npm_config_https_proxy).toBe(env.HTTPS_PROXY);
+      expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+      const check = credentialOf(env);
+      expect(check).toMatchObject({
+        ok: true,
+        claims: {
+          hosts: ['registry.npmjs.org'],
+          runId: 'r',
+          stepId: 's',
+          projectId: 'p',
+          organizationId: 'o',
+        },
+      });
+    });
+
+    it('adds the project allowlist to the registries, normalised and de-duplicated', async () => {
+      const d = new DockerDriver({ egressProxy: proxy });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      const handle = await d.start({
+        ...base(),
+        egressAllowlist: ['API.github.com', 'registry.npmjs.org'],
+        egressDefaultHosts: ['registry.npmjs.org'],
+        resources: { timeoutMs: 60_000 },
+      });
+      execaCalls.length = 0;
+      execaResponses.push({ exitCode: 0, stdout: '' });
+      const before = Date.now();
+      await d.exec(handle, { cmd: 'true', args: [] });
+      const check = credentialOf(execEnv(execaCalls[0]!.args));
+      if (!check.ok) throw new Error(check.reason);
+      expect(check.claims.hosts).toEqual(['api.github.com', 'registry.npmjs.org']);
+      // Expires a few minutes after the command's timeout, not hours later.
+      expect(check.claims.exp * 1000).toBeGreaterThan(before + 60_000);
+      expect(check.claims.exp * 1000).toBeLessThan(before + 60_000 + 6 * 60_000);
+    });
+
+    it('stays on --network none, with no proxy env, when there are no hosts (opt-out)', async () => {
+      const d = new DockerDriver({ egressProxy: proxy });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      const handle = await d.start({ ...base(), egressAllowlist: [], egressDefaultHosts: [] });
+      expect(networkOf(execaCalls[0]!.args)).toBe('none');
+      execaCalls.length = 0;
+      execaResponses.push({ exitCode: 0, stdout: '' });
+      await d.exec(handle, { cmd: 'true', args: [] });
+      expect(execaCalls[0]!.args).not.toContain('-e');
+    });
+
+    it('without a proxy: registries alone give no network and no warning', async () => {
+      const warn = vi.fn();
+      const d = new DockerDriver({ logger: { info: vi.fn(), warn, error: vi.fn() } });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      const handle = await d.start({ ...base(), egressDefaultHosts: ['registry.npmjs.org'] });
+      expect(networkOf(execaCalls[0]!.args)).toBe('none');
+      expect(warn).not.toHaveBeenCalled();
+      execaCalls.length = 0;
+      execaResponses.push({ exitCode: 0, stdout: '' });
+      await d.exec(handle, { cmd: 'true', args: [] });
+      expect(execaCalls[0]!.args).not.toContain('-e');
+    });
+
+    it('without a proxy: an explicit allowlist logs one warning per start and stays offline', async () => {
+      const warn = vi.fn();
+      const d = new DockerDriver({ logger: { info: vi.fn(), warn, error: vi.fn() } });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      await d.start({ ...base(), egressAllowlist: ['api.github.com'] });
+      expect(networkOf(execaCalls[0]!.args)).toBe('none');
+      const calls = warn.mock.calls.filter(([f]) => f.event === 'sandbox.egress_unavailable');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![0]).toMatchObject({ runId: 'r', stepId: 's', projectId: 'p', hosts: 1 });
+    });
+
+    it('the deprecated egress network ignores the registry defaults', async () => {
+      const d = new DockerDriver({ egressNetwork: 'mergecrew-egress', dnsResolver: '172.30.0.53' });
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      await d.start({ ...base(), egressDefaultHosts: ['registry.npmjs.org'] });
+      expect(networkOf(execaCalls[0]!.args)).toBe('none');
+      execaCalls.length = 0;
+      execaResponses.push({ exitCode: 0, stdout: 'abc\n' });
+      await d.start({ ...base(), egressAllowlist: ['api.github.com'] });
+      const args = execaCalls[0]!.args;
+      expect(networkOf(args)).toBe('mergecrew-egress');
+      expect(args[args.indexOf('--dns') + 1]).toBe('172.30.0.53');
+    });
   });
 
   it('start() passes --runtime when ociRuntime is configured', async () => {

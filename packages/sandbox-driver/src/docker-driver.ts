@@ -24,10 +24,23 @@ import {
 import { assertSafeRunArgs, assertValidImageRef, SandboxPolicyError } from './run-args-policy.js';
 import { clampResources, imageAllowed, type SandboxLimits } from './sandbox-limits.js';
 import { SANDBOX_SETTINGS_DEFAULTS, sandboxCacheRootFromEnv } from './sandbox-settings.js';
+import { egressProxyEnv, normalizeEgressHosts, signEgressCredential } from './egress.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+/** What a sandbox's proxy credentials carry (see egress.ts). */
+interface SandboxEgressGrant {
+  hosts: string[];
+  runId: string;
+  stepId?: string;
+  projectId: string;
+  organizationId: string;
+}
+
+/** A command's proxy credential outlives its timeout by this much. */
+const EGRESS_CREDENTIAL_SLACK_MS = 5 * 60 * 1000;
 
 /** Default bound on how long a sandbox container lives (its keep-alive process exits then). */
 export const DEFAULT_SANDBOX_MAX_LIFETIME_MS = 6 * 60 * 60 * 1000;
@@ -57,22 +70,24 @@ export interface DockerDriverOpts {
   /** Path to the docker (or podman) CLI. */
   dockerBin?: string;
   /**
-   * Docker network the sandbox joins when an egress allowlist is
-   * present (#573). The default `none` keeps containers offline;
-   * operators provision a `mergecrew-egress` network with nftables
-   * rules that ACCEPT traffic to allowlisted IPs and DROP everything
-   * else (see docs/runners.md#network-egress).
-   * Operators set this via RUNNER_EGRESS_NETWORK without touching code.
+   * Egress through the runner egress proxy (see egress.ts). A sandbox
+   * whose step has egress hosts joins `network`, a Docker network
+   * created with `internal: true` (no route off the host), and every
+   * command it runs gets HTTP(S)_PROXY pointing at `proxyUrl` with a
+   * short-lived credential, signed with `secret`, that lists those
+   * hosts. From RUNNER_SANDBOX_NETWORK, RUNNER_EGRESS_PROXY_URL and
+   * RUNNER_EGRESS_PROXY_SECRET. Takes precedence over `egressNetwork`.
+   */
+  egressProxy?: { network: string; proxyUrl: string; secret: string };
+  /**
+   * Deprecated (RUNNER_EGRESS_NETWORK): a network the sandbox joins when
+   * the project has an egress allowlist, with whatever filtering the
+   * host applies to it. Used only without `egressProxy`.
    */
   egressNetwork?: string;
   /**
-   * IPv4 of the per-run DNS resolver (#574). When set, the sandbox
-   * launches with `--dns <ip>` so its `/etc/resolv.conf` points at the
-   * resolver instead of the host's default. The resolver returns
-   * NXDOMAIN for hostnames outside the project's allowlist — closes
-   * the "resolve `pypi.evil.com` then connect by IP" hole that
-   * nftables (#573) can't see by name. Operators set via
-   * RUNNER_DNS_RESOLVER.
+   * Deprecated (RUNNER_DNS_RESOLVER): `--dns` for sandboxes on
+   * `egressNetwork`. Unused with `egressProxy`.
    */
   dnsResolver?: string;
   /**
@@ -138,8 +153,8 @@ export interface DockerDriverOpts {
  *                            compose), or 1001:1001 under a root
  *                            supervisor; see dockerSandboxIds
  *   --read-only + tmpfs (exec, nosuid, nodev) for /tmp and /home/mergecrew
- *   --network none           (or the operator's egress network when the
- *                             project has an egress allowlist)
+ *   --network none           (or the internal sandbox network behind the
+ *                             egress proxy when the step has egress hosts)
  *   --cap-drop ALL
  *   --security-opt no-new-privileges
  *   --pids-limit / --memory / --cpus from SandboxStartOpts.resources
@@ -154,6 +169,7 @@ export class DockerDriver implements SandboxDriver {
   private readonly defaultImage: string;
   private readonly ociRuntime: string | undefined;
   private readonly bin: string;
+  private readonly egressProxy: DockerDriverOpts['egressProxy'];
   private readonly egressNetwork: string | undefined;
   private readonly dnsResolver: string | undefined;
   private readonly allowedMountRoots: string[];
@@ -175,15 +191,20 @@ export class DockerDriver implements SandboxDriver {
 
   // Map sandbox name → host workspace path for fs-bridge ops.
   private readonly workspaces = new Map<string, string>();
-  // Map sandbox name → per-sandbox state (command timeout, stop reason).
-  private readonly sandboxes = new Map<string, { timeoutMs?: number; stoppedReason?: string }>();
+  // Map sandbox name → per-sandbox state (command timeout, stop reason,
+  // and the egress hosts its commands' proxy credentials carry).
+  private readonly sandboxes = new Map<
+    string,
+    { timeoutMs?: number; stoppedReason?: string; egress?: SandboxEgressGrant }
+  >();
 
   constructor(opts: DockerDriverOpts = {}) {
     this.defaultImage = opts.defaultImage ?? SANDBOX_SETTINGS_DEFAULTS.defaultImage;
     this.ociRuntime = opts.ociRuntime;
     this.bin = opts.dockerBin ?? 'docker';
-    this.egressNetwork = opts.egressNetwork;
-    this.dnsResolver = opts.dnsResolver;
+    this.egressProxy = opts.egressProxy;
+    this.egressNetwork = opts.egressProxy ? undefined : opts.egressNetwork;
+    this.dnsResolver = opts.egressProxy ? undefined : opts.dnsResolver;
     this.allowedMountRoots =
       opts.allowedMountRoots ??
       [process.env.RUNNER_WORKSPACE_ROOT, sandboxCacheRootFromEnv(process.env)].filter(
@@ -277,10 +298,23 @@ export class DockerDriver implements SandboxDriver {
     // That is also why the container is created and then started by
     // name, instead of `docker run` (which starts it by id).
     const name = `mergecrew-${opts.runId}-${randomUUID().slice(0, 8)}`;
+    const egress = this.egressPlan(opts);
+    if (egress.unavailable) {
+      this.logger?.warn(
+        {
+          event: 'sandbox.egress_unavailable',
+          runId: opts.runId,
+          stepId: opts.stepId,
+          projectId: opts.projectId,
+          hosts: egress.unavailable.length,
+        },
+        'the project allows sandbox egress (runner.egress.allow) but this runner has no egress proxy configured; the sandbox runs with --network none (docs/runners.md#network-egress)',
+      );
+    }
     const args = this.buildCreateArgs(name, image, opts);
     assertSafeRunArgs(args, {
       allowedMountRoots: [opts.workspacePath, ...this.allowedMountRoots],
-      allowedNetworks: this.egressNetwork ? ['none', this.egressNetwork] : ['none'],
+      allowedNetworks: this.allowedNetworks(),
     });
     await this.remember(name);
 
@@ -306,7 +340,10 @@ export class DockerDriver implements SandboxDriver {
     const durationMs = Date.now() - startedAt;
     const containerId = created.stdout.toString().trim();
     this.workspaces.set(name, opts.workspacePath);
-    this.sandboxes.set(name, { timeoutMs: resources.timeoutMs });
+    this.sandboxes.set(name, {
+      timeoutMs: resources.timeoutMs,
+      ...(egress.grant ? { egress: egress.grant } : {}),
+    });
     this.logger?.info(
       {
         event: 'sandbox.cold_start',
@@ -318,6 +355,8 @@ export class DockerDriver implements SandboxDriver {
         name,
         image,
         ociRuntime: this.ociRuntime,
+        network: egress.network,
+        egressHosts: egress.grant?.hosts.length,
         durationMs,
       },
       'sandbox started',
@@ -342,13 +381,20 @@ export class DockerDriver implements SandboxDriver {
       };
     }
     const args = ['exec'];
-    if (opts.env) {
+    // The sandbox-wide timeout (runner.resources.timeout, capped by the
+    // operator) bounds every command; a caller may ask for less.
+    const timeout = effectiveTimeoutMs(opts.timeoutMs, state?.timeoutMs);
+    // Egress proxy settings go last so a caller's env can't override
+    // them (on the internal network there is nowhere else to go, so a
+    // stray HTTPS_PROXY would only break installs).
+    const env = { ...(opts.env ?? {}), ...this.egressEnv(state?.egress, timeout) };
+    if (Object.keys(env).length > 0) {
       // docker exec doesn't inherit the supervisor process.env (it
       // starts from the container's image-supplied env), so the env
       // scrub (#561) is structural here. We still warn when a caller
       // explicitly passes a sensitive-prefix key — the supervisor
       // might be doing it intentionally, but it should be visible.
-      for (const [k, v] of Object.entries(opts.env)) {
+      for (const [k, v] of Object.entries(env)) {
         const prefix = classifySensitiveKey(k);
         if (prefix) {
           this.logger?.warn(
@@ -367,9 +413,6 @@ export class DockerDriver implements SandboxDriver {
     }
     args.push(handle.id, opts.cmd, ...opts.args);
 
-    // The sandbox-wide timeout (runner.resources.timeout, capped by the
-    // operator) bounds every command; a caller may ask for less.
-    const timeout = effectiveTimeoutMs(opts.timeoutMs, state?.timeoutMs);
     const host = this.workspaces.get(handle.id);
     const watcher = this.watchFreeSpace(handle, host);
     const result = await execa(this.bin, args, {
@@ -746,26 +789,15 @@ export class DockerDriver implements SandboxDriver {
       args.push('--volume', `${cache.hostPath}:${cache.containerPath}:rw`);
     }
     args.push('--workdir', CONTAINER_WORKSPACE);
-    // Egress posture (#573). Default-deny is the safe baseline:
-    // `--network none` means no outbound at all. When the project
-    // sets `runner.egress.allow`, the supervisor flips us to the
-    // operator-provisioned egress network whose nftables ruleset
-    // accepts traffic to the allowlisted IPs and drops the rest.
-    // Without an operator-provisioned network the runner stays in
-    // `none` mode even when an allowlist is present — better safe
-    // (no outbound) than sorry (full outbound).
-    const wantsAllowlistedEgress = (opts.egressAllowlist?.length ?? 0) > 0;
-    if (wantsAllowlistedEgress && this.egressNetwork) {
-      args.push('--network', this.egressNetwork);
-      // Point /etc/resolv.conf at the runner-dns resolver (#574) so
-      // hostname-based exfiltration is blocked at the DNS layer in
-      // addition to the IP layer (nftables, #573).
-      if (this.dnsResolver) {
-        args.push('--dns', this.dnsResolver);
-      }
-    } else {
-      args.push('--network', 'none');
-    }
+    // Egress posture. Default-deny is the safe baseline: `--network
+    // none` means no outbound at all. A step with egress hosts joins the
+    // internal sandbox network, whose only way out is the egress proxy
+    // (see egressPlan). Without a configured proxy the sandbox stays on
+    // `none` even when the project allows hosts: better no outbound
+    // than full outbound.
+    const egress = this.egressPlan(opts);
+    args.push('--network', egress.network);
+    if (egress.dns) args.push('--dns', egress.dns);
     args.push('--cap-drop', 'ALL');
     args.push('--security-opt', 'no-new-privileges');
     args.push('--label', `${SANDBOX_RUN_LABEL}=${opts.runId}`);
@@ -787,6 +819,75 @@ export class DockerDriver implements SandboxDriver {
     // removes it), even if the supervisor that started it is gone.
     args.push('sleep', String(Math.max(1, Math.ceil(this.maxLifetimeMs / 1000))));
     return args;
+  }
+
+  /** Values `--network` may take for this driver's sandboxes. */
+  private allowedNetworks(): string[] {
+    if (this.egressProxy) return ['none', this.egressProxy.network];
+    if (this.egressNetwork) return ['none', this.egressNetwork];
+    return ['none'];
+  }
+
+  /**
+   * Which network a sandbox joins and which hosts its commands may
+   * reach through the proxy.
+   *
+   *   - egress proxy configured: the project's `runner.egress.allow` plus
+   *     the package registries for its stack (`egressDefaultHosts`). Any
+   *     host: the internal sandbox network; none: `--network none`.
+   *   - deprecated egress network: the project's allowlist only, as
+   *     before the proxy.
+   *   - neither: `--network none`, and `unavailable` lists the hosts the
+   *     project asked for so start() can warn.
+   */
+  private egressPlan(opts: SandboxStartOpts): {
+    network: string;
+    dns?: string;
+    grant?: SandboxEgressGrant;
+    unavailable?: string[];
+  } {
+    const allow = opts.egressAllowlist ?? [];
+    if (this.egressProxy) {
+      const hosts = normalizeEgressHosts([...allow, ...(opts.egressDefaultHosts ?? [])]);
+      if (hosts.length === 0) return { network: 'none' };
+      return {
+        network: this.egressProxy.network,
+        grant: {
+          hosts,
+          runId: opts.runId,
+          ...(opts.stepId ? { stepId: opts.stepId } : {}),
+          projectId: opts.projectId,
+          organizationId: opts.organizationId,
+        },
+      };
+    }
+    if (allow.length > 0 && this.egressNetwork) {
+      return {
+        network: this.egressNetwork,
+        ...(this.dnsResolver ? { dns: this.dnsResolver } : {}),
+      };
+    }
+    if (allow.length > 0) return { network: 'none', unavailable: allow };
+    return { network: 'none' };
+  }
+
+  /**
+   * Proxy environment for one command, with a credential that expires a
+   * few minutes after the command's own timeout (or the sandbox lifetime
+   * when it has none), so a leaked credential doesn't stay useful.
+   */
+  private egressEnv(
+    grant: SandboxEgressGrant | undefined,
+    timeoutMs: number | undefined,
+  ): Record<string, string> {
+    if (!grant || !this.egressProxy) return {};
+    const ttlMs =
+      Math.min(timeoutMs ?? this.maxLifetimeMs, this.maxLifetimeMs) + EGRESS_CREDENTIAL_SLACK_MS;
+    const credential = signEgressCredential(
+      { ...grant, exp: Math.ceil((Date.now() + ttlMs) / 1000) },
+      this.egressProxy.secret,
+    );
+    return egressProxyEnv(this.egressProxy.proxyUrl, credential);
   }
 
   /**

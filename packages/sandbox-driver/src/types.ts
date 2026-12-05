@@ -48,12 +48,22 @@ export interface SandboxStartOpts {
   /** OCI image ref. Ignored by ProcessDriver. */
   image?: string;
   resources?: SandboxResources;
+  /** Agent step the sandbox serves. For logs and the egress audit trail. */
+  stepId?: string;
   /**
-   * Hostname allowlist for outbound traffic. The ProcessDriver does
-   * not enforce egress (today's behavior); later drivers apply this
-   * at the network namespace.
+   * Hostname allowlist for outbound traffic (`runner.egress.allow`). The
+   * ProcessDriver does not enforce egress; the docker driver enforces it
+   * through the egress proxy, k8s and Fargate at the network level.
    */
   egressAllowlist?: string[] | null;
+  /**
+   * Hosts added to `egressAllowlist` by drivers that enforce egress per
+   * hostname (the docker driver with the egress proxy): the package
+   * registries for the project's stack, unless the project turned them
+   * off. Other drivers ignore them, so they never widen a network-level
+   * policy.
+   */
+  egressDefaultHosts?: string[];
   /**
    * Per-project cache directories that persist across runs (#572).
    * Tagged on the host by (org_id, project_id) so they never cross

@@ -46,6 +46,19 @@ export {
   sandboxMaxPidsFromEnv,
   sandboxNetworksFromEnv,
 } from './sandbox-settings.js';
+export {
+  DEFAULT_EGRESS_PROXY_URL,
+  EGRESS_SECRET_MIN_LENGTH,
+  egressProxyEnv,
+  hostMatchesAllowlist,
+  normalizeEgressHosts,
+  sandboxEgressFromEnv,
+  signEgressCredential,
+  verifyEgressCredential,
+  type EgressCredentialClaims,
+  type EgressCredentialCheck,
+  type SandboxEgressSettings,
+} from './egress.js';
 export { chownWorkspaceForSandbox, type ChownLogger } from './workspace-prep.js';
 export {
   SANDBOX_NAME_PATTERN,

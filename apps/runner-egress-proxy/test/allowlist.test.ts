@@ -1,59 +1,97 @@
 import { describe, expect, it } from 'vitest';
-import { isHostAllowed, parseAllowlistEnv, parseConnectTarget } from '../src/allowlist.js';
+import {
+  hostMatchesAllowlist,
+  parseAbsoluteHttp,
+  parseAuthority,
+  parseHostList,
+  parsePortList,
+} from '../src/allowlist.js';
 
-describe('isHostAllowed', () => {
-  it('empty allowlist allows nothing', () => {
-    expect(isHostAllowed('example.com', [])).toBe(false);
+describe('hostMatchesAllowlist', () => {
+  it('an empty list allows nothing', () => {
+    expect(hostMatchesAllowlist('example.com', [])).toBe(false);
   });
 
-  it('exact match allows the bare host (case-insensitive)', () => {
-    expect(isHostAllowed('Api.GitHub.com', ['api.github.com'])).toBe(true);
+  it('matches exact names, case-insensitively, ignoring a trailing dot', () => {
+    expect(hostMatchesAllowlist('Registry.NPMJS.org', ['registry.npmjs.org'])).toBe(true);
+    expect(hostMatchesAllowlist('registry.npmjs.org.', ['registry.npmjs.org'])).toBe(true);
+    expect(hostMatchesAllowlist('registry.npmjs.org.evil.test', ['registry.npmjs.org'])).toBe(
+      false,
+    );
+    expect(hostMatchesAllowlist('xregistry.npmjs.org', ['registry.npmjs.org'])).toBe(false);
   });
 
-  it('wildcard matches strict subdomain only', () => {
-    expect(isHostAllowed('files.pypi.org', ['*.pypi.org'])).toBe(true);
-    expect(isHostAllowed('pypi.org', ['*.pypi.org'])).toBe(false);
+  it('a wildcard matches strict subdomains only', () => {
+    expect(hostMatchesAllowlist('files.pypi.org', ['*.pypi.org'])).toBe(true);
+    expect(hostMatchesAllowlist('a.b.pypi.org', ['*.pypi.org'])).toBe(true);
+    expect(hostMatchesAllowlist('pypi.org', ['*.pypi.org'])).toBe(false);
+    expect(hostMatchesAllowlist('evilpypi.org', ['*.pypi.org'])).toBe(false);
   });
 
-  it('* matches everything (still blocks loopback)', () => {
-    expect(isHostAllowed('example.com', ['*'])).toBe(true);
-    expect(isHostAllowed('localhost', ['*'])).toBe(false);
-  });
-
-  it('private ranges denied even when allowlist matches', () => {
-    expect(isHostAllowed('10.0.0.5', ['*'])).toBe(false);
-    expect(isHostAllowed('192.168.1.1', ['*'])).toBe(false);
-    expect(isHostAllowed('172.20.5.1', ['*'])).toBe(false);
+  it('`*` matches any host (the address checks still apply)', () => {
+    expect(hostMatchesAllowlist('example.com', ['*'])).toBe(true);
   });
 });
 
-describe('parseConnectTarget', () => {
-  it('extracts host + port from a well-formed CONNECT line', () => {
-    expect(parseConnectTarget('CONNECT api.github.com:443 HTTP/1.1')).toEqual({
-      host: 'api.github.com',
+describe('parseAuthority', () => {
+  it('parses host:port', () => {
+    expect(parseAuthority('Registry.npmjs.org:443')).toEqual({
+      host: 'registry.npmjs.org',
       port: 443,
     });
   });
 
-  it('accepts HTTP/1.0', () => {
-    expect(parseConnectTarget('CONNECT a.example.com:8443 HTTP/1.0')).toEqual({
-      host: 'a.example.com',
-      port: 8443,
-    });
+  it('parses bracketed IPv6', () => {
+    expect(parseAuthority('[::1]:443')).toEqual({ host: '::1', port: 443 });
+    expect(parseAuthority('[::ffff:10.0.0.1]:80')).toEqual({ host: '::ffff:10.0.0.1', port: 80 });
   });
 
-  it('returns null for malformed lines', () => {
-    expect(parseConnectTarget('GET / HTTP/1.1')).toBeNull();
-    expect(parseConnectTarget('CONNECT api.github.com HTTP/1.1')).toBeNull(); // no port
-    expect(parseConnectTarget('CONNECT api.github.com:abc HTTP/1.1')).toBeNull();
-    expect(parseConnectTarget('CONNECT api.github.com:99999 HTTP/1.1')).toBeNull(); // out-of-range
-    expect(parseConnectTarget('')).toBeNull();
+  it.each([
+    'example.com',
+    'example.com:',
+    'example.com:0',
+    'example.com:65536',
+    'example.com:44a',
+    '::1:443',
+    '[::1]443',
+    'user@example.com:443',
+    'example.com/x:443',
+    ':443',
+  ])('refuses %s', (raw) => {
+    expect(parseAuthority(raw)).toBeNull();
   });
 });
 
-describe('parseAllowlistEnv', () => {
-  it('splits + trims + filters', () => {
-    expect(parseAllowlistEnv(' a, b , ,c ')).toEqual(['a', 'b', 'c']);
-    expect(parseAllowlistEnv(undefined)).toEqual([]);
+describe('parseAbsoluteHttp', () => {
+  it('parses an absolute http URL into host, port and origin-form path', () => {
+    expect(parseAbsoluteHttp('http://Example.com/a/b?c=1')).toEqual({
+      host: 'example.com',
+      port: 80,
+      path: '/a/b?c=1',
+    });
+    expect(parseAbsoluteHttp('http://example.com:8080')).toEqual({
+      host: 'example.com',
+      port: 8080,
+      path: '/',
+    });
+  });
+
+  it.each(['/relative', 'https://example.com/', 'http://user:pw@example.com/', 'ftp://x/'])(
+    'refuses %s',
+    (raw) => {
+      expect(parseAbsoluteHttp(raw)).toBeNull();
+    },
+  );
+});
+
+describe('settings parsers', () => {
+  it('parsePortList', () => {
+    expect(parsePortList('443, 80,443')).toEqual([443, 80]);
+    expect(() => parsePortList('443,https')).toThrow(/not a port/);
+  });
+
+  it('parseHostList', () => {
+    expect(parseHostList(' Mirror.internal. ,,npm.corp ')).toEqual(['mirror.internal', 'npm.corp']);
+    expect(parseHostList(undefined)).toEqual([]);
   });
 });

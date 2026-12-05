@@ -14,6 +14,11 @@
       "types": "./dist/policy.d.ts",
       "import": "./dist/policy.js",
       "default": "./dist/policy.js"
+    },
+    "./egress": {
+      "types": "./dist/egress.d.ts",
+      "import": "./dist/egress.js",
+      "default": "./dist/egress.js"
     }
   },
   "scripts": {

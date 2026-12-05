@@ -22,9 +22,14 @@ export interface SandboxFactoryOpts {
   ociRuntime?: string;
   /** Docker CLI binary; supports `podman` for rootless setups. From RUNNER_DOCKER_BIN. */
   dockerBin?: string;
-  /** Docker network used when an egress allowlist is set. From RUNNER_EGRESS_NETWORK. */
+  /**
+   * Docker driver: egress through the runner egress proxy. From
+   * `sandboxEgressFromEnv` (RUNNER_SANDBOX_NETWORK, RUNNER_EGRESS_PROXY_*).
+   */
+  egressProxy?: { network: string; proxyUrl: string; secret: string };
+  /** Deprecated: network used when an egress allowlist is set. From RUNNER_EGRESS_NETWORK. */
   egressNetwork?: string;
-  /** IPv4 of the runner-dns resolver. From RUNNER_DNS_RESOLVER. */
+  /** Deprecated: `--dns` with `egressNetwork`. From RUNNER_DNS_RESOLVER. */
   dnsResolver?: string;
   /** Docker driver: operator resource ceilings (RUNNER_SANDBOX_MAX_*). */
   limits?: SandboxLimits;
@@ -167,6 +172,7 @@ export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver
         defaultImage: opts.defaultImage,
         ociRuntime: opts.ociRuntime,
         dockerBin: opts.dockerBin,
+        egressProxy: opts.egressProxy,
         egressNetwork: opts.egressNetwork,
         dnsResolver: opts.dnsResolver,
         limits: opts.limits,
