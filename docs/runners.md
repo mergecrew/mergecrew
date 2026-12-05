@@ -37,7 +37,7 @@ Each sandbox:
 - runs as a non-root user, with a read-only root filesystem, no Linux capabilities and `no-new-privileges`;
 - sees the run's checkout at `/workspace` (its `.git` directory read-only) and the project's cache directories, nothing else from the host;
 - gets CPU, memory, process and disk limits;
-- has **no network** unless the project declares an egress allowlist and the operator has set up an egress network (below);
+- has **no network** of its own: with the egress proxy set up, it reaches its stack's package registries and the hosts the project allows, through the proxy only (below);
 - starts with a minimal environment. None of the runner's own secrets reach it.
 
 The workspace lives for the whole run, so later steps see earlier steps' work. It is deleted when the run ends.
@@ -53,21 +53,76 @@ Both read the same sandbox settings as the runner, so set them once in `.env` an
 
 ### Network egress
 
-By default a sandbox runs with `--network none`. A project that needs outbound access (package registries, for example) lists hosts in `mergecrew.yaml`:
+Build and test commands often need a package registry (`npm ci`, `pip install`, `go mod download`). Sandboxes never get a direct route out. When the operator runs the **egress proxy**, a sandbox joins an internal Docker network whose only way out is that proxy, and its commands reach just the hosts its project allows. Without the proxy, every sandbox runs with `--network none`.
+
+**What a project may reach.** By default, the package registries for the stack detected in the repository:
+
+| Stack                | Hosts                                                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Node (npm, pnpm)     | `registry.npmjs.org`                                                                                                          |
+| Node (yarn)          | also `registry.yarnpkg.com`, `repo.yarnpkg.com`                                                                               |
+| Python               | `pypi.org`, `files.pythonhosted.org`                                                                                          |
+| Go                   | `proxy.golang.org`, `sum.golang.org`                                                                                          |
+| Rust                 | `index.crates.io`, `static.crates.io`                                                                                         |
+| Ruby                 | `rubygems.org`, `index.rubygems.org`                                                                                          |
+| Java (Maven, Gradle) | `repo.maven.apache.org`, `repo1.maven.org`, `plugins.gradle.org`, `services.gradle.org` (Gradle: also `downloads.gradle.org`) |
+| PHP                  | `repo.packagist.org`                                                                                                          |
+| .NET                 | `api.nuget.org`                                                                                                               |
+
+A project adds hosts, or turns the registries off, in `mergecrew.yaml`:
 
 ```yaml
 runner:
   egress:
-    allow: [registry.npmjs.org, '*.pypi.org', files.pythonhosted.org]
+    allow: [api.github.com, '*.githubusercontent.com'] # added to the registries
+    registries: true # default; false = only the hosts in `allow`
 ```
 
-The agents' own HTTP tools check this list on every request. To enforce it for build commands too, the operator sets up an egress network:
+`*.example.com` matches subdomains, not `example.com` itself. With `registries: false` and an empty `allow`, the sandbox stays on `--network none`. The agents' own HTTP tools check `allow` on every request too.
 
-1. Run `sudo bash scripts/provision-egress-network.sh` on the host. It creates the `mergecrew-egress` Docker network and an nftables ruleset that drops outbound traffic except to the addresses in its allowlist set. You keep that set in sync with your projects' lists.
-2. Optionally uncomment the `runner-dns` service and the `egress` network in `docker-compose.prod.yml`. `runner-dns` answers only for hostnames in `RUNNER_DNS_ALLOWLIST` and returns NXDOMAIN for the rest.
-3. Set `RUNNER_EGRESS_NETWORK=mergecrew-egress` (and `RUNNER_DNS_RESOLVER=<runner-dns container IP>`) in `.env`, then redeploy.
+**How it is enforced.**
 
-Projects with an allowlist then join that network; the others stay on `--network none`. If a project has an allowlist but `RUNNER_EGRESS_NETWORK` is unset, its sandboxes get no network and the runner logs a warning. The allowlists in the ruleset and in `runner-dns` cover the whole host, not one project.
+- Sandboxes with egress join `mergecrew-sandbox`, a Docker network created with `internal: true`: no route off the host and no external DNS. Docker manages it; there are no host firewall rules to write. The proxy is the only other container on it.
+- Each command in the sandbox gets `HTTPS_PROXY` / `HTTP_PROXY` (and the npm, yarn and Node variants) pointing at the proxy, with a credential that lists the project's hosts, names the run and step, and expires shortly after the command's timeout. The runner signs it with `RUNNER_EGRESS_PROXY_SECRET`; the proxy checks the signature, so it needs no database and keeps no per-project state.
+- The proxy allows ports 443 and 80, and only hosts in the credential. It refuses any host that resolves to a private, loopback, link-local, CGNAT, multicast or cloud metadata address (IPv4 and IPv6), and connects to the address it checked.
+- HTTPS is tunnelled, not decrypted: the proxy sees the host name, never the traffic.
+
+npm, pnpm, yarn, pip, uv, poetry, git, Go, Cargo, Bundler and Composer pick the proxy up from the environment. Maven and Gradle don't read these variables, and the JDK won't send proxy credentials for HTTPS by default, so Java builds need their own proxy settings or a pre-warmed cache.
+
+**Set it up (docker-compose.prod.yml).** The `runner-egress-proxy` service and the `mergecrew-sandbox` network are already in the file. Add one secret to `.env` and redeploy:
+
+```sh
+RUNNER_EGRESS_PROXY_SECRET=<openssl rand -hex 32>
+```
+
+The runner logs `sandbox egress: through the egress proxy` at startup. With the secret unset, the proxy refuses every request and the runner keeps sandboxes offline.
+
+| Variable                            | Service      | Default                           | Notes                                                                                                                     |
+| ----------------------------------- | ------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `RUNNER_EGRESS_PROXY_SECRET`        | runner proxy | unset (no egress)                 | Same value for both; at least 32 characters.                                                                              |
+| `RUNNER_SANDBOX_NETWORK`            | runner       | `mergecrew-sandbox` in compose    | The internal network. Must be created with `internal: true`.                                                              |
+| `RUNNER_EGRESS_PROXY_URL`           | runner       | `http://runner-egress-proxy:3128` | The proxy as sandboxes reach it on that network.                                                                          |
+| `RUNNER_EGRESS_PROXY_ALLOWED_PORTS` | proxy        | `443,80`                          | Destination ports.                                                                                                        |
+| `RUNNER_EGRESS_PROXY_PRIVATE_HOSTS` | proxy        | none                              | Host names that may resolve to private addresses, such as an internal registry mirror. Projects still have to allow them. |
+
+**Check it on the server.**
+
+```sh
+docker logs mergecrew-runner 2>&1 | grep 'sandbox egress'
+docker network inspect mergecrew-sandbox --format '{{.Internal}}'   # true
+docker logs -f mergecrew-runner-egress-proxy                        # one JSON line per decision
+```
+
+Run a project's install step (or any run of a Node project) and look for `"event":"egress.allowed"` with its host, run and step. A refused request logs `"event":"egress.denied"` with a `reason`: `host` (not allowed for the project), `port`, a kind of address such as `private` or `metadata`, or a credential problem (`auth_missing`, `bad_signature`, `expired`). The proxy log is the audit trail for sandbox egress; the run page's Network section shows the agents' own HTTP tool requests.
+
+**Limits.**
+
+- Sandboxes on the network can reach each other's open ports. They only listen while a command runs (a test server, for example), but if you host organizations that must not see each other at all, keep in mind that this is one shared network.
+- A host you allow can be used to send data out (publishing a package, for example). Allow what builds need, nothing more.
+- Without TLS interception the proxy can't stop a client that asks for an allowed name and then talks to another site behind the same CDN.
+- Bring-your-own runners, and the `kubernetes` and `fargate` drivers, don't use the proxy: k8s and Fargate filter by network policy and security group, and a bring-your-own runner's sandboxes have no network.
+
+**Upgrading from `RUNNER_EGRESS_NETWORK`.** Earlier releases documented an nftables script for a host-managed egress network. It is gone: its `forward` policy dropped traffic for every container on the host. `RUNNER_EGRESS_NETWORK` (and `RUNNER_DNS_RESOLVER`) still work and log a deprecation warning, and are ignored once the proxy is configured. To move over, set `RUNNER_EGRESS_PROXY_SECRET`, unset `RUNNER_EGRESS_NETWORK`, redeploy, then undo the script: `sudo nft delete table inet mergecrew`, delete `/etc/nftables.d/mergecrew-egress.conf` and its `include` line in `/etc/sysconfig/nftables.conf`, and `docker network rm mergecrew-egress`.
 
 ## Bring your own runner
 

@@ -55,6 +55,30 @@ services:
     volumes:
       - localstack_data:/var/lib/localstack
 
+  # Optional: sandbox egress for the runner's docker sandboxes
+  # (docs/development.md#sandbox-egress). Start with
+  # `docker compose --profile egress up -d` and set the same
+  # RUNNER_EGRESS_PROXY_SECRET plus RUNNER_SANDBOX_NETWORK=mergecrew-sandbox
+  # in .env for the runner.
+  runner-egress-proxy:
+    profiles: [egress]
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.runner-egress-proxy
+    image: mergecrew/runner-egress-proxy:dev
+    container_name: mergecrew-runner-egress-proxy
+    environment:
+      RUNNER_EGRESS_PROXY_SECRET: ${RUNNER_EGRESS_PROXY_SECRET:-}
+    networks: [sandbox, egress]
+
+networks:
+  # Internal: no route off the host. Sandboxes reach the outside only
+  # through runner-egress-proxy.
+  sandbox:
+    name: mergecrew-sandbox
+    internal: true
+  egress:
+
 volumes:
   postgresql_data:
   redis_data:

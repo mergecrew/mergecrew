@@ -230,7 +230,7 @@ type Service = {
 };
 const DOC = parse(readFileSync(COMPOSE, 'utf8'), { merge: true }) as {
   services: Record<string, Service>;
-  networks: Record<string, { internal?: boolean } | null>;
+  networks: Record<string, { internal?: boolean; name?: string } | null>;
   'x-env-sandbox-policy': Record<string, string | null>;
 };
 const SERVICES = DOC.services;
@@ -288,6 +288,22 @@ describe('Docker API wiring (docker-compose.prod.yml)', () => {
     );
   });
 
+  it('sandboxes with egress share an internal network with the egress proxy only', () => {
+    const shared = DOC['x-env-sandbox-policy'];
+    expect(DOC.networks.sandbox).toEqual({ name: shared.RUNNER_SANDBOX_NETWORK, internal: true });
+    expect(members('sandbox')).toEqual(['runner-egress-proxy']);
+    // The proxy's way out is its own network: not the one the api,
+    // database and Redis clients are on.
+    expect(members('egress')).toEqual(['runner-egress-proxy']);
+    expect(DOC.networks.egress?.internal).toBeFalsy();
+    expect(SERVICES['runner-egress-proxy']!.networks).toEqual(['sandbox', 'egress']);
+    // Same secret on both sides.
+    expect(SERVICES.runner!.environment).toHaveProperty('RUNNER_EGRESS_PROXY_SECRET');
+    expect(SERVICES['runner-egress-proxy']!.environment).toHaveProperty(
+      'RUNNER_EGRESS_PROXY_SECRET',
+    );
+  });
+
   it('the runner and docker-policy read the same sandbox settings', () => {
     const shared = DOC['x-env-sandbox-policy'];
     expect(Object.keys(shared).sort()).toEqual(
@@ -300,6 +316,7 @@ describe('Docker API wiring (docker-compose.prod.yml)', () => {
         'RUNNER_SANDBOX_MAX_CPU',
         'RUNNER_SANDBOX_MAX_MEMORY',
         'RUNNER_SANDBOX_MAX_PIDS',
+        'RUNNER_SANDBOX_NETWORK',
         'RUNNER_WORKSPACE_ROOT',
       ].sort(),
     );

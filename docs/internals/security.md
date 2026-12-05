@@ -116,7 +116,7 @@ sequenceDiagram
     R->>O: orchestrator.step-reply
 ```
 
-**One container per step.** On the built-in runner, `RUNNER_SANDBOX` defaults to `docker` ([`packages/sandbox-driver/src/docker-driver.ts`](../../packages/sandbox-driver/src/docker-driver.ts)). Each sandbox runs as the runner's own non-root uid with a read-only root filesystem, `--cap-drop ALL`, `no-new-privileges`, CPU, memory, pids and open-file limits, and `--network none` unless the project declares an egress allowlist. The run's workspace is mounted at `/workspace` with its `.git` directory read-only, and caches are kept per org and project. The `process` driver, which runs commands inside the runner, is for local development and is refused in production.
+**One container per step.** On the built-in runner, `RUNNER_SANDBOX` defaults to `docker` ([`packages/sandbox-driver/src/docker-driver.ts`](../../packages/sandbox-driver/src/docker-driver.ts)). Each sandbox runs as the runner's own non-root uid with a read-only root filesystem, `--cap-drop ALL`, `no-new-privileges`, CPU, memory, pids and open-file limits, and `--network none` unless the operator runs the egress proxy (below). The run's workspace is mounted at `/workspace` with its `.git` directory read-only, and caches are kept per org and project. The `process` driver, which runs commands inside the runner, is for local development and is refused in production.
 
 **No Docker socket in the runner.** The runner reaches Docker through two proxies on internal networks:
 
@@ -147,7 +147,7 @@ The API reads the step on every call, so the credential stops working as soon as
 
 ### Network egress
 
-- **Sandboxes** have no network by default. When a project lists hosts in `runner.egress.allow` and the operator has set up an egress network, the sandbox joins it; its firewall drops traffic outside the list, and the optional DNS resolver ([`apps/runner-dns`](../../apps/runner-dns/)) only answers listed names.
+- **Sandboxes** never get a route out. With the egress proxy configured, a sandbox that needs egress joins an `internal` Docker network whose only other member is [`apps/runner-egress-proxy`](../../apps/runner-egress-proxy/). Each command gets a credential, HMAC-signed by the runner and valid shortly past the command's timeout, that lists the hosts it may reach: the stack's package registries plus `runner.egress.allow` ([`egress.ts`](../../packages/sandbox-driver/src/egress.ts)). The proxy checks the signature, the port and the host, refuses hosts that resolve to private, loopback, link-local, CGNAT or metadata addresses, connects to the address it checked, and logs every decision. It doesn't decrypt TLS. Without the proxy, sandboxes run with `--network none`. See [Runners](../runners.md#network-egress).
 - **HTTP skills** (`web.*` fetchers and custom HTTP skills) check the project's allowlist before every request ([`packages/skills/src/egress-policy.ts`](../../packages/skills/src/egress-policy.ts)). With no allowlist they may reach public hosts. Private, loopback, link-local and cloud-metadata addresses are always refused, after DNS resolution, and the request connects to the address that was checked, so DNS rebinding can't redirect it ([`packages/net`](../../packages/net/)).
 
 ## Encryption at rest

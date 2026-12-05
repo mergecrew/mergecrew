@@ -15,6 +15,7 @@
 # MERGECREW_DEV_AUTO_LOGIN must be off.
 # DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
 # MERGECREW_STEP_CREDENTIAL_KEY signs the runner's per-step credentials.
+# RUNNER_EGRESS_PROXY_SECRET, when set, must be 32+ characters.
 #
 # See infra/sql/README.md and docs/self-hosting.md#deploy-on-a-single-host.
 
@@ -113,6 +114,20 @@ case "${sandbox_mode:-docker}" in
     ;;
   *) err "RUNNER_SANDBOX must be unset, docker, kubernetes or fargate; got '$sandbox_mode'." ;;
 esac
+
+# Sandbox egress proxy (optional): one secret shared by the runner and
+# runner-egress-proxy. Unset leaves sandboxes with no network.
+egress_key="$(env_value RUNNER_EGRESS_PROXY_SECRET)"
+if [ -z "$egress_key" ]; then
+  echo "NOTE: RUNNER_EGRESS_PROXY_SECRET is not set: build sandboxes have no network, so installs and tests that download packages fail. See docs/runners.md#network-egress." >&2
+elif [ "${#egress_key}" -lt 32 ]; then
+  err "RUNNER_EGRESS_PROXY_SECRET is shorter than 32 characters. Generate one with: openssl rand -hex 32"
+elif [ "$egress_key" = "$skill_key" ] || [ "$egress_key" = "$step_key" ]; then
+  err "RUNNER_EGRESS_PROXY_SECRET must differ from SKILL_SIGNING_KEY and MERGECREW_STEP_CREDENTIAL_KEY."
+fi
+if [ -n "$(env_value RUNNER_EGRESS_NETWORK)" ]; then
+  echo "WARNING: RUNNER_EGRESS_NETWORK is deprecated; set RUNNER_EGRESS_PROXY_SECRET instead (docs/runners.md#network-egress)." >&2
+fi
 
 # Slim runner image (no build toolchain): only valid with a container
 # sandbox driver (above).
