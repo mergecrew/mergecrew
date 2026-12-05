@@ -53,6 +53,8 @@ export {
   type EnsureDemoOrgOptions,
 } from './demo-org-seed.js';
 export { Prisma } from '@prisma/client';
+export { QUEUED_TASK_ORDER } from './task-order.js';
+export { withoutNul } from './json-safe.js';
 export type {
   User,
   Organization,

@@ -24,6 +24,7 @@ import { MarkdownLite } from '@/components/markdown-lite';
 import { ChangesetStatusChip, changesetTitle } from '@/components/changeset-list';
 import { prLinkFor, safeVcsUrl } from '@/lib/pr-links';
 import { formatUsd, plural, prFileUrl, statusView } from '@/lib/changeset-view';
+import { canRollBack } from '@/lib/digest-actions';
 import { RollbackButton } from './rollback-button';
 
 interface BlastRadiusReason {
@@ -330,7 +331,7 @@ export default async function ChangesetDetail({
     { session },
   );
   const isAdmin = await hasRole(slug, session, 'admin');
-  const canRollback = isAdmin && cs.status === 'promoted' && cs.prNumber && !cs.revertPrNumber;
+  const canRollback = isAdmin && canRollBack(cs);
   // Only https links on the VCS host are rendered (never a raw stored string).
   const pr = prLinkFor(cs.prUrl, cs.prNumber);
   const revertPr = prLinkFor(cs.revertPrUrl, cs.revertPrNumber);

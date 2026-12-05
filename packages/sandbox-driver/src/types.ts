@@ -8,7 +8,7 @@
  * `docker` (per-run container). Later drivers (k8s, fargate, firecracker)
  * plug in at this seam without touching the supervisor or the skill API.
  *
- * See docs/02-architecture/13-runner-isolation.md § 7.
+ * See docs/internals/security.md#runner-isolation.
  */
 export interface SandboxResources {
   /** Logical CPUs. ProcessDriver records but does not enforce. */

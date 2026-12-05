@@ -4,11 +4,15 @@ import type { RawGitHubIssue } from '@mergecrew/adapters-tracker';
 import {
   HELD_LABEL_STATES,
   INTENT_STATUS_CANCELLED,
+  INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
   issueDependencies,
+  issueQueueRank,
   issueQueueVerdict,
   issueSourceKey,
   issueTaskBody,
+  isQueuedBacklogFiling,
+  parseIssueSourceKey,
   planIssueTask,
   type ExistingIssueTask,
   type GitHubActor,
@@ -52,6 +56,9 @@ const SYNC_ACTIONS = new Set([
   // Assigning an issue claims it; unassigning releases it.
   'assigned',
   'unassigned',
+  // The milestone can set the task's place in the run order.
+  'milestoned',
+  'demilestoned',
 ]);
 
 // ─── Task store ─────────────────────────────────────────────────────────
@@ -63,6 +70,8 @@ export interface NewIssueTask {
   body: string;
   issueUrl: string | null;
   issueNumber: number;
+  /** Run-order rank (`issueQueueRank`); null runs after ranked tasks. */
+  queueRank?: number | null;
 }
 
 /** The task-row operations the sync needs; Prisma in production, in-memory in tests. */
@@ -71,10 +80,26 @@ export interface IssueTaskStore {
   listForIssue(projectId: string, sourceKey: string): Promise<ExistingIssueTask[]>;
   /** Insert a queued task. `false` when one is already queued (unique index). */
   create(task: NewIssueTask): Promise<boolean>;
-  /** Refresh a task's body, only while it is still queued. */
-  updateBody(id: string, body: string, issueUrl: string | null): Promise<void>;
+  /** Refresh a task's body and run-order rank, only while it is still queued. */
+  updateBody(
+    id: string,
+    body: string,
+    issueUrl: string | null,
+    queueRank?: number | null,
+  ): Promise<void>;
   /** Cancel tasks that are still queued. */
   cancel(ids: string[], reason: string): Promise<void>;
+  /**
+   * Whether a backlog-mode run of this project filed issue `number` of
+   * `repoFullName` with the approval label (`queueBacklogIssues`), from
+   * the project's recorded `tracker.create_issue` calls. Omitted: never.
+   */
+  filedByBacklogRun?(args: {
+    projectId: string;
+    repoFullName: string;
+    number: number;
+    approvalLabel: string;
+  }): Promise<boolean>;
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -97,6 +122,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
             cancelReason: true,
             createdAt: true,
             issueLabelState: true,
+            queueRank: true,
             pickedUpRun: { select: { status: true } },
           },
         }),
@@ -109,6 +135,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         createdAt: r.createdAt,
         runActive: r.pickedUpRun ? !TERMINAL_STATUSES.includes(r.pickedUpRun.status) : false,
         issueLabelState: r.issueLabelState,
+        queueRank: r.queueRank,
       }));
     },
     async create(task) {
@@ -123,6 +150,7 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
               sourceKey: task.sourceKey,
               issueUrl: task.issueUrl,
               issueNumber: task.issueNumber,
+              queueRank: task.queueRank ?? null,
             },
           }),
         );
@@ -132,11 +160,15 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
         throw err;
       }
     },
-    async updateBody(id, body, issueUrl) {
+    async updateBody(id, body, issueUrl, queueRank) {
       await withTenant(organizationId, (tx) =>
         tx.intentInboxItem.updateMany({
           where: { id, status: INTENT_STATUS_QUEUED },
-          data: { body, ...(issueUrl ? { issueUrl } : {}) },
+          data: {
+            body,
+            ...(issueUrl ? { issueUrl } : {}),
+            ...(queueRank !== undefined ? { queueRank } : {}),
+          },
         }),
       );
     },
@@ -147,6 +179,21 @@ export function prismaIssueTaskStore(organizationId: string): IssueTaskStore {
           data: { status: INTENT_STATUS_CANCELLED, cancelReason: reason },
         }),
       );
+    },
+    async filedByBacklogRun(args) {
+      const rows = await withTenant(organizationId, (tx) =>
+        tx.toolCall.findMany({
+          where: {
+            skillName: 'tracker.create_issue',
+            isError: false,
+            output: { path: ['output', 'id'], equals: String(args.number) },
+            step: { workflowRun: { dailyRun: { projectId: args.projectId } } },
+          },
+          select: { output: true },
+          take: 5,
+        }),
+      );
+      return rows.some((r) => isQueuedBacklogFiling(r.output, args));
     },
   };
 }
@@ -189,13 +236,25 @@ export async function syncIssue(args: {
           return open;
         }
       : undefined;
+  const filedByBacklogRun =
+    target.settings.queueBacklogIssues && store.filedByBacklogRun
+      ? () =>
+          store.filedByBacklogRun!({
+            projectId: target.projectId,
+            repoFullName: target.repoFullName,
+            number: issue.number,
+            approvalLabel: target.settings.approvalLabel,
+          })
+      : undefined;
   const verdict = await issueQueueVerdict(gate, issue, target.settings, {
     labeledBy: args.labeledBy,
     heldHere,
     openDependencies,
+    filedByBacklogRun,
   });
   const body = issueTaskBody(issue, { budgetProfiles: target.budgetProfiles ?? [] });
-  const action = planIssueTask({ verdict, existing, body, trigger });
+  const queueRank = issueQueueRank(issue, target.settings.priorityOrder ?? []);
+  const action = planIssueTask({ verdict, existing, body, trigger, queueRank });
   switch (action.kind) {
     case 'create': {
       const created = await store.create({
@@ -205,11 +264,12 @@ export async function syncIssue(args: {
         body,
         issueUrl: issue.html_url ?? null,
         issueNumber: issue.number,
+        queueRank,
       });
       return created ? action : { kind: 'none', reason: 'up_to_date' };
     }
     case 'update_body':
-      await store.updateBody(action.id, body, issue.html_url ?? null);
+      await store.updateBody(action.id, body, issue.html_url ?? null, queueRank);
       return action;
     case 'cancel':
       await store.cancel(action.ids, action.reason);
@@ -257,6 +317,8 @@ export interface IssueSyncDeps {
   loadTargets?: (payload: IssuesWebhookPayload) => Promise<IssueSyncTarget[]>;
   clientFor?: (target: IssueSyncTarget) => Promise<IssueSyncClient | null>;
   storeFor?: (organizationId: string) => IssueTaskStore;
+  /** Issue tasks finished with a pull request (`prismaMergeCandidates`). */
+  mergeCandidatesFor?: (target: IssueSyncTarget) => Promise<MergeCandidate[]>;
 }
 
 /** The GitHub calls the sync makes. `GitHubIssuesProvider` implements it. */
@@ -266,6 +328,118 @@ export interface IssueSyncClient {
   listIssuesUpdatedSince(since: Date, perPage?: number): Promise<RawGitHubIssue[]>;
   /** Every open issue; without it, waiting issues are only re-checked when they change. */
   listOpenIssuesRaw?(maxPages?: number): Promise<{ issues: RawGitHubIssue[]; complete: boolean }>;
+  /** When pull request `n` was merged, or null (open, closed unmerged, gone). */
+  pullRequestMergedAt?(n: number): Promise<string | null>;
+  /** Close an open issue as completed, with a comment. */
+  closeIssueAsCompleted?(n: number, comment: string): Promise<void>;
+}
+
+// ─── Issues of merged pull requests ─────────────────────────────────────
+
+/** A task a run of this project picked up from an issue, and the pull request that run opened. */
+export interface MergeCandidate {
+  issueNumber: number;
+  prNumber: number;
+}
+
+/** How far back picked-up issue tasks are checked for a merged pull request. */
+export const MERGE_CHECK_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** Pull requests one pass checks at most (one GitHub call each). */
+export const MERGE_CHECK_MAX = 10;
+
+const PR_URL_RE = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
+
+/**
+ * Picked-up issue tasks of the last 30 days whose run opened a pull
+ * request on the project's repo: the issue number and the PR number.
+ */
+export async function prismaMergeCandidates(
+  target: IssueSyncTarget,
+  now = new Date(),
+): Promise<MergeCandidate[]> {
+  const rows = await withTenant(target.organizationId, (tx) =>
+    tx.intentInboxItem.findMany({
+      where: {
+        projectId: target.projectId,
+        status: INTENT_STATUS_PICKED_UP,
+        issueNumber: { not: null },
+        sourceKey: { startsWith: 'github:issue:' },
+        createdAt: { gte: new Date(now.getTime() - MERGE_CHECK_WINDOW_MS) },
+        pickedUpRunId: { not: null },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      select: {
+        sourceKey: true,
+        issueNumber: true,
+        pickedUpRun: {
+          select: { changesets: { where: { prUrl: { not: null } }, select: { prUrl: true } } },
+        },
+      },
+    }),
+  );
+  const repo = target.repoFullName.trim().toLowerCase();
+  const out: MergeCandidate[] = [];
+  for (const r of rows) {
+    const key = parseIssueSourceKey(r.sourceKey);
+    if (!key || key.repoFullName.toLowerCase() !== repo || !r.issueNumber) continue;
+    for (const c of r.pickedUpRun?.changesets ?? []) {
+      const m = PR_URL_RE.exec(c.prUrl ?? '');
+      if (m && m[1]!.toLowerCase() === repo)
+        out.push({ issueNumber: r.issueNumber, prNumber: Number(m[2]) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Close the open issues whose task a run of this project finished with a
+ * pull request that has since merged. GitHub's own "Closes #n" doesn't
+ * fire for every merge (not for one made by a GitHub Actions workflow's
+ * token, for example), and an issue left open would hold back every
+ * issue that depends on it. Only issues still open are checked, at most
+ * `MERGE_CHECK_MAX` pull requests per pass.
+ */
+export async function closeIssuesOfMergedPrs(args: {
+  target: IssueSyncTarget;
+  client: IssueSyncClient;
+  openNumbers: Set<number>;
+  candidates: MergeCandidate[];
+  logger?: Logger;
+}): Promise<number[]> {
+  const { client, openNumbers } = args;
+  if (!client.pullRequestMergedAt || !client.closeIssueAsCompleted) return [];
+  const byPr = new Map<number, number[]>();
+  for (const c of args.candidates) {
+    if (!openNumbers.has(c.issueNumber)) continue;
+    const list = byPr.get(c.prNumber) ?? [];
+    if (!list.includes(c.issueNumber)) list.push(c.issueNumber);
+    byPr.set(c.prNumber, list);
+  }
+  const closed: number[] = [];
+  let checked = 0;
+  for (const [pr, issues] of byPr) {
+    if (checked >= MERGE_CHECK_MAX) break;
+    checked++;
+    const mergedAt = await client.pullRequestMergedAt(pr);
+    if (!mergedAt) continue;
+    for (const n of issues) {
+      if (closed.includes(n)) continue;
+      await client.closeIssueAsCompleted(
+        n,
+        `Closed by #${pr}, which merged. mergecrew closes the issue a run worked on once its pull request merges.`,
+      );
+      closed.push(n);
+      openNumbers.delete(n);
+    }
+  }
+  if (closed.length > 0) {
+    args.logger?.info(
+      { projectId: args.target.projectId, closed },
+      'issue sync: closed issues of merged pull requests',
+    );
+  }
+  return closed;
 }
 
 function labelNames(issue: RawGitHubIssue | undefined): string[] {
@@ -312,18 +486,53 @@ export async function sweepOpenIssues(args: {
   client: IssueSyncClient;
   store: IssueTaskStore;
   skip?: Set<number>;
-}): Promise<{ created: number; cancelled: number } | null> {
+  /**
+   * Issue tasks this project's runs finished with a pull request: their
+   * issues are closed first when the PR merged, so the issues waiting on
+   * them are released in the same pass. Omitted: not checked.
+   */
+  mergeCandidates?: () => Promise<MergeCandidate[]>;
+  /**
+   * Issues just read as closed or deleted (the webhook's own issue, or the
+   * closed issues the reconcile pass read). GitHub's open-issue list can
+   * still show an issue for a moment after it closes; these count as
+   * closed regardless, so their dependents aren't held again.
+   */
+  knownClosed?: Set<number>;
+  logger?: Logger;
+}): Promise<{ created: number; cancelled: number; reranked: number; closed: number } | null> {
   const { target, client, store } = args;
   if (!client.listOpenIssuesRaw) return null;
   const { issues, complete } = await client.listOpenIssuesRaw();
   const numbers = new Set(issues.map((i) => i.number));
+  for (const n of args.knownClosed ?? []) numbers.delete(n);
+  // Best-effort: a failure here (GitHub or the database) must not stop the sweep.
+  let closed: number[] = [];
+  if (args.mergeCandidates) {
+    try {
+      closed = await closeIssuesOfMergedPrs({
+        target,
+        client,
+        openNumbers: numbers,
+        candidates: await args.mergeCandidates(),
+        logger: args.logger,
+      });
+    } catch (err) {
+      args.logger?.warn(
+        { projectId: target.projectId, err: (err as Error)?.message ?? String(err) },
+        'issue sync: could not check merged pull requests',
+      );
+    }
+  }
   const isOpen = openLookup(client, { numbers, complete });
   const approval = target.settings.approvalLabel.toLowerCase();
-  const out = { created: 0, cancelled: 0 };
+  const out = { created: 0, cancelled: 0, reranked: 0, closed: closed.length };
   let checked = 0;
   // Oldest first, so a planned sequence is queued in order.
   const approved = issues
-    .filter((i) => !args.skip?.has(i.number) && labelNames(i).includes(approval))
+    .filter(
+      (i) => numbers.has(i.number) && !args.skip?.has(i.number) && labelNames(i).includes(approval),
+    )
     .sort((a, b) => a.number - b.number);
   for (const issue of approved) {
     if (checked >= SWEEP_MAX) break;
@@ -339,6 +548,17 @@ export async function sweepOpenIssues(args: {
       issueSourceKey(target.repoFullName, issue.number),
     );
     const queued = rows.some((r) => r.status === INTENT_STATUS_QUEUED);
+    // A queued task out of place in the run order (the priority order or
+    // the issue's milestone changed): fix its rank. No GitHub calls.
+    if (queued && !waiting) {
+      const rank = issueQueueRank(issue, target.settings.priorityOrder ?? []);
+      for (const r of rows) {
+        if (r.status === INTENT_STATUS_QUEUED && (r.queueRank ?? null) !== rank) {
+          await store.updateBody(r.id, r.body, issue.html_url ?? null, rank);
+          out.reranked++;
+        }
+      }
+    }
     // Worth a sync: queued but waiting again, or ready and the sync would
     // create a task (never had one, or the sync itself cancelled it).
     const due = waiting
@@ -396,7 +616,16 @@ export async function handleIssuesWebhook(
     // queued; a budget profile's label changes its task's tag.
     const eventLabel = (p.label?.name ?? '').toLowerCase();
     const profileLabel = (target.budgetProfiles ?? []).some((b) => b.toLowerCase() === eventLabel);
-    if (labelEvent && eventLabel !== approval && eventLabel !== inProgress && !profileLabel)
+    const priorityLabel = (target.settings.priorityOrder ?? []).some(
+      (e) => e.toLowerCase() === eventLabel,
+    );
+    if (
+      labelEvent &&
+      eventLabel !== approval &&
+      eventLabel !== inProgress &&
+      !profileLabel &&
+      !priorityLabel
+    )
       continue;
     // Closing or reopening an issue can release or hold the issues that depend on it.
     const sweep = action === 'closed' || action === 'reopened' || action === 'deleted';
@@ -458,7 +687,13 @@ export async function handleIssuesWebhook(
       isOpen: openLookup(client),
     });
     const swept = sweep
-      ? await sweepOpenIssues({ target, client, store, skip: new Set([number]) })
+      ? await sweepOpenIssues({
+          target,
+          client,
+          store,
+          skip: new Set([number]),
+          knownClosed: issue.state === 'open' ? undefined : new Set([number]),
+        })
       : null;
     deps.logger.info(
       {
@@ -485,6 +720,8 @@ export interface ReconcileResult {
   created: number;
   updated: number;
   cancelled: number;
+  /** Issues closed because the pull request a run opened for them merged. */
+  closed?: number;
   /** Where the next pass should start. */
   nextSince: Date;
 }
@@ -533,10 +770,15 @@ export async function reconcileProjectIssues(args: {
     client,
     store,
     skip: new Set(issues.filter((i) => i.state === 'open').map((i) => i.number)),
+    knownClosed: new Set(issues.filter((i) => i.state !== 'open').map((i) => i.number)),
+    mergeCandidates: () => (deps.mergeCandidatesFor ?? prismaMergeCandidates)(target),
+    logger: deps.logger,
   });
   if (swept) {
+    out.closed = swept.closed;
     out.created += swept.created;
     out.cancelled += swept.cancelled;
+    out.updated += swept.reranked;
   }
   if (issues.length >= RECONCILE_PAGE) {
     const last = issues[issues.length - 1]?.updated_at;
@@ -586,7 +828,7 @@ export async function runReconcileJob(
     'EX',
     CURSOR_TTL_S,
   );
-  if (result.created || result.updated || result.cancelled) {
+  if (result.created || result.updated || result.cancelled || result.closed) {
     deps.logger.info(
       { projectId, ...result, nextSince: result.nextSince.toISOString() },
       'issue sync: reconciled',

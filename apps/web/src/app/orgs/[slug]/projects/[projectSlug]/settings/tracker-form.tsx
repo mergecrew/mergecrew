@@ -45,8 +45,14 @@ export function TrackerForm({
   const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
   const [inProgressLabel, setInProgressLabel] = useState(String(initial?.config?.inProgressLabel ?? ''));
   const [autoQueue, setAutoQueue] = useState(initial?.config?.autoQueueMaintainerIssues === true);
+  const [queueBacklog, setQueueBacklog] = useState(initial?.config?.queueBacklogIssues === true);
   const [maxIssues, setMaxIssues] = useState(
     initial?.config?.maxIssuesPerRun == null ? '' : String(initial.config.maxIssuesPerRun),
+  );
+  const [priorityOrder, setPriorityOrder] = useState(
+    Array.isArray(initial?.config?.priorityOrder)
+      ? (initial.config.priorityOrder as string[]).join('\n')
+      : '',
   );
   const [token, setToken] = useState('');
   const [testResult, setTestResult] = useState<
@@ -67,7 +73,12 @@ export function TrackerForm({
             proposedLabel: proposedLabel.trim(),
             inProgressLabel: inProgressLabel.trim(),
             autoQueueMaintainerIssues: autoQueue,
+            queueBacklogIssues: queueBacklog,
             maxIssuesPerRun: maxIssues.trim() === '' ? null : Number(maxIssues),
+            priorityOrder: priorityOrder
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean),
           }
         : { ...(teamId ? { teamId } : {}) };
       await upsertTrackerAction(slug, projectSlug, {
@@ -253,8 +264,43 @@ export function TrackerForm({
             />
             <span className="mt-1 block text-xs text-muted">
               Agents file follow-ups as issues instead of editing backlog files. A run stops filing
-              after this many, and an issue whose title matches an open issue isn&apos;t filed. 0 turns
-              filing off.
+              after this many, and an issue whose title matches an open issue isn&apos;t filed. 0
+              turns filing off. When nothing is queued, a run on a project with earlier runs writes
+              the backlog instead of code: it files up to this many well-scoped issues and stops.
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={queueBacklog}
+              onChange={(e) => setQueueBacklog(e.target.checked)}
+            />
+            <span>
+              <span className="block text-ink-2">Queue the issues backlog runs file</span>
+              <span className="block text-xs text-muted">
+                Off by default: issues a backlog run files get the proposed label and wait for a
+                maintainer. When on, they also get the approval label and are queued (this repo and
+                project only; &quot;Depends on&quot; lines and the priority order still apply).{' '}
+                <strong>This lets the agents feed their own queue</strong>: later runs work on
+                issues no person reviewed.
+              </span>
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">Priority order</span>
+            <textarea
+              rows={5}
+              className={`${INPUT_CLASS} font-mono`}
+              placeholder={'Mobile web\nPhone performance\nbug'}
+              value={priorityOrder}
+              onChange={(e) => setPriorityOrder(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Milestone titles or label names, one per line, most important first. Runs take queued
+              issues matching an earlier line first, lowest issue number first. Everything else
+              (other issues and tasks typed here) comes after, oldest first. Leave blank to take the
+              oldest task first.
             </span>
           </label>
         </fieldset>

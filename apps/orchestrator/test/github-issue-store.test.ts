@@ -60,6 +60,72 @@ env.describe('prismaIssueTaskStore', () => {
     expect(saved[1]).toMatchObject({ issueNumber: 1, issueUrl: task.issueUrl, submittedByUserId: null });
   });
 
+  it("filedByBacklogRun: only this project's create_issue calls that applied the approval label", async () => {
+    const lc = await prisma.lifecycle.create({
+      data: { organizationId: orgId, projectId, version: 1, sourceYaml: '', parsed: {} as any },
+    });
+    const run = await prisma.dailyRun.create({
+      data: {
+        organizationId: orgId,
+        projectId,
+        lifecycleId: lc.id,
+        scheduledAt: new Date(),
+        status: 'done',
+      },
+    });
+    const wfr = await prisma.workflowRun.create({
+      data: { organizationId: orgId, dailyRunId: run.id, workflowId: 'wf', status: 'done' },
+    });
+    const step = await prisma.agentStep.create({
+      data: {
+        organizationId: orgId,
+        workflowRunId: wfr.id,
+        agentKind: 'Planner',
+        agentInstanceId: '00000000-0000-4000-a000-000000000002',
+        status: 'done',
+        input: {} as any,
+      },
+    });
+    const filing = (sequence: number, id: string, labels: string[], isError = false) =>
+      prisma.toolCall.create({
+        data: {
+          organizationId: orgId,
+          agentStepId: step.id,
+          sequence,
+          skillName: 'tracker.create_issue',
+          input: {} as any,
+          output: {
+            output: { id, title: 't', url: `https://github.com/acme/widgets/issues/${id}`, labels },
+            brief: `created ${id}`,
+          } as any,
+          isError,
+          startedAt: new Date(),
+          sideEffectClass: 'write_external',
+        },
+      });
+    await filing(1, '71', ['mergecrew:proposed', 'mergecrew:ready']);
+    await filing(2, '72', ['mergecrew:proposed']);
+    await filing(3, '73', ['mergecrew:proposed', 'mergecrew:ready'], true);
+
+    const store = prismaIssueTaskStore(orgId);
+    const ask = (number: number, over: Record<string, string> = {}) =>
+      store.filedByBacklogRun!({
+        projectId,
+        repoFullName: 'acme/widgets',
+        number,
+        approvalLabel: 'mergecrew:ready',
+        ...over,
+      });
+    expect(await ask(71)).toBe(true);
+    // Filed without the approval label (not backlog mode, or the setting was off).
+    expect(await ask(72)).toBe(false);
+    // The call failed.
+    expect(await ask(73)).toBe(false);
+    // Another project, or another repo.
+    expect(await ask(71, { projectId: '00000000-0000-4000-a000-000000000009' })).toBe(false);
+    expect(await ask(71, { repoFullName: 'acme/other' })).toBe(false);
+  });
+
   it('does not constrain other sources (e.g. Sentry) to one queued task', async () => {
     for (let i = 0; i < 2; i++) {
       await prisma.intentInboxItem.create({

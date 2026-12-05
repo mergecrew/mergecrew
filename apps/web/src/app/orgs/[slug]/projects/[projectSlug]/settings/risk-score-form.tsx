@@ -8,6 +8,7 @@ interface Props {
   slug: string;
   projectSlug: string;
   initialThreshold: number;
+  initialAutoMerge: boolean;
   initialSensitivePaths: string[];
   canEdit: boolean;
 }
@@ -16,10 +17,12 @@ export function RiskScoreForm({
   slug,
   projectSlug,
   initialThreshold,
+  initialAutoMerge,
   initialSensitivePaths,
   canEdit,
 }: Props) {
   const [threshold, setThreshold] = useState(String(initialThreshold));
+  const [autoMerge, setAutoMerge] = useState(initialAutoMerge);
   const [paths, setPaths] = useState<string[]>(initialSensitivePaths);
   const [pickerValue, setPickerValue] = useState('');
   const [pending, startTransition] = useTransition();
@@ -28,6 +31,7 @@ export function RiskScoreForm({
 
   const dirty =
     Number(threshold) !== initialThreshold ||
+    autoMerge !== initialAutoMerge ||
     paths.length !== initialSensitivePaths.length ||
     paths.some((p, i) => p !== initialSensitivePaths[i]);
 
@@ -53,6 +57,7 @@ export function RiskScoreForm({
       try {
         await updateProjectAction(slug, projectSlug, {
           autoMergeThreshold: threshNum,
+          autoMergePullRequests: autoMerge,
           sensitivePaths: paths,
         });
         setSavedAt(new Date().toLocaleTimeString());
@@ -84,6 +89,26 @@ export function RiskScoreForm({
         />
         <span className="mt-1 block text-xs text-muted">
           Default 50: e.g. 50 files OR 500 LOC OR 5 sensitive-path hits each trip the gate alone.
+        </span>
+      </label>
+
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-[3px] h-4 w-4 accent-accent"
+          checked={autoMerge}
+          onChange={(e) => setAutoMerge(e.target.checked)}
+          disabled={!canEdit || pending}
+        />
+        <span>
+          <span className="block text-ink-2">Merge mergecrew&apos;s pull requests</span>
+          <span className="mt-1 block text-xs text-muted">
+            Merge mergecrew&apos;s pull requests when the reviewer approved, checks pass and the
+            risk score is at or under the threshold. Merged with the mergecrew App, so your CI runs
+            on the merge and <code>Closes #n</code> applies. Changes to CI config, package manager
+            config, <code>mergecrew.yaml</code> or a sensitive path are never merged for you. Off by
+            default.
+          </span>
         </span>
       </label>
 
@@ -160,7 +185,7 @@ export function RiskScoreForm({
         )}
         <span className="ml-auto" />
         <a
-          href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/11-risk-score-gate.md"
+          href="https://github.com/mergecrew/mergecrew/blob/main/docs/guardrails.md#risk-score-gate"
           target="_blank"
           rel="noreferrer"
           className="text-xs text-muted text-accent underline-offset-[3px] hover:underline hover:text-zinc-700 dark:hover:text-muted-2"

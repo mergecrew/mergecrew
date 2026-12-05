@@ -2,9 +2,9 @@
  * Eval runner CLI. Thin wrapper around `runEvalsForOrg` (#299 + #303)
  * and the inline A/B compare (#302).
  *
- *   pnpm --filter @mergecrew/eval-runner run -- --org demo
- *   pnpm --filter @mergecrew/eval-runner run -- --org demo --profile <id>
- *   pnpm --filter @mergecrew/eval-runner run -- --org demo --ab <a>,<b>
+ *   pnpm --filter @mergecrew/eval-runner run run --org demo
+ *   pnpm --filter @mergecrew/eval-runner run run --org demo --profile <id>
+ *   pnpm --filter @mergecrew/eval-runner run run --org demo --ab <a>,<b>
  */
 
 import { withTenant } from '@mergecrew/db';

@@ -122,7 +122,7 @@ export async function bootstrapWorkspace(args: {
       kind: 'failed',
       reason: 'github_app_not_configured',
       message:
-        'GitHub App credentials are not configured on this server (set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY in .env) — see docs/03-infrastructure/05-operator-runbook.md',
+        'GitHub App credentials are not configured on this server (set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY in .env) — see docs/troubleshooting.md',
     };
   }
   const repo = await fetchConnectedRepo();

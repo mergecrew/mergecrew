@@ -8,6 +8,8 @@ export type RouteSpec = {
   path: string;
   auth: 'public' | 'auto-login';
   waitForSelector?: string;
+  /** Extra wait before capture, for pages that animate into a fuller state. */
+  settleMs?: number;
   description: string;
 };
 
@@ -53,6 +55,13 @@ export const ROUTES: RouteSpec[] = [
     path: `/orgs/${ORG}/projects/${PROJECT}/timeline`,
     auth: 'auto-login',
     description: 'Live run timeline. The hero shot: agents working in real time via SSE.',
+  },
+  {
+    name: '06-live',
+    path: `/orgs/${ORG}/projects/${PROJECT}/live?demo=1`,
+    auth: 'auto-login',
+    settleMs: 20000,
+    description: 'Live page in demo replay — every active run as a lane of agents.',
   },
   {
     name: '07-digest',

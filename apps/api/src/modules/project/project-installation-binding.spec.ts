@@ -231,7 +231,9 @@ describe('github-issues tracker is limited to the connected repo', () => {
         proposedLabel: ' ai:idea ',
         inProgressLabel: ' ai:working ',
         autoQueueMaintainerIssues: true,
+        queueBacklogIssues: true,
         maxIssuesPerRun: 3,
+        priorityOrder: [' Mobile web ', '', 'mobile web', 'bug'],
       },
     });
     expect(ok.writes[0]!.data.config).toEqual({
@@ -239,14 +241,23 @@ describe('github-issues tracker is limited to the connected repo', () => {
       proposedLabel: 'ai:idea',
       inProgressLabel: 'ai:working',
       autoQueueMaintainerIssues: true,
+      queueBacklogIssues: true,
       maxIssuesPerRun: 3,
+      priorityOrder: ['Mobile web', 'bug'],
     });
 
     // Defaults aren't stored.
     const defaults = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
     await defaults.svc.upsertTracker('p', {
       adapterId: 'github-issues',
-      config: { repoFullName: 'acme/shop', proposedLabel: '', inProgressLabel: ' ', autoQueueMaintainerIssues: false },
+      config: {
+        repoFullName: 'acme/shop',
+        proposedLabel: '',
+        inProgressLabel: ' ',
+        autoQueueMaintainerIssues: false,
+        queueBacklogIssues: false,
+        priorityOrder: [' '],
+      },
     });
     expect(defaults.writes[0]!.data.config).toEqual({ repoFullName: 'acme/shop' });
 
@@ -260,9 +271,15 @@ describe('github-issues tracker is limited to the connected repo', () => {
       { approvalLabel: 'go', inProgressLabel: 'go' },
       { proposedLabel: 'idea', inProgressLabel: 'IDEA' },
       { autoQueueMaintainerIssues: 'yes' },
+      { queueBacklogIssues: 'true' },
+      { queueBacklogIssues: 1 },
       { maxIssuesPerRun: -1 },
       { maxIssuesPerRun: 1.5 },
       { maxIssuesPerRun: 1000 },
+      { priorityOrder: [7] },
+      { priorityOrder: { a: 1 } },
+      { priorityOrder: ['x'.repeat(101)] },
+      { priorityOrder: Array.from({ length: 51 }, (_, i) => `m${i}`) },
     ]) {
       const bad = makeService(ORG_A, [], { connectedRepo: { repoFullName: 'acme/shop' } });
       await expect(
@@ -285,7 +302,22 @@ describe('deploy adapters that use operator credentials', () => {
     process.env = { ...saved };
   });
 
-  it.each(['aws-direct', 'vercel', 'netlify', 'render', 'fly', 'railway'])(
+  it.each(['fly', 'railway'])(
+    'refuses %s for every org: runs never deploy through it',
+    async (adapterId) => {
+      process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;
+      const trusted = makeService(ORG_A, []);
+      await expect(
+        trusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: { appName: 'x' } }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("isn't supported by runs") });
+      await expect(
+        trusted.svc.upsertDeployTarget('p', { kind: 'dev', adapterId, config: {} }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      expect(trusted.writes).toEqual([]);
+    },
+  );
+
+  it.each(['aws-direct', 'vercel', 'netlify', 'render'])(
     'refuses %s for an untrusted org and allows it for a trusted one',
     async (adapterId) => {
       process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;

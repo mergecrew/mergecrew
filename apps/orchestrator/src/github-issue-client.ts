@@ -94,7 +94,7 @@ const providers = new Map<string, GitHubProvider>();
  * reused (the App auth caches them) instead of minted per event. Every
  * mint is checked against the org ↔ installation binding.
  */
-function appProviderForOrg(organizationId: string): GitHubProvider | null {
+export function appProviderForOrg(organizationId: string): GitHubProvider | null {
   const hit = providers.get(organizationId);
   if (hit) return hit;
   const creds = getGitHubAppCredentials();

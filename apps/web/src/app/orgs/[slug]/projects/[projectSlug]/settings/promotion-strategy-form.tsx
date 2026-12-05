@@ -18,8 +18,7 @@ export interface PromotionStrategy {
   prodUrl: string | null;
 }
 
-const COOKBOOK_BASE =
-  'https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/06-deploy-targets-cookbook.md';
+const COOKBOOK_BASE = 'https://github.com/mergecrew/mergecrew/blob/main/docs/connect-repo.md';
 
 const PRESETS: Array<{
   kind: PromotionStrategyKind;
@@ -32,35 +31,35 @@ const PRESETS: Array<{
     title: 'Release branch + auto-deploy',
     blurb:
       'When mergecrew pushes to the release branch, your CI deploys to prod automatically. Pick this if a merge to main (or whatever your release branch is) already triggers your prod pipeline.',
-    anchor: 'pattern-pa--release-branch--auto-deploy',
+    anchor: 'release-branch--auto-deploy',
   },
   {
     kind: 'manual_workflow',
     title: 'Release branch + manual workflow',
     blurb:
       "mergecrew pushes the release branch; you click a workflow_dispatch in GitHub to deploy. Pick this if you keep a gated 'Deploy to prod' button in your CI.",
-    anchor: 'pattern-pb--release-branch--manual-workflow',
+    anchor: 'release-branch--manual-workflow',
   },
   {
     kind: 'tag_driven',
     title: 'Tag-driven',
     blurb:
       'mergecrew tags the release branch head; your CI deploys on tag. Pick this if you cut a versioned release artifact (v1.2.3 / 2026-05-17.1) per ship.',
-    anchor: 'pattern-pc--tag-driven',
+    anchor: 'tag-driven',
   },
   {
     kind: 'single_env',
     title: 'Single environment (no separate prod yet)',
     blurb:
       'When dev IS prod — pre-launch / pre-revenue projects with one environment. mergecrew runs no git on promote; the digest just lets you review what shipped or drop a bad change.',
-    anchor: 'pattern-pe--single-environment',
+    anchor: 'single-environment',
   },
   {
     kind: 'deferred',
     title: "I'll configure this later",
     blurb:
       "Skip for now. The wizard completes, but the project page shows a 'Promotion not configured' chip until you come back to settings and pick a real strategy.",
-    anchor: 'pattern-pd--deferred',
+    anchor: 'deferred',
   },
 ];
 

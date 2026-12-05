@@ -599,7 +599,8 @@ function WorkflowsTab({
     <div className="space-y-3">
       <div className="flex items-baseline justify-between">
         <p className="text-sm text-zinc-500">
-          {workflows.length} workflows. Each runs the listed agents and transitions to others when its conditions match.
+          {workflows.length} workflows. Each runs the listed agents. Transition conditions and gates
+          are saved but not applied to runs yet.
         </p>
         {!readOnly && (
           <Button onClick={() => { setCreating(true); setEditing(null); }} variant="primary" disabled={pending}>
@@ -773,6 +774,10 @@ function WorkflowForm({
       <label className="block text-sm">
         <span className="block text-zinc-600 dark:text-zinc-400">
           Transitions (JSON array of {`{to, when, gate}`}, optional)
+        </span>
+        <span className="block text-xs text-zinc-500">
+          Saved with the workflow, but runs don&apos;t evaluate <code>when</code> or{' '}
+          <code>gate</code> yet.
         </span>
         <textarea
           className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
@@ -1102,7 +1107,9 @@ function GatesTab({
           <option value="require-approval">require-approval</option>
         </select>
         <span className="mt-1 block text-xs text-zinc-500">
-          Whether promoting a changeset to production runs without human, just notifies, or pauses for approval.
+          Saved but not applied. Production is always a person&apos;s call whatever this is set to:
+          changes reach production only through Build release, run by an operator or above, and
+          agents can&apos;t use the production deploy tool.
         </span>
       </label>
       <label className="block text-sm">

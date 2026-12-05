@@ -21,7 +21,7 @@
 #                 the runner refuses to start in process mode with it.
 #                 Build with `--target runtime-slim`, or set
 #                 RUNNER_IMAGE_VARIANT=slim for docker-compose.prod.yml.
-#                 See docs/03-infrastructure/22-runner-images.md.
+#                 See docs/runners.md#runner-workspace-images.
 #
 # The full target is ~1.4 GB unpacked, ~1.1 GB of it the node:bookworm
 # toolchain base that process mode needs; runtime-slim is under 600 MB

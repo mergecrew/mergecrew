@@ -259,7 +259,7 @@ describe('findNextGraphNode (#348)', () => {
 
   it('walks a custom four-node graph end-to-end via entry + nextNode (#350)', () => {
     // Mirrors the "four-agent with a test-writer" example from the
-    // multi-agent cookbook (docs/18-multi-agent.md).
+    // multi-agent docs (docs/concepts.md#agents-and-roles).
     const yaml = `
 version: 1
 graph:

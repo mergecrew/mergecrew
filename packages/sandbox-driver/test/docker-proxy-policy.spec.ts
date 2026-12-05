@@ -14,7 +14,7 @@
  * tested in apps/docker-policy-proxy.
  *
  * The real-daemon check of the same rules is described in
- * docs/03-infrastructure/37-runner-docker-sock-security.md.
+ * docs/runners.md#docker-api-proxy.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';

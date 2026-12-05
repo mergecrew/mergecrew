@@ -18,6 +18,8 @@ const changesetResolveComment: AnySkill = {
     additionalProperties: false,
   },
   sideEffectClass: 'write_external',
+  // Updates Mergecrew's own comment row, nothing outside it.
+  runsInDryRun: true,
   capabilities: ['changeset.write'],
   timeoutMs: 10_000,
   async execute(input: any, ctx) {

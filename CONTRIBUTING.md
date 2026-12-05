@@ -4,14 +4,14 @@ Thank you for considering a contribution. Mergecrew is alpha; APIs and the datab
 
 ## Before you start
 
-- Read the project [README](README.md) and the architecture docs in [`docs/`](docs/README.md). The architecture docs describe the system as it is — if your change requires a doc update, plan to include it in the PR.
-- Adding a custom skill / integration? Start at [docs/02-architecture/12-skill-sdk.md](docs/02-architecture/12-skill-sdk.md) — it covers both extension paths (HTTP-backed in `mergecrew.yaml` and TypeScript stock skills) with a step-by-step walkthrough.
+- Read the project [README](README.md) and the [docs](docs/README.md), especially [Development](docs/development.md) and [Architecture](docs/internals/architecture.md). The docs describe the system as it is — if your change requires a doc update, plan to include it in the PR.
+- Adding a custom skill / integration? Start at [Architecture § Skill SDK](docs/internals/architecture.md#skill-sdk) — it covers both extension paths (HTTP-backed in `mergecrew.yaml` and TypeScript stock skills) with a step-by-step walkthrough.
 - Check the [issue tracker](https://github.com/mergecrew/mergecrew/issues) and the [project board](https://github.com/orgs/mergecrew/projects). The roadmap items are pre-filed; pick one labeled `roadmap` if you want a substantial first contribution, or one labeled `good first issue` for a smaller starter.
 - For non-trivial design changes (anything that touches the agent runtime, multi-tenancy, deploy adapters, or the human approval gate), open a [Discussion](https://github.com/mergecrew/mergecrew/discussions) first so we can align before code is written.
 
 ## Local setup
 
-The full local-dev path is documented in the [README](README.md#quick-start). Short version:
+The full local-dev path is documented in [Development](docs/development.md). Short version:
 
 ```bash
 git clone git@github.com:mergecrew/mergecrew.git
@@ -24,7 +24,7 @@ pnpm db:seed
 pnpm dev                # all services in watch mode
 ```
 
-You don't need any paid LLM API keys to run locally — Ollama via Homebrew works zero-cost. See the README for details.
+You don't need any paid LLM API keys to run locally — a local Ollama model works at no cost. See [Development](docs/development.md#add-a-model).
 
 ## Submitting a change
 
@@ -52,7 +52,7 @@ You don't need any paid LLM API keys to run locally — Ollama via Homebrew work
 
 - Changes to the agent runtime contracts (`packages/agent-runtime`, `packages/skills`).
 - Changes to multi-tenancy isolation (`packages/db` `withTenant`/`withSystem`, RLS policies, `TenantInterceptor`).
-- Changes that soften the production-promote human gate. This is a [non-configurable product invariant](docs/00-product/02-scope.md).
+- Changes that soften the production-promote human gate. This is a [non-configurable product invariant](docs/concepts.md#the-digest-and-the-human-gate).
 - New deploy adapters or VCS adapters — open an issue with the proposed interface fit first.
 - Schema migrations that drop columns or change semantics on existing rows.
 

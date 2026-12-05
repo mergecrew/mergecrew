@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { Button } from '@/components/ui';
+import { runnerAgentCommand } from '@/lib/runner-setup';
 
 /**
  * Client-side runner profile picker (#846).
@@ -172,18 +173,10 @@ export function RunnerKindPicker({
               command from the callout that appears.
             </li>
             <li>
-              On the host (your EC2 box, your GHA VM, whatever has docker), paste
+              On the host (a Linux machine with Docker: your EC2 box, a VM, a home server), paste
               that command. The sketch:
               <pre className="mt-2 overflow-auto rounded bg-zinc-50 p-3 text-[11px] text-ink dark:bg-zinc-900 dark:text-zinc-200">
-{`docker run -d --restart unless-stopped \\
-  --name mergecrew-agent \\
-  -v /var/run/docker.sock:/var/run/docker.sock \\
-  ghcr.io/mergecrew/runner-agent:latest \\
-    --token mca_${slug}_<paste-from-step-2> \\
-    --api-url ${publicBaseUrl} \\
-    --name ec2-runner-1 \\
-    --driver docker \\
-    --concurrency 2`}
+                {runnerAgentCommand({ apiUrl: publicBaseUrl, orgSlug: slug, name: 'ec2-runner-1' })}
               </pre>
             </li>
             <li>
@@ -209,7 +202,7 @@ export function RunnerKindPicker({
           <p>
             Full reference:{' '}
             <Link
-              href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/34-runner-agent.md"
+              href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#bring-your-own-runner"
               className="text-accent underline-offset-[3px] hover:underline"
             >
               Self-hosted runner guide
@@ -291,7 +284,7 @@ export function RunnerKindPicker({
                   Replace <code>&lt;deployment-aws-account-id&gt;</code> with the
                   operator&apos;s AWS account ID. See{' '}
                   <Link
-                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/35-runner-fargate-byo.md"
+                    href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#byo-fargate"
                     className="text-accent underline-offset-[3px] hover:underline"
                   >
                     35-runner-fargate-byo.md
@@ -359,7 +352,7 @@ export function RunnerKindPicker({
             <code>mergecrewApiUrl</code> as inputs. The workflow runs{' '}
             <code>mergecrew/runner-agent</code> with those inputs as env. See{' '}
             <Link
-              href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/36-runner-github-actions.md"
+              href="https://github.com/mergecrew/mergecrew/blob/main/docs/runners.md#github-actions-runner"
               className="text-accent underline-offset-[3px] hover:underline"
             >
               36-runner-github-actions.md

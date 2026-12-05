@@ -16,7 +16,10 @@
  * never queued on their own: they carry the proposed label (default
  * `mergecrew:proposed`) and wait for a maintainer to add the approval
  * label. The App applying the approval label doesn't count either, so
- * agents can't feed themselves work.
+ * agents can't feed themselves work, with one opt-in exception: with
+ * `queueBacklogIssues` on, issues a backlog-mode run of the same project
+ * filed (and labelled approved when filing) are queued too
+ * (`backlog-mode.ts`). That lets the agents feed their own queue.
  *
  * An issue someone already took is never queued: it has an assignee, or
  * it carries the in-progress label (default `mergecrew:in-progress`)
@@ -35,7 +38,8 @@
  *
  * Settings live on the project's tracker config (`tracker_targets.config`):
  * `approvalLabel`, `proposedLabel`, `inProgressLabel`,
- * `autoQueueMaintainerIssues`, `maxIssuesPerRun`.
+ * `autoQueueMaintainerIssues`, `maxIssuesPerRun`, `priorityOrder`,
+ * `queueBacklogIssues`.
  */
 import {
   approvalLabelOrDefault,
@@ -81,6 +85,44 @@ export interface IssueIntakeSettings {
   inProgressLabel: string;
   autoQueueMaintainerIssues: boolean;
   maxIssuesPerRun: number;
+  /**
+   * Milestone titles or label names, most important first. Runs take
+   * queued tasks from issues matching an earlier entry first (lowest
+   * issue number first within an entry); tasks matching no entry, and
+   * tasks not from issues, come after, oldest first. Empty: oldest first.
+   */
+  priorityOrder: string[];
+  /**
+   * Issues a backlog-mode run files are also given the approval label
+   * and queued (same project and repo; dependencies and priority still
+   * apply). Off by default: they wait for a maintainer like any
+   * agent-filed issue. On, the agents feed their own queue.
+   */
+  queueBacklogIssues: boolean;
+}
+
+/** Most entries a priority order may have, and the longest entry. */
+export const PRIORITY_ORDER_MAX = 50;
+export const PRIORITY_ENTRY_MAX = 100;
+
+/**
+ * Normalize a configured priority order: an array of strings, or one
+ * string with an entry per line. Entries are trimmed; blanks, repeats
+ * (case-insensitive) and anything past the limits are dropped.
+ */
+export function priorityOrderOrDefault(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\r?\n/) : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of raw) {
+    if (typeof v !== 'string') continue;
+    const e = v.trim();
+    if (!e || e.length > PRIORITY_ENTRY_MAX || seen.has(e.toLowerCase())) continue;
+    seen.add(e.toLowerCase());
+    out.push(e);
+    if (out.length >= PRIORITY_ORDER_MAX) break;
+  }
+  return out;
 }
 
 /** Normalize a configured proposed label; blank → default. */
@@ -109,6 +151,8 @@ export function issueIntakeSettings(config: unknown): IssueIntakeSettings {
     inProgressLabel: inProgressLabelOrDefault(c.inProgressLabel),
     autoQueueMaintainerIssues: c.autoQueueMaintainerIssues === true,
     maxIssuesPerRun: maxIssuesPerRunOrDefault(c.maxIssuesPerRun),
+    priorityOrder: priorityOrderOrDefault(c.priorityOrder),
+    queueBacklogIssues: c.queueBacklogIssues === true,
   };
 }
 
@@ -146,6 +190,30 @@ export interface IssueContent {
   body?: string | null;
   html_url?: string | null;
   labels?: Array<string | { name?: string | null }> | null;
+  milestone?: { title?: string | null } | null;
+}
+
+/** Issue numbers at or above this share the last rank slot within a priority entry. */
+export const QUEUE_RANK_SPAN = 1_000_000;
+
+/**
+ * Where an issue's task sits in the run order: lower runs first. The
+ * first `priorityOrder` entry naming the issue's milestone or one of its
+ * labels (case-insensitive) sets the band; the issue number orders tasks
+ * within it. Null when no entry matches: the task runs after every
+ * ranked one, with other unranked tasks oldest first.
+ */
+export function issueQueueRank(
+  issue: Pick<IssueContent, 'number' | 'labels' | 'milestone'>,
+  priorityOrder: readonly string[],
+): number | null {
+  if (priorityOrder.length === 0) return null;
+  const names = new Set(labelList(issue.labels).map((l) => l.toLowerCase()));
+  const milestone = (issue.milestone?.title ?? '').trim().toLowerCase();
+  if (milestone) names.add(milestone);
+  const band = priorityOrder.findIndex((e) => names.has(e.trim().toLowerCase()));
+  if (band < 0) return null;
+  return band * QUEUE_RANK_SPAN + Math.min(Math.max(issue.number, 0), QUEUE_RANK_SPAN - 1);
 }
 
 function labelList(labels: IssueContent['labels']): string[] {
@@ -253,7 +321,7 @@ export interface IssueLike {
 }
 
 export type IssueQueueVerdict =
-  | { queue: true; via: 'approval_label' | 'maintainer_opened' }
+  | { queue: true; via: 'approval_label' | 'maintainer_opened' | 'backlog_run' }
   | {
       queue: false;
       reason:
@@ -323,10 +391,17 @@ export async function issueQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
   settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
-    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel' | 'queueBacklogIssues'>>,
   opts: {
     labeledBy?: GitHubActor | null;
     heldHere?: boolean;
+    /**
+     * Whether a backlog-mode run of this project filed the issue with
+     * the approval label (its recorded `tracker.create_issue` call). Only
+     * asked when `queueBacklogIssues` is on and the App both opened the
+     * issue and applied the label. Omitted: such issues aren't queued.
+     */
+    filedByBacklogRun?: () => Promise<boolean>;
     /**
      * The issue's dependencies that are still open. Only called when the
      * issue would otherwise be queued, so unapproved issues cost no
@@ -345,8 +420,12 @@ async function baseQueueVerdict(
   gate: GitHubTrustGate,
   issue: IssueLike,
   settings: Pick<IssueIntakeSettings, 'autoQueueMaintainerIssues'> &
-    Partial<Pick<IssueIntakeSettings, 'inProgressLabel'>>,
-  opts: { labeledBy?: GitHubActor | null; heldHere?: boolean },
+    Partial<Pick<IssueIntakeSettings, 'inProgressLabel' | 'queueBacklogIssues'>>,
+  opts: {
+    labeledBy?: GitHubActor | null;
+    heldHere?: boolean;
+    filedByBacklogRun?: () => Promise<boolean>;
+  },
 ): Promise<IssueQueueVerdict> {
   if (issue.pull_request) return { queue: false, reason: 'pull_request' };
   if ((issue.state ?? 'open') !== 'open') return { queue: false, reason: 'closed' };
@@ -364,6 +443,18 @@ async function baseQueueVerdict(
     // (or anyone else's) never queues work.
     if (approver && !isBot(approver) && (await gate.isTrustedActor(approver))) {
       return { queue: true, via: 'approval_label' };
+    }
+    // Opt-in exception: the project lets its backlog-mode runs queue the
+    // issues they file. The App must have opened the issue and applied
+    // the label, and this project's own run must have filed it so.
+    if (
+      settings.queueBacklogIssues === true &&
+      opts.filedByBacklogRun &&
+      gate.isAppBot(issue.user) &&
+      gate.isAppBot(approver) &&
+      (await opts.filedByBacklogRun())
+    ) {
+      return { queue: true, via: 'backlog_run' };
     }
   }
   if (gate.isAppBot(issue.user)) return { queue: false, reason: 'app_proposed' };
@@ -386,6 +477,8 @@ export interface ExistingIssueTask {
   runActive?: boolean;
   /** The in-progress label as this task's run left it (`IssueLabelState`). */
   issueLabelState?: string | null;
+  /** Where the task sits in the run order (`issueQueueRank`). */
+  queueRank?: number | null;
 }
 
 /**
@@ -408,7 +501,8 @@ export type IssueTaskAction =
  *
  * - Not queueable: cancel its still-queued task (closed, taken by
  *   someone else, or no longer approved). Picked-up tasks are left alone.
- * - Queueable with a queued task: refresh the body when the issue changed.
+ * - Queueable with a queued task: refresh the body (and run-order rank)
+ *   when the issue changed.
  * - Queueable without one: create a task when the issue never had one, or
  *   its last task was cancelled by the sync (the issue was closed, taken
  *   by someone else, or lost its label, and now qualifies again). A task a person cancelled on the
@@ -421,8 +515,10 @@ export function planIssueTask(input: {
   existing: ExistingIssueTask[];
   body: string;
   trigger: IssueTrigger;
+  /** The task's run-order rank now; a queued task whose rank changed is updated. Omitted: not compared. */
+  queueRank?: number | null;
 }): IssueTaskAction {
-  const { verdict, existing, body, trigger } = input;
+  const { verdict, existing, body, trigger, queueRank } = input;
   const queued = existing.filter((t) => t.status === INTENT_STATUS_QUEUED);
   if (!verdict.queue) {
     if (queued.length === 0) return { kind: 'none', reason: 'not_queued' };
@@ -441,7 +537,8 @@ export function planIssueTask(input: {
   }
   if (queued.length > 0) {
     const current = queued[0]!;
-    return current.body === body
+    const rankChanged = queueRank !== undefined && (current.queueRank ?? null) !== queueRank;
+    return current.body === body && !rankChanged
       ? { kind: 'none', reason: 'up_to_date' }
       : { kind: 'update_body', id: current.id };
   }

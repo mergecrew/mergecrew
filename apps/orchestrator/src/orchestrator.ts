@@ -7,6 +7,7 @@ import {
   issueStepDispatch,
   lockStepIfCurrent,
   orgSpendLimitStatus,
+  QUEUED_TASK_ORDER,
   spendLimitReachedMessage,
   updateStepIfCurrent,
   withTenant,
@@ -20,22 +21,28 @@ import {
   GRAPH_END,
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
+  BACKLOG_MODE,
   PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
   effectiveOrgConcurrencyCap,
   findGraphEntryNode,
   findNextGraphNode,
   getNodeAgents,
+  graphEntryForWorkflow,
+  isBacklogModeOutput,
   newRunIdForDate,
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
   isPlanningKind,
+  profilesPickWorkflows,
   resolveAgentByRef,
   runBatchOf,
   runOptionsOf,
   runTaskColumns,
+  selectRunWorkflow,
   shortId,
   specialistReviewerRefs,
+  type RunWorkflowChoice,
 } from '@mergecrew/domain';
 
 // Mirrors agent-runtime's exported kind constants. Inlined here (rather
@@ -55,6 +62,12 @@ const PM_KIND = 'PM';
 import { emailEnabledFromEnv } from '@mergecrew/adapters-comms';
 import { defaultConfig } from '@mergecrew/config-yaml';
 import { syncLifecycleFromRepo } from './lifecycle-sync.js';
+import {
+  MAX_CONSECUTIVE_RATE_LIMIT_PAUSES,
+  consecutiveRateLimitPauses,
+  rateLimitRetriesExhaustedReason,
+  rateLimitWake,
+} from './rate-limit-pause.js';
 import { dispatchSlackDigest } from './digest-slack.js';
 import { dispatchEmailDigest } from './digest-email.js';
 import { handleSlackInteractivity } from './slack-interactivity.js';
@@ -111,7 +124,6 @@ export class Orchestrator {
   private orgCapWaitQueue: Queue;
   private workspaceCleanupQueue: Queue;
 
-  private dispatchQueue: Queue;
   private runDueQueue: Queue;
 
   constructor(private deps: OrchestratorDeps) {
@@ -120,7 +132,6 @@ export class Orchestrator {
     this.wake = new Queue('orchestrator.rate-limit.resume', { connection: deps.connection });
     this.digestSlack = new Queue('digest.slack', { connection: deps.connection });
     this.digestEmail = new Queue('digest.email', { connection: deps.connection });
-    this.dispatchQueue = new Queue('orchestrator.dispatch', { connection: deps.connection });
     this.orgCapWaitQueue = new Queue('orchestrator.org-cap-wait', { connection: deps.connection });
     this.workspaceCleanupQueue = new Queue('runner.workspace-cleanup', { connection: deps.connection });
   }
@@ -416,13 +427,15 @@ export class Orchestrator {
     // Lifecycle version if it changed. Best-effort — failures fall through
     // to whatever lifecycle version is already in the DB. Done AFTER the
     // pause check so a paused project doesn't waste the GitHub call.
-    await syncLifecycleFromRepo({
+    const sync = await syncLifecycleFromRepo({
       organizationId,
       projectId,
       logger: this.deps.logger,
     }).catch((err) => {
       this.deps.logger.warn({ err: err?.message ?? err, projectId }, 'lifecycle-sync: unexpected error');
+      return null;
     });
+    const configNotApplied = sync && !sync.synced && sync.message ? sync.message : null;
 
     const lc = await withTenant(organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
@@ -457,7 +470,15 @@ export class Orchestrator {
         run = await withTenant(organizationId, (tx) =>
           tx.dailyRun.update({
             where: { id: preCreated.id },
-            data: { status: 'running', startedAt: new Date() },
+            data: {
+              status: 'running',
+              startedAt: new Date(),
+              // Dry run is decided once, as the run starts (runDryRunOf).
+              metadata: {
+                ...((preCreated.metadata ?? {}) as Record<string, unknown>),
+                dryRun: project.dryRun,
+              } as any,
+            },
           }),
         );
       } else if (preCreated) {
@@ -490,7 +511,7 @@ export class Orchestrator {
             scheduledAt: new Date(),
             status: 'running',
             startedAt: new Date(),
-            metadata: { manual: !!data.manual },
+            metadata: { manual: !!data.manual, dryRun: project.dryRun },
           },
         }),
       );
@@ -501,6 +522,7 @@ export class Orchestrator {
 
     const cfg = lc.parsed as MergecrewConfig;
     await this.recordRunTask(organizationId, projectId, run.id, project, cfg);
+    const choice = await this.chooseRunWorkflow(organizationId, projectId, run.id, cfg);
 
     await this.deps.eventlog.emit({
       organizationId,
@@ -508,12 +530,114 @@ export class Orchestrator {
       dailyRunId: run.id,
       type: 'RUN_STARTED',
       actor: { kind: 'system' },
-      payload: { manual: !!data.manual, lifecycleVersion: lc.version, ...this.runStartPayload(run) },
+      payload: {
+        manual: !!data.manual,
+        lifecycleVersion: lc.version,
+        ...(project.dryRun ? { dryRun: true } : {}),
+        ...this.runStartPayload(run),
+        ...(choice?.profile
+          ? { workflow: { id: choice.workflowId, profile: choice.profile } }
+          : {}),
+      },
     });
+    if (configNotApplied) {
+      // The repo's mergecrew.yaml didn't parse; say so on the run, not
+      // just in the orchestrator log.
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: run.id,
+        type: 'CONFIG_NOT_APPLIED',
+        actor: { kind: 'system' },
+        payload: {
+          path: 'mergecrew.yaml',
+          message: configNotApplied,
+          lifecycleVersion: lc.version,
+        },
+      });
+    }
 
-    const first = cfg.lifecycle.workflows[0];
-    if (!first) return;
-    await this.startWorkflow(organizationId, projectId, run.id, first.id);
+    if (!choice) return;
+    await this.startWorkflow(organizationId, projectId, run.id, choice.workflowId, undefined, {
+      pickedByProfile: !!choice.profile,
+    });
+  }
+
+  /**
+   * The workflow the run starts with: the one its task's budget profile
+   * names (`budgetProfiles.<name>.workflow`), else the first. The task is
+   * the one the run will take: the task saved on the run (Run now on a
+   * task, or recordRunTask), else the next queued one in claim order. A
+   * profile's choice is recorded on `daily_runs.metadata.workflow` (the
+   * runner reads it) and the run's task is pointed at that task, so the
+   * claim and the budget profile see the same one. No task queued, a
+   * plan-only run, or an error: the first workflow.
+   */
+  private async chooseRunWorkflow(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    cfg: MergecrewConfig,
+  ): Promise<RunWorkflowChoice | null> {
+    const first = cfg.lifecycle?.workflows?.[0];
+    if (!first) return null;
+    const fallback = { workflowId: first.id, profile: null };
+    if (!profilesPickWorkflows(cfg)) return fallback;
+    try {
+      const run = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({
+          where: { id: runId },
+          select: { metadata: true, taskIntentId: true },
+        }),
+      );
+      if (!run) return fallback;
+      const options = runOptionsOf(run.metadata);
+      const task =
+        (run.taskIntentId
+          ? await withTenant(organizationId, (tx) =>
+              tx.intentInboxItem.findFirst({
+                where: { id: run.taskIntentId!, projectId, status: INTENT_STATUS_QUEUED },
+                select: { id: true, body: true },
+              }),
+            )
+          : null) ??
+        (await withTenant(organizationId, (tx) =>
+          tx.intentInboxItem.findFirst({
+            where: { projectId, status: INTENT_STATUS_QUEUED },
+            orderBy: QUEUED_TASK_ORDER,
+            select: { id: true, body: true },
+          }),
+        ));
+      const choice = selectRunWorkflow(cfg, {
+        taskBody: task?.body ?? null,
+        budgetProfile: options.budgetProfile,
+        planOnly: options.planOnly,
+      });
+      if (!task || !choice?.profile || choice.workflowId === first.id) return fallback;
+      await withTenant(organizationId, (tx) =>
+        tx.dailyRun.update({
+          where: { id: runId },
+          data: {
+            metadata: {
+              ...((run.metadata ?? {}) as Record<string, unknown>),
+              workflow: { id: choice.workflowId, profile: choice.profile, intentId: task.id },
+            } as any,
+            ...(run.taskIntentId === task.id ? {} : runTaskColumns(task)),
+          },
+        }),
+      );
+      this.deps.logger.info(
+        { runId, workflowId: choice.workflowId, profile: choice.profile },
+        'run.due: budget profile picked the workflow',
+      );
+      return choice;
+    } catch (err) {
+      this.deps.logger.warn(
+        { runId, err: (err as Error)?.message ?? err },
+        'run workflow: could not choose; using the first',
+      );
+      return fallback;
+    }
   }
 
   /**
@@ -523,8 +647,9 @@ export class Orchestrator {
    * a specific task already has it (RunService.runNow). Otherwise it's
    * the oldest queued task — the one the Planner / PM claims — and only
    * when the run's agents include a Planner or PM: other runs don't take
-   * tasks and stay untitled. The runner corrects it when the claim
-   * lands on a different task (intent-claim.ts).
+   * tasks and stay untitled (a no-plan workflow's run gets its task in
+   * chooseRunWorkflow). The runner corrects it when the claim lands on a
+   * different task (intent-claim.ts).
    */
   private async recordRunTask(
     organizationId: string,
@@ -542,7 +667,7 @@ export class Orchestrator {
       const intent = await withTenant(organizationId, (tx) =>
         tx.intentInboxItem.findFirst({
           where: { projectId, status: INTENT_STATUS_QUEUED },
-          orderBy: { createdAt: 'asc' },
+          orderBy: QUEUED_TASK_ORDER,
           select: { id: true, body: true },
         }),
       );
@@ -813,6 +938,8 @@ export class Orchestrator {
     runId: string,
     workflowId: string,
     parentWorkflowRunId?: string,
+    /** The run's budget profile picked this workflow (see graphEntryForWorkflow). */
+    opts?: { pickedByProfile?: boolean },
   ): Promise<string> {
     const wfr = await withTenant(organizationId, (tx) =>
       tx.workflowRun.create({
@@ -865,7 +992,11 @@ export class Orchestrator {
     );
     const graph = this.resolveProjectGraph(project, cfg, { runId, workflowRunId: wfr.id });
     if (graph) {
-      await this.dispatchGraphEntry(organizationId, projectId, runId, wfr.id, cfg, graph);
+      // A profile's workflow without a Planner enters past the planning node.
+      const entry = opts?.pickedByProfile
+        ? graphEntryForWorkflow(graph, wf, (ref) => agentDefinitionFor(cfg, ref)?.kind)
+        : undefined;
+      await this.dispatchGraphEntry(organizationId, projectId, runId, wfr.id, cfg, graph, entry);
       return wfr.id;
     }
 
@@ -949,6 +1080,9 @@ export class Orchestrator {
     if (!step?.graphNodeKey) return false;
     // Plan-only run: the plan (or spec) is done; nothing after it runs.
     if (isPlanningKind(step.agentKind) && (await this.isPlanOnly(organizationId, runId))) return false;
+    // Backlog mode: the Planner / PM filed issues instead of planning
+    // code. The chain ends here whatever edges the graph has.
+    if (isPlanningKind(step.agentKind) && isBacklogModeOutput(step.output)) return false;
 
     const project = await withTenant(organizationId, (tx) =>
       tx.project.findUnique({
@@ -1190,8 +1324,9 @@ export class Orchestrator {
     workflowRunId: string,
     cfg: MergecrewConfig,
     graph: GraphDefinition,
+    entryOverride?: string,
   ) {
-    const entry = findGraphEntryNode(graph);
+    const entry = entryOverride ?? findGraphEntryNode(graph);
     if (!entry) {
       this.deps.logger.warn(
         { runId, workflowRunId },
@@ -1367,7 +1502,8 @@ export class Orchestrator {
       | { kind: 'cancelled' }
       | { kind: 'budget_exhausted'; reason?: string };
   }): Promise<void> {
-    const { organizationId, projectId, runId, workflowRunId, stepId, outcome } = data;
+    const { organizationId, projectId, runId, workflowRunId, stepId } = data;
+    let { outcome } = data;
     // Every step write below is conditional on this dispatch still being
     // the step's current one; a stale reply changes nothing.
     const dispatch: StepDispatch = { stepId, generation: dispatchGeneration(data) };
@@ -1401,6 +1537,19 @@ export class Orchestrator {
       return;
     }
     if (outcome.kind === 'rate_limited') {
+      // A step that keeps getting rate-limited with no model call going
+      // through fails instead of pausing forever (handled as `failed` below).
+      const pauses = await withTenant(organizationId, (tx) =>
+        consecutiveRateLimitPauses(tx, stepId),
+      );
+      if (pauses >= MAX_CONSECUTIVE_RATE_LIMIT_PAUSES) {
+        outcome = { kind: 'failed', reason: rateLimitRetriesExhaustedReason(pauses) };
+      }
+    }
+    if (outcome.kind === 'rate_limited') {
+      // The jittered wake time is both the pause's `wakeAt` and the wake
+      // job's delay.
+      const wake = rateLimitWake(outcome.retryAfterMs);
       const current = await withTenant(organizationId, async (tx) => {
         if (!(await lockStepIfCurrent(tx, dispatch))) return false;
         await tx.runPause.create({
@@ -1409,7 +1558,7 @@ export class Orchestrator {
             dailyRunId: runId,
             stepId,
             kind: 'rate_limit',
-            wakeAt: new Date(Date.now() + outcome.retryAfterMs + Math.floor(Math.random() * 30_000)),
+            wakeAt: wake.wakeAt,
           },
         });
         await tx.dailyRun.update({ where: { id: runId }, data: { status: 'paused_rate_limit' } });
@@ -1429,7 +1578,7 @@ export class Orchestrator {
       await this.wake.add(
         'wake',
         { runId, stepId, organizationId, projectId, workflowRunId },
-        { delay: outcome.retryAfterMs + 1000, removeOnComplete: 1000 },
+        { delay: wake.delayMs, removeOnComplete: 1000 },
       );
       return;
     }
@@ -1610,7 +1759,8 @@ export class Orchestrator {
     const stop =
       run?.status === 'cancelled' ||
       outcome.status === 'cancelled' ||
-      (await this.planOnlyPlanned(organizationId, runId));
+      (await this.planOnlyPlanned(organizationId, runId)) ||
+      (await this.wroteBacklog(organizationId, runId));
     const next = stop ? [] : (wf?.out ?? []);
     if (next.length === 0) {
       await this.finalizeRun(organizationId, projectId, runId);
@@ -1619,6 +1769,25 @@ export class Orchestrator {
     for (const n of next) {
       await this.startWorkflow(organizationId, projectId, runId, n);
     }
+  }
+
+  /**
+   * A run whose Planner / PM finished in backlog mode (it filed issues
+   * instead of planning code): no further workflow starts, so lifecycles
+   * without a graph end there too.
+   */
+  private async wroteBacklog(organizationId: string, runId: string): Promise<boolean> {
+    const n = await withTenant(organizationId, (tx) =>
+      tx.agentStep.count({
+        where: {
+          workflowRun: { dailyRunId: runId },
+          agentKind: { in: [...PLANNING_AGENT_KINDS] },
+          status: 'done',
+          output: { path: ['mode'], equals: BACKLOG_MODE },
+        },
+      }),
+    );
+    return n > 0;
   }
 
   /** A plan-only run whose planning agent finished: no further workflow starts. */
@@ -2030,28 +2199,21 @@ export class Orchestrator {
 
   // ─── 6. Dispatch (manual operations) ────────────────────────────────────
 
+  /**
+   * Nothing ships from this queue. Promotion is Build release in the
+   * API (it marks changesets promoted and emits CHANGESET_PROMOTED),
+   * rollback is the API's rollback path (it emits
+   * CHANGESET_ROLLED_BACK), and digest buttons only record decisions.
+   * Older API and Slack builds enqueued `promote`, `rollback` and
+   * `group_promote` jobs here after emitting their own events, so a job
+   * still in the queue is logged and dropped rather than emitting a
+   * second event.
+   */
   async handleDispatch(name: string, data: any): Promise<void> {
-    if (name === 'promote') {
-      await this.deps.eventlog.emit({
-        organizationId: data.organizationId,
-        projectId: data.projectId ?? '',
-        changesetId: data.changesetId,
-        type: 'CHANGESET_PROMOTED',
-        actor: { kind: 'user', id: data.userId },
-        payload: { changesetId: data.changesetId },
-      });
-      // The dev->prod adapter call lives in the runner via a synthetic step.
-    }
-    if (name === 'rollback') {
-      await this.deps.eventlog.emit({
-        organizationId: data.organizationId,
-        projectId: data.projectId ?? '',
-        changesetId: data.changesetId,
-        type: 'CHANGESET_ROLLED_BACK',
-        actor: { kind: 'user', id: data.userId },
-        payload: { changesetId: data.changesetId },
-      });
-    }
+    this.deps.logger.info(
+      { name, changesetId: data?.changesetId ?? null },
+      'dispatch: nothing to do; promotion and rollback run in the API',
+    );
   }
 
   async handleWebhook(name: string, data: any): Promise<void> {
@@ -2060,7 +2222,6 @@ export class Orchestrator {
       await handleSlackInteractivity(data?.event, {
         logger: this.deps.logger,
         eventlog: this.deps.eventlog,
-        dispatchQueue: this.dispatchQueue,
       });
       return;
     }

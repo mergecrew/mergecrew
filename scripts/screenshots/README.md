@@ -33,7 +33,8 @@ page (`01-landing`) only renders if you flip auto-login off — see below.
 pnpm screenshots                                # all routes, desktop + mobile, light + dark
 pnpm screenshots -- --routes 06-timeline        # just the hero
 pnpm screenshots -- --routes 06-timeline,07-digest --viewport desktop --theme dark
-pnpm screenshots -- --url https://staging.mergecrew.io
+pnpm screenshots -- --url https://staging.example.com
+pnpm screenshots -- --theme light --viewport desktop --fold   # what docs/ uses
 ```
 
 Output files are named `<name>.<theme>.<viewport>.png`, e.g.
@@ -42,17 +43,20 @@ stable names.
 
 ## Flags
 
-| Flag         | Default                              | Notes                                                |
-| ------------ | ------------------------------------ | ---------------------------------------------------- |
-| `--url`      | `http://localhost:3000`              | Or set `MERGECREW_SCREENSHOT_URL`                    |
-| `--out`      | `docs/assets/screenshots`            | Output directory                                     |
-| `--routes`   | _(all)_                              | Comma-separated route `name`s from `routes.ts`       |
-| `--viewport` | `both`                               | `desktop` (1440×900 @2x), `mobile` (390×844 @3x)     |
-| `--theme`    | `both`                               | `light`, `dark`                                      |
-| `--headed`   | `false`                              | Open a visible browser (useful for debugging)        |
-| `--timeout`  | `20000`                              | Per-navigation timeout in ms                         |
+| Flag         | Default                   | Notes                                              |
+| ------------ | ------------------------- | -------------------------------------------------- |
+| `--url`      | `http://localhost:3000`   | Or set `MERGECREW_SCREENSHOT_URL`                  |
+| `--out`      | `docs/assets/screenshots` | Output directory                                   |
+| `--routes`   | _(all)_                   | Comma-separated route `name`s from `routes.ts`     |
+| `--viewport` | `both`                    | `desktop` (1440×900 @2x), `mobile` (390×844 @3x)   |
+| `--theme`    | `both`                    | `light`, `dark`                                    |
+| `--headed`   | `false`                   | Open a visible browser (useful for debugging)      |
+| `--fold`     | `false`                   | Capture the viewport only instead of the full page |
+| `--timeout`  | `20000`                   | Per-navigation timeout in ms                       |
 
-The seeded `demo` org and `acme` project work out of the box. To screenshot a
+The seeded `demo` org and `demo-saas` project work out of the box. The demo
+project's coachmark tour is marked done before each capture so it doesn't
+cover the page. To screenshot a
 different tenant, set:
 
 ```bash

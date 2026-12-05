@@ -308,6 +308,24 @@ describe('explainFailure', () => {
     ).toBe('The AI provider rejected a request.');
   });
 
+  it('tells an out-of-credit provider apart from a rate limit', () => {
+    const credit = 'The AI provider account is out of credit.';
+    expect(
+      explainFailure(
+        'provider_out_of_credit: openai insufficient_quota (HTTP 429): 429 You exceeded your current quota',
+      )?.title,
+    ).toBe(credit);
+    expect(
+      explainFailure(
+        '400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}',
+      )?.title,
+    ).toBe(credit);
+    expect(
+      explainFailure('rate_limit_retries_exhausted: the provider kept rate-limiting this step')
+        ?.title,
+    ).toBe('The AI provider kept rate-limiting the request, so the step stopped retrying.');
+  });
+
   it('keeps unknown reasons readable and returns null for none', () => {
     expect(explainFailure('something_odd')).toEqual({
       title: 'Failed: something odd',
@@ -320,6 +338,19 @@ describe('explainFailure', () => {
 
 describe('buildRunStory', () => {
   const now = Date.parse('2026-01-05T11:00:00Z');
+
+  it('shows why a repo mergecrew.yaml was not applied, once', () => {
+    const input = reviewedRun();
+    const message = 'mergecrew.yaml in the repo was not applied: it has no `lifecycle:` section.';
+    const ev = {
+      type: 'CONFIG_NOT_APPLIED',
+      occurredAt: '2026-01-05T10:00:00Z',
+      payload: { path: 'mergecrew.yaml', message, lifecycleVersion: 3 },
+    };
+    input.events = [...(input.events ?? []), ev, ev];
+    expect(buildRunStory(input, now).notices).toEqual([message]);
+    expect(buildRunStory(reviewedRun(), now).notices).toEqual([]);
+  });
 
   it('tells a reviewed run in order with results, links and costs', () => {
     const story = buildRunStory(reviewedRun(), now);

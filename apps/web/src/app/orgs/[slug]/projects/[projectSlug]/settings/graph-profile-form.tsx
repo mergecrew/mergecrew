@@ -95,7 +95,7 @@ graph:
           <p className="text-xs text-muted">
             Validated on save. See{' '}
             <a
-              href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/18-multi-agent.md"
+              href="https://github.com/mergecrew/mergecrew/blob/main/docs/concepts.md#agents-and-roles"
               target="_blank"
               rel="noreferrer"
               className="text-accent underline-offset-[3px] hover:underline hover:text-zinc-700 dark:hover:text-muted-2"

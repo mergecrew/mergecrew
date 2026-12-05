@@ -1,6 +1,6 @@
 # Per-run workspace image for Java stacks (#567).
 # Ships Temurin 25 (LTS) + Maven + Gradle so both major build systems work
-# out of the box. See docs/03-infrastructure/22-runner-images.md.
+# out of the box. See docs/runners.md#runner-workspace-images.
 
 ARG JDK_TAG=25.0.5.1_2-jdk-noble
 FROM eclipse-temurin:${JDK_TAG}
@@ -61,6 +61,17 @@ RUN groupadd --system --gid 1001 mergecrew \
 RUN mkdir -p /workspace \
     && chown 1001:1001 /workspace \
     && chmod 0775 /workspace
+
+# The sandbox runs as whatever uid the driver picks (often without a
+# passwd entry, so no home of its own), with a read-only root and a
+# writable tmpfs at /home/mergecrew. Point HOME there, keep mise's
+# installs there too, and put its shims first on PATH so the versions a
+# repo pins in .tool-versions / .mise.toml win over the image's.
+ENV HOME=/home/mergecrew \
+    MISE_DATA_DIR=/home/mergecrew/.local/share/mise \
+    MISE_TRUSTED_CONFIG_PATHS=/workspace \
+    MISE_YES=1
+ENV PATH=/home/mergecrew/.local/share/mise/shims:/home/mergecrew/.local/bin:${PATH}
 
 USER mergecrew
 WORKDIR /workspace

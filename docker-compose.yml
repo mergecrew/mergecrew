@@ -6,7 +6,7 @@ services:
     # is new (`postgresql_data`): a Postgres 16 volume (`postgres_data`)
     # is left as it was and never upgraded in place. To carry data over,
     # see "Upgrading the local Postgres to 18" in
-    # docs/03-infrastructure/01-overview.md.
+    # docs/self-hosting.md.
     image: pgvector/pgvector:0.8.7-pg18-trixie
     container_name: mergecrew-postgres
     environment:

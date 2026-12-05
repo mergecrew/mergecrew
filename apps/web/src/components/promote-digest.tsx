@@ -196,13 +196,14 @@ export function PromoteDigest({
             {isSingleEnv ? (
               <>
                 <span className="font-medium">Marked reviewed.</span> Approved changesets have left
-                the digest.
+                the digest and show as Shipped; Roll back is on each changeset&apos;s page.
               </>
             ) : (
               <>
                 <span className="font-medium">Release built.</span>{' '}
                 <span className="font-mono text-xs">{runFlash.releaseRef}</span> is on the remote.
-                Your CI takes over from here.
+                Your CI takes over from here. The released changesets show as Shipped; Roll back is
+                on each changeset&apos;s page.
               </>
             )}
           </div>

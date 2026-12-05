@@ -186,6 +186,24 @@ jobs:
           docker run --rm "$IMG" sh -c 'echo ok > /workspace/.contract && cat /workspace/.contract'
 
       - if: steps.gate.outputs.run == '1'
+        name: Image contract — works on a read-only root as another uid
+        # How the docker driver runs it: the runner's uid (no passwd
+        # entry), read-only root, tmpfs /tmp and /home/mergecrew.
+        run: |
+          IMG="${{ env.IMAGE }}:${{ steps.tags.outputs.primary }}"
+          docker run --rm --read-only --user 10003:10003 \
+            --tmpfs /tmp:rw,mode=1777 --tmpfs /home/mergecrew:rw,uid=10003,gid=10003 \
+            "$IMG" bash -c '
+              set -e
+              test "$HOME" = /home/mergecrew
+              touch "$HOME/.probe"
+              case ":$PATH:" in *":$MISE_DATA_DIR/shims:"*) ;; *) echo "mise shims not on PATH"; exit 1 ;; esac
+              if command -v go >/dev/null; then
+                mkdir -p "$(go env GOMODCACHE)" "$(go env GOCACHE)"
+              fi
+              if [ "${{ matrix.stack }}" = node ]; then pnpm --version; fi'
+
+      - if: steps.gate.outputs.run == '1'
         name: Image contract — size budget
         env:
           IMAGE: ${{ env.IMAGE }}
@@ -206,7 +224,7 @@ jobs:
           IMG="${{ env.IMAGE }}:${{ steps.tags.outputs.primary }}"
           case "${{ matrix.stack }}" in
             node)
-              docker run --rm "$IMG" node --version
+              docker run --rm "$IMG" sh -c 'node --version && pnpm --version && yarn --version && corepack --version'
               ;;
             python)
               docker run --rm "$IMG" sh -c 'python3 --version && uv --version && poetry --version && ruff --version && mypy --version && pytest --version && black --version'

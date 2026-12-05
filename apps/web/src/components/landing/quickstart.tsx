@@ -29,7 +29,7 @@ export function Quickstart() {
         </div>
         <div className="mt-8 flex flex-wrap items-center gap-[14px]">
           <LinkButton
-            href="https://github.com/mergecrew/mergecrew/blob/main/docs/00-quickstart.md"
+            href="https://github.com/mergecrew/mergecrew/blob/main/docs/getting-started.md"
             variant="energy"
             size="lg"
           >

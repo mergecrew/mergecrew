@@ -386,6 +386,7 @@ export class GitHubProvider implements VcsProvider {
       merge_method: opts.method,
       commit_title: opts.commitTitle,
       commit_message: opts.commitMessage,
+      sha: opts.sha,
     });
     return { sha: r.data.sha, merged: r.data.merged };
   }

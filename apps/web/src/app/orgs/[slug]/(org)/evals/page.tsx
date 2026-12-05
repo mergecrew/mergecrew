@@ -69,7 +69,7 @@ export default async function EvalsPage({
         }
         actions={
           <a
-            href="https://github.com/mergecrew/mergecrew/blob/main/docs/03-infrastructure/15-evals.md"
+            href="https://github.com/mergecrew/mergecrew/blob/main/docs/evals.md"
             target="_blank"
             rel="noreferrer"
             className="text-[12.5px] text-muted underline-offset-[3px] hover:text-ink hover:underline"

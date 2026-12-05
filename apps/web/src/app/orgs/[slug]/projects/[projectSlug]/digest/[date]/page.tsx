@@ -1,7 +1,10 @@
 import { api, apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
-import { Card, Chip, Button, PageHead } from '@/components/ui';
+import { hasRole } from '@/lib/role';
+import { Card, Chip, Button, LinkButton, PageHead } from '@/components/ui';
 import { safeVcsUrl } from '@/lib/pr-links';
+import { canRollBack, inReadyToPromote } from '@/lib/digest-actions';
+import { RollbackButton } from '../../changesets/[csId]/rollback-button';
 
 export default async function DigestPage({
   params,
@@ -14,6 +17,7 @@ export default async function DigestPage({
     `/v1/orgs/${slug}/projects/${projectSlug}/digest/${date}`,
     { session },
   );
+  const isAdmin = await hasRole(slug, session, 'admin');
 
   return (
     <main className="mx-auto max-w-[1080px] px-4 py-5 sm:px-9 sm:py-7">
@@ -32,6 +36,14 @@ export default async function DigestPage({
         }
       />
 
+      {digest.items.length > 0 && (
+        <p className="mb-3 text-[12.5px] text-muted">
+          Promote takes you to Ready to promote on the project page, where Build release ships
+          changes. Roll back opens a revert pull request for a shipped change. Defer only records
+          your decision.
+        </p>
+      )}
+
       {digest.items.length === 0 && (
         <Card className="p-5">
           <p className="text-[13.5px] text-muted">Quiet day — no changesets dispatched.</p>
@@ -40,8 +52,8 @@ export default async function DigestPage({
 
       <ul className="space-y-3 m-0 list-none p-0">
         {digest.items.map((cs) => (
-          <li key={cs.id}>
-            <ChangesetCard cs={cs} orgSlug={slug} projectSlug={projectSlug} />
+          <li key={cs.id} id={`changeset-${cs.id}`}>
+            <ChangesetCard cs={cs} orgSlug={slug} projectSlug={projectSlug} isAdmin={isAdmin} />
           </li>
         ))}
       </ul>
@@ -53,10 +65,12 @@ function ChangesetCard({
   cs,
   orgSlug,
   projectSlug,
+  isAdmin,
 }: {
   cs: any;
   orgSlug: string;
   projectSlug: string;
+  isAdmin: boolean;
 }) {
   return (
     <Card className="p-5">
@@ -90,26 +104,27 @@ function ChangesetCard({
           </div>
         </div>
         <div className="flex shrink-0 flex-col gap-2">
-          <DecisionForm
-            orgSlug={orgSlug}
-            projectSlug={projectSlug}
-            csId={cs.id}
-            kind="promote"
-            label="Promote"
-          />
-          <DecisionForm
-            orgSlug={orgSlug}
-            projectSlug={projectSlug}
-            csId={cs.id}
-            kind="rollback"
-            label="Rollback"
-          />
+          {/* Shipping happens only through Build release, so Promote links there. */}
+          {inReadyToPromote(cs) && (
+            <LinkButton
+              href={`/orgs/${orgSlug}/projects/${projectSlug}#ready-to-promote`}
+              variant="energy"
+              size="sm"
+              title="Opens Ready to promote on the project page. The change ships when you run Build release there."
+            >
+              Promote →
+            </LinkButton>
+          )}
+          {isAdmin && canRollBack(cs) && (
+            <RollbackButton slug={orgSlug} projectSlug={projectSlug} csId={cs.id} />
+          )}
           <DecisionForm
             orgSlug={orgSlug}
             projectSlug={projectSlug}
             csId={cs.id}
             kind="defer"
             label="Defer"
+            title="Records that you'd hold this change. Its status doesn't change and it stays in Ready to promote."
           />
         </div>
       </div>
@@ -137,12 +152,14 @@ function DecisionForm({
   csId,
   kind,
   label,
+  title,
 }: {
   orgSlug: string;
   projectSlug: string;
   csId: string;
   kind: string;
   label: string;
+  title?: string;
 }) {
   return (
     <form action={decisionAction}>
@@ -150,10 +167,7 @@ function DecisionForm({
       <input type="hidden" name="projectSlug" value={projectSlug} />
       <input type="hidden" name="csId" value={csId} />
       <input type="hidden" name="kind" value={kind} />
-      <Button
-        size="sm"
-        variant={kind === 'promote' ? 'energy' : kind === 'rollback' ? 'danger' : 'ghost'}
-      >
+      <Button size="sm" variant="ghost" title={title}>
         {label}
       </Button>
     </form>

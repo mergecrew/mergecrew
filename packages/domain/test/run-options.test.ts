@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveRunCap, isPlanningKind, runBatchOf, runCapSource, runOptionsOf } from '../src/run-options.js';
+import {
+  effectiveRunCap,
+  isPlanningKind,
+  runBatchOf,
+  runCapSource,
+  runDryRunOf,
+  runOptionsOf,
+} from '../src/run-options.js';
 
 describe('runOptionsOf', () => {
   it('reads the options a run was started with', () => {
@@ -50,5 +57,18 @@ describe('isPlanningKind', () => {
     expect(isPlanningKind('PM')).toBe(true);
     expect(isPlanningKind('Coder')).toBe(false);
     expect(isPlanningKind(undefined)).toBe(false);
+  });
+});
+
+describe('runDryRunOf', () => {
+  it('reads the dry-run setting recorded when the run started', () => {
+    expect(runDryRunOf({ manual: true, dryRun: true })).toBe(true);
+    expect(runDryRunOf({ dryRun: false })).toBe(false);
+  });
+
+  it('is null when the run has none recorded, so callers use the project setting', () => {
+    expect(runDryRunOf(null)).toBeNull();
+    expect(runDryRunOf({ manual: true })).toBeNull();
+    expect(runDryRunOf({ dryRun: 'yes' })).toBeNull();
   });
 });

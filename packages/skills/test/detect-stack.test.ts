@@ -94,6 +94,61 @@ describe('detectStack', () => {
     expect(s.commands.test).toEqual({ cmd: './gradlew', args: ['test'] });
   });
 
+  it("Gradle without a wrapper → the image's gradle", async () => {
+    await touch(workspace, 'build.gradle.kts');
+    const s = await detectStack(workspace);
+    expect(s.packageManager).toBe('gradle');
+    expect(s.commands.install).toEqual({ cmd: 'gradle', args: ['dependencies'] });
+    expect(s.commands.test).toEqual({ cmd: 'gradle', args: ['test'] });
+  });
+
+  it('pyproject.toml without a lockfile or requirements.txt → pip install -e .', async () => {
+    await touch(workspace, 'pyproject.toml');
+    const s = await detectStack(workspace);
+    expect(s.packageManager).toBe('pip');
+    expect(s.commands.install).toEqual({ cmd: 'pip', args: ['install', '-e', '.'] });
+    expect(s.commands.test).toEqual({ cmd: 'pytest', args: [] });
+  });
+
+  it('pyproject.toml with requirements.txt keeps installing the requirements', async () => {
+    await touch(workspace, 'pyproject.toml', 'requirements.txt');
+    const s = await detectStack(workspace);
+    expect(s.commands.install).toEqual({ cmd: 'pip', args: ['install', '-r', 'requirements.txt'] });
+  });
+
+  it('Rails app with a root package.json → Ruby', async () => {
+    await touch(workspace, 'Gemfile', 'package.json', 'yarn.lock', 'config.ru');
+    await fs.mkdir(path.join(workspace, 'bin'));
+    await touch(workspace, 'bin/rails');
+    const s = await detectStack(workspace);
+    expect(s.language).toBe('ruby');
+    expect(s.commands.install).toEqual({ cmd: 'bundle', args: ['install'] });
+  });
+
+  it('a Gemfile beside package.json without a Rack app stays Node (React Native)', async () => {
+    await touch(workspace, 'Gemfile', 'package.json', 'yarn.lock');
+    const s = await detectStack(workspace);
+    expect(s.language).toBe('node');
+    expect(s.packageManager).toBe('yarn');
+  });
+
+  it('.NET solution → dotnet commands', async () => {
+    await touch(workspace, 'App.sln');
+    const s = await detectStack(workspace);
+    expect(s.language).toBe('dotnet');
+    expect(s.packageManager).toBe('dotnet');
+    expect(s.commands.install).toEqual({ cmd: 'dotnet', args: ['restore'] });
+    expect(s.commands.typecheck).toEqual({ cmd: 'dotnet', args: ['build', '--no-restore'] });
+    expect(s.commands.lint).toEqual({ cmd: 'dotnet', args: ['format', '--verify-no-changes'] });
+    expect(s.commands.test).toEqual({ cmd: 'dotnet', args: ['test'] });
+  });
+
+  it('.NET project file wins over a root package.json', async () => {
+    await touch(workspace, 'Api.csproj', 'package.json');
+    const s = await detectStack(workspace);
+    expect(s.language).toBe('dotnet');
+  });
+
   it('PHP (Composer) → composer commands', async () => {
     await touch(workspace, 'composer.json');
     const s = await detectStack(workspace);

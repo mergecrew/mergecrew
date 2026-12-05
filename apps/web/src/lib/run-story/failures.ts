@@ -85,6 +85,18 @@ const RULES: Rule[] = [
     fix: 'Run it again. If it keeps happening, report it with the details below.',
   },
   {
+    // Out of credit is matched before rate limits: OpenAI sends it as a 429.
+    // Anthropic's low-balance error is a plain 400, so its text is matched here.
+    test: /^provider_out_of_credit|credit balance is too low/i,
+    title: 'The AI provider account is out of credit.',
+    fix: 'Add credit or check billing with the provider, or put a model from another provider first in the LLM profile. Then run it again.',
+  },
+  {
+    test: /^rate_limit_retries_exhausted/,
+    title: 'The AI provider kept rate-limiting the request, so the step stopped retrying.',
+    fix: 'Raise your provider tier or put a model from another provider first in the LLM profile, then run it again.',
+  },
+  {
     test: /rate.?limit|\b429\b/i,
     title: 'The AI provider rate-limited the request.',
     fix: 'Wait a few minutes and run it again.',

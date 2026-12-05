@@ -4,7 +4,7 @@
 
 ## Context
 
-The codebase already has long-form design docs under `docs/02-architecture/` (e.g. `13-runner-isolation.md`, `14-runner-microvm-decision.md`) that mix two distinct things: how a subsystem works today, and the reasoning behind the shape we landed on. The second part — the why — is what new contributors and future-us actually need when revisiting a choice, but it's buried inside multi-page exploratory writeups that are hard to scan and harder to keep current.
+The codebase already has long-form design docs under `docs/internals/architecture.md` (e.g. `13-runner-isolation.md`, `14-runner-microvm-decision.md`) that mix two distinct things: how a subsystem works today, and the reasoning behind the shape we landed on. The second part — the why — is what new contributors and future-us actually need when revisiting a choice, but it's buried inside multi-page exploratory writeups that are hard to scan and harder to keep current.
 
 The V2.af "Tenant-owned runners (BYO)" milestone has a cluster of decisions whose rationale must outlive the PRs that implement them: transport choice (long-poll vs WebSocket), queue topology, default-deny on missing profile, cloud-credential storage strategy, and several more. Capturing them inline in design docs would double the docs' length; capturing them in PR descriptions makes them un-searchable after merge.
 
@@ -12,7 +12,7 @@ The V2.af "Tenant-owned runners (BYO)" milestone has a cluster of decisions whos
 
 We will keep an ADR log under `docs/adrs/` using Michael Nygard's format. Each decision lives in its own file `NNNN-short-slug.md` with sections Status / Context / Decision / Consequences / Alternatives. `docs/adrs/README.md` indexes all ADRs with their status.
 
-ADRs are immutable once accepted. To change a decision we add a new ADR and mark the old one `Superseded by ADR-XXXX`. Design docs under `docs/02-architecture/` continue to describe current behavior; they link out to ADRs for the rationale.
+ADRs are immutable once accepted. To change a decision we add a new ADR and mark the old one `Superseded by ADR-XXXX`. Design docs under `docs/internals/architecture.md` continue to describe current behavior; they link out to ADRs for the rationale.
 
 ## Consequences
 

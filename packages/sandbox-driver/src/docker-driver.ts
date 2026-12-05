@@ -61,7 +61,7 @@ export interface DockerDriverOpts {
    * present (#573). The default `none` keeps containers offline;
    * operators provision a `mergecrew-egress` network with nftables
    * rules that ACCEPT traffic to allowlisted IPs and DROP everything
-   * else (see docs/03-infrastructure/23-runner-network-policy.md).
+   * else (see docs/runners.md#network-egress).
    * Operators set this via RUNNER_EGRESS_NETWORK without touching code.
    */
   egressNetwork?: string;
@@ -137,7 +137,7 @@ export interface DockerDriverOpts {
  *   --user <uid>:<gid>       the supervisor's own ids (10003 in prod
  *                            compose), or 1001:1001 under a root
  *                            supervisor; see dockerSandboxIds
- *   --read-only + tmpfs for /tmp and /home/mergecrew
+ *   --read-only + tmpfs (exec, nosuid, nodev) for /tmp and /home/mergecrew
  *   --network none           (or the operator's egress network when the
  *                             project has an egress allowlist)
  *   --cap-drop ALL
@@ -245,7 +245,7 @@ export class DockerDriver implements SandboxDriver {
     // recursive chown: it warns instead of failing when the supervisor
     // can't chown (files another uid left behind), so operators can
     // debug without staring at opaque EACCES errors inside the
-    // container. See docs/03-infrastructure/22-runner-images.md.
+    // container. See docs/runners.md#runner-workspace-images.
     await chownWorkspaceForSandbox(opts.workspacePath, this.logger).catch(() => {});
     const image = opts.image ?? this.defaultImage;
     assertValidImageRef(image);
@@ -715,8 +715,13 @@ export class DockerDriver implements SandboxDriver {
     const { uid, gid } = dockerSandboxIds();
     args.push('--user', `${uid}:${gid}`);
     args.push('--read-only');
-    args.push('--tmpfs', '/tmp:rw,size=512m,mode=1777');
-    args.push('--tmpfs', `/home/mergecrew:rw,size=512m,uid=${uid},gid=${gid}`);
+    // `exec`: Docker mounts --tmpfs noexec by default, which breaks
+    // toolchains that run what they just built or installed there:
+    // `go test` runs its test binaries from /tmp, mise and `pip
+    // install --user` put executables in the home directory. The
+    // writable checkout at /workspace is executable anyway.
+    args.push('--tmpfs', '/tmp:rw,exec,size=512m,mode=1777');
+    args.push('--tmpfs', `/home/mergecrew:rw,exec,size=512m,uid=${uid},gid=${gid}`);
     args.push('--volume', `${opts.workspacePath}:${CONTAINER_WORKSPACE}:rw`);
     // Git metadata is read-only inside the sandbox. The supervisor runs
     // git (add / commit / push) against this directory, so sandboxed

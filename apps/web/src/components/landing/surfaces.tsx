@@ -70,11 +70,36 @@ const TIMELINE_ROWS: {
 ];
 
 const DIGEST_PRS: { id: string; t: string; m: string; v: Verdict }[] = [
-  { id: '#418', t: 'Fix calendar event drag — off-grid drop targets', m: 'apps/web · +132 / -25 · low risk', v: 'ok' },
-  { id: '#419', t: 'Migrate billing tables to RLS policies', m: 'packages/db · +84 / -12 · review needed', v: 'review' },
-  { id: '#420', t: 'Slack adapter — handle webhook retry storms', m: 'packages/adapters-comms · +41 / -8', v: 'ok' },
-  { id: '#421', t: 'Docs: deploy-targets cookbook — Render section', m: 'docs/03-infrastructure · +280 / 0', v: 'ok' },
-  { id: '#422', t: 'Worker-cron: backoff on rate-limit', m: 'apps/worker-cron · defer to Monday', v: 'defer' },
+  {
+    id: '#418',
+    t: 'Fix calendar event drag — off-grid drop targets',
+    m: 'apps/web · +132 / -25 · low risk',
+    v: 'ok',
+  },
+  {
+    id: '#419',
+    t: 'Migrate billing tables to RLS policies',
+    m: 'packages/db · +84 / -12 · review needed',
+    v: 'review',
+  },
+  {
+    id: '#420',
+    t: 'Slack adapter — handle webhook retry storms',
+    m: 'packages/adapters-comms · +41 / -8',
+    v: 'ok',
+  },
+  {
+    id: '#421',
+    t: 'Docs: deploy-targets cookbook — Render section',
+    m: 'docs/connect-repo.md · +280 / 0',
+    v: 'ok',
+  },
+  {
+    id: '#422',
+    t: 'Worker-cron: backoff on rate-limit',
+    m: 'apps/worker-cron · defer to Monday',
+    v: 'defer',
+  },
 ];
 
 function ScreenChrome({ title, right }: { title: string; right: React.ReactNode }) {

@@ -131,7 +131,7 @@ export const RESTRICTED_KIND_CAPPED_FETCH_SKILL = 'web.fetch_url';
  *   can't edit files or commit).
  * - The post-deploy reporters file what they find as tracker issues. Agent
  *   filed issues always get the proposed label, are capped per run and
- *   deduplicated (see docs/03-infrastructure/38-issues-backlog.md), so a
+ *   deduplicated (see docs/concepts.md#tasks-the-backlog), so a
  *   maintainer decides what becomes work.
  *
  * No restricted kind gets `memory.store`: these kinds read untrusted

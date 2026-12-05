@@ -65,8 +65,17 @@ export interface IssueFilingPolicy {
   maxPerRun: number;
   /** Added to every issue an agent files (default `mergecrew:proposed`). */
   proposedLabel: string;
-  /** Never applied by agents: only a maintainer approves an issue. */
+  /**
+   * Never applied by agents: only a maintainer approves an issue, except
+   * through `queueLabel` below.
+   */
   approvalLabel: string;
+  /**
+   * Also applied to every issue filed (the approval label), so the issue
+   * sync queues it. Set only for backlog-mode steps of a project that
+   * turned on `queueBacklogIssues`; unset everywhere else.
+   */
+  queueLabel?: string;
   /** Take one of the run's remaining slots; false when the run is at its cap. */
   reserve(): Promise<boolean>;
   /** Give a slot back (the issue wasn't filed). */
@@ -138,11 +147,12 @@ const trackerCreateIssue: AnySkill = {
 
 /**
  * Labels for an agent-filed issue: the caller's, minus the approval label
- * (agents never approve work), plus the proposed label.
+ * (agents never approve work), plus the proposed label, plus the policy's
+ * `queueLabel` when it has one (backlog mode with `queueBacklogIssues`).
  */
 export function issueLabels(
   raw: unknown,
-  policy?: Pick<IssueFilingPolicy, 'approvalLabel' | 'proposedLabel'>,
+  policy?: Pick<IssueFilingPolicy, 'approvalLabel' | 'proposedLabel' | 'queueLabel'>,
 ): string[] | undefined {
   const asked = Array.isArray(raw)
     ? raw.filter((l): l is string => typeof l === 'string' && l.trim() !== '').map((l) => l.trim())
@@ -151,7 +161,8 @@ export function issueLabels(
   const approval = policy.approvalLabel.toLowerCase();
   const proposed = policy.proposedLabel.toLowerCase();
   const kept = asked.filter((l) => l.toLowerCase() !== approval && l.toLowerCase() !== proposed);
-  return [...new Set([...kept, policy.proposedLabel])].slice(0, 10);
+  const queue = policy.queueLabel?.trim() ? [policy.queueLabel.trim()] : [];
+  return [...new Set([...kept.slice(0, 10 - 1 - queue.length), policy.proposedLabel, ...queue])];
 }
 
 const trackerCommentIssue: AnySkill = {

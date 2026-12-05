@@ -64,6 +64,25 @@ describe('runWhen + budgetProfiles in mergecrew.yaml', () => {
     expect(r.issues[0]!.message).toContain('unknown agent "source-checkr"');
   });
 
+  it('reports a budget profile naming an unknown workflow on its line', () => {
+    const bad = YAML_OK.replace('  research:\n', '  quick:\n    workflow: quick\n  research:\n');
+    const r = safeParseMergecrewYaml(bad);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.issues[0]).toMatchObject({
+      path: 'budgetProfiles.quick.workflow',
+      line: 14,
+      kind: 'schema',
+    });
+    expect(r.issues[0]!.message).toContain('unknown workflow "quick"');
+
+    const ok = bad.replace(
+      '      agents: [planner, coder, reviewer, source-checker]\n',
+      '      agents: [planner, coder, reviewer, source-checker]\n    - id: quick\n      agents: [coder, reviewer]\n',
+    );
+    expect(parseMergecrewYaml(ok).parsed.budgetProfiles!.quick!.workflow).toBe('quick');
+  });
+
   it('mergeWithDefault keeps budgetProfiles and runner', () => {
     const merged = mergeWithDefault(parseMergecrewYaml(YAML_OK).parsed);
     expect(merged.budgetProfiles?.research?.agents.coder).toEqual({ usd: 3 });

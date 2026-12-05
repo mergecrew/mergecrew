@@ -72,12 +72,13 @@ def test_204_returns_none():
     assert mc.request("DELETE", "/v1/orgs/{slug}/api-keys/{id}", path_params={"slug": "demo", "id": "k1"}) is None
 
 
-def test_default_base_url_is_production():
-    mc = Mergecrew(api_key="mc_live_x")
-    assert str(mc._client.base_url) == "https://api.mergecrew.dev"
-    mc.close()
+def test_base_url_is_required():
+    with pytest.raises(TypeError):
+        Mergecrew(api_key="mc_live_x")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="base_url"):
+        Mergecrew(api_key="mc_live_x", base_url="")
 
 
 def test_empty_api_key_rejected():
     with pytest.raises(ValueError):
-        Mergecrew(api_key="")
+        Mergecrew(api_key="", base_url="http://api.test")

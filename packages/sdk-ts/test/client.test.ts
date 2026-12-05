@@ -27,18 +27,7 @@ describe('createMergecrew', () => {
     expect(res.error).toBeUndefined();
   });
 
-  it('defaults baseUrl to the production host', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
-    );
-
-    const mc = createMergecrew({
-      apiKey: 'mc_live_anything',
-      clientOptions: { fetch: fetchMock as any },
-    });
-    await mc.GET('/v1/orgs/{slug}/projects', { params: { path: { slug: 'demo' } } });
-
-    const req = fetchMock.mock.calls[0]![0] as Request;
-    expect(req.url.startsWith('https://api.mergecrew.dev/')).toBe(true);
+  it('requires baseUrl', () => {
+    expect(() => createMergecrew({ apiKey: 'mc_live_anything', baseUrl: '' })).toThrow(/baseUrl/);
   });
 });

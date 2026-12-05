@@ -32,6 +32,8 @@ type Task = {
   issueUrl?: string | null;
   issueNumber?: number | null;
   cancelReason?: string | null;
+  /** Run order from the issue tracker's priority order; null runs after ranked tasks. */
+  queueRank?: number | null;
   createdAt: string;
   submittedBy?: string | null;
   pickedUpRun?: { id: string; status: string; startedAt?: string | null; finishedAt?: string | null } | null;
@@ -62,9 +64,20 @@ export default async function TasksPage({
   ]);
 
   const tasks = tasksRes?.items ?? [];
+  // The order runs take them in (QUEUED_TASK_ORDER): ranked tasks by
+  // rank, then the rest oldest first.
   const queued = tasks
     .filter((t) => t.status === 'queued')
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort((a, b) => {
+      const ra = a.queueRank ?? null;
+      const rb = b.queueRank ?? null;
+      if (ra !== rb) {
+        if (ra === null) return 1;
+        if (rb === null) return -1;
+        return ra - rb;
+      }
+      return a.createdAt.localeCompare(b.createdAt);
+    });
   const history = tasks.filter((t) => t.status !== 'queued').slice(0, HISTORY_LIMIT);
 
   const runNowBlockedReason = project.readiness
@@ -83,8 +96,9 @@ export default async function TasksPage({
         title="Tasks"
         meta={
           <span>
-            Tell mergecrew what to work on. Each run takes the oldest queued task, plans it, writes the
-            code and opens a pull request.
+            Tell mergecrew what to work on. Each run takes the next queued task (the oldest, unless
+            the issue tracker sets a priority order), plans it, writes the code and opens a pull
+            request.
           </span>
         }
       />

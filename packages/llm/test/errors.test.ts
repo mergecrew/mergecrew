@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyProviderError, retryAfterFromHeaders } from '../src/index.js';
+import { classifyProviderError, outOfCreditReason, retryAfterFromHeaders } from '../src/index.js';
 
 describe('classifyProviderError', () => {
   it('classifies an Anthropic 429 with its retry-after header', () => {
@@ -52,6 +52,68 @@ describe('classifyProviderError', () => {
     expect(classifyProviderError(busy).kind).toBe('overloaded');
   });
 
+  it('classifies OpenAI insufficient_quota as out of credit, not a rate limit', () => {
+    const e = Object.assign(new Error('429 You exceeded your current quota'), {
+      status: 429,
+      code: 'insufficient_quota',
+      type: 'insufficient_quota',
+      error: {
+        message: 'You exceeded your current quota',
+        type: 'insufficient_quota',
+        code: 'insufficient_quota',
+      },
+      lc_error_code: 'MODEL_RATE_LIMIT',
+    });
+    expect(classifyProviderError(e)).toMatchObject({
+      kind: 'out_of_credit',
+      status: 429,
+      errorType: 'insufficient_quota',
+    });
+  });
+
+  it('recognizes the error LangChain rethrows for insufficient_quota', () => {
+    const e = Object.assign(new Error('You exceeded your current quota'), {
+      name: 'InsufficientQuotaError',
+      status: 429,
+      rateLimitReason: 'insufficient_quota',
+    });
+    expect(classifyProviderError(e).kind).toBe('out_of_credit');
+  });
+
+  it('classifies an Anthropic billing_error / HTTP 402 as out of credit', () => {
+    const typed = Object.assign(new Error('x'), {
+      status: 400,
+      error: { type: 'error', error: { type: 'billing_error' } },
+    });
+    expect(classifyProviderError(typed)).toMatchObject({
+      kind: 'out_of_credit',
+      errorType: 'billing_error',
+    });
+    expect(classifyProviderError(Object.assign(new Error('x'), { status: 402 })).kind).toBe(
+      'out_of_credit',
+    );
+  });
+
+  it('leaves a plain 400 that mentions credit as other (fails fast with the provider message)', () => {
+    const e = Object.assign(
+      new Error('Your credit balance is too low to access the Anthropic API.'),
+      {
+        status: 400,
+        error: { type: 'error', error: { type: 'invalid_request_error' } },
+      },
+    );
+    expect(classifyProviderError(e).kind).toBe('other');
+  });
+
+  it('still classifies other OpenAI 429s as rate limits', () => {
+    const e = Object.assign(new Error('x'), {
+      status: 429,
+      code: 'rate_limit_exceeded',
+      type: 'requests',
+    });
+    expect(classifyProviderError(e).kind).toBe('rate_limited');
+  });
+
   it('looks through wrapped causes', () => {
     const inner = Object.assign(new Error('x'), { status: 429 });
     expect(classifyProviderError(new Error('wrapped', { cause: inner })).kind).toBe('rate_limited');
@@ -77,5 +139,20 @@ describe('retryAfterFromHeaders', () => {
 
   it('returns undefined without a header', () => {
     expect(retryAfterFromHeaders(new Headers())).toBeUndefined();
+  });
+});
+
+describe('outOfCreditReason', () => {
+  it('names the provider, the error type and the fix', () => {
+    expect(
+      outOfCreditReason(
+        'openai',
+        { status: 429, errorType: 'insufficient_quota' },
+        'You exceeded your current quota',
+      ),
+    ).toBe(
+      'provider_out_of_credit: openai insufficient_quota (HTTP 429): You exceeded your current quota ' +
+        '(add credit or check billing with the provider, or put another provider first in the LLM profile)',
+    );
   });
 });

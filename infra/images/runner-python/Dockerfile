@@ -1,5 +1,5 @@
 # Per-run workspace image for Python stacks (#567).
-# See docs/03-infrastructure/22-runner-images.md for the contract every
+# See docs/runners.md#runner-workspace-images for the contract every
 # workspace image must meet (non-root mergecrew user uid 1001,
 # /workspace writable, required tools).
 
@@ -66,6 +66,17 @@ RUN groupadd --system --gid 1001 mergecrew \
 RUN mkdir -p /workspace \
     && chown 1001:1001 /workspace \
     && chmod 0775 /workspace
+
+# The sandbox runs as whatever uid the driver picks (often without a
+# passwd entry, so no home of its own), with a read-only root and a
+# writable tmpfs at /home/mergecrew. Point HOME there, keep mise's
+# installs there too, and put its shims first on PATH so the versions a
+# repo pins in .tool-versions / .mise.toml win over the image's.
+ENV HOME=/home/mergecrew \
+    MISE_DATA_DIR=/home/mergecrew/.local/share/mise \
+    MISE_TRUSTED_CONFIG_PATHS=/workspace \
+    MISE_YES=1
+ENV PATH=/home/mergecrew/.local/share/mise/shims:/home/mergecrew/.local/bin:${PATH}
 
 USER mergecrew
 WORKDIR /workspace

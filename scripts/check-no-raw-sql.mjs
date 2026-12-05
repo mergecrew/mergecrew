@@ -2,10 +2,10 @@
 /**
  * Raw-SQL chokepoint check (#582 / #554 T-9).
  *
- * The runner's Prisma client runs as a role that bypasses RLS so the
- * supervisor can read across tenant rows for orchestration. Every
- * regular query routes through `withTenant(orgId, …)` so RLS still
- * gates per-tenant tables. A `$queryRaw` / `$executeRaw` call with
+ * The system Prisma client runs as a role that bypasses RLS so services
+ * can read across tenant rows for orchestration. Every regular query
+ * routes through `withTenant(orgId, …)` so RLS still gates per-tenant
+ * tables. A `$queryRaw` / `$executeRaw` call with
  * user-controlled input would bypass that boundary.
  *
  * Rule: `$queryRaw*` and `$executeRaw*` are confined to `packages/db/**`
@@ -13,7 +13,7 @@
  * Existing call sites outside that allowlist must carry an inline
  * `// eslint-disable-next-line no-restricted-syntax` comment with a
  * justification, mirrored in the safelist of
- * `docs/02-architecture/11-security.md` § Raw SQL allowlist.
+ * `docs/internals/data-model.md` § Raw SQL allowlist.
  *
  * This script is the CI gate. Exits 1 with the offending file:line
  * list when a violation is found, 0 otherwise.
@@ -103,9 +103,7 @@ if (offenders.length > 0) {
     '\nFix: move the call into packages/db/, OR add a line-above comment:',
   );
   console.error('  // eslint-disable-next-line no-restricted-syntax -- <one-line justification>');
-  console.error(
-    'and append the entry to docs/02-architecture/11-security.md § Raw SQL allowlist.\n',
-  );
+  console.error('and append the entry to docs/internals/data-model.md § Raw SQL allowlist.\n');
   process.exit(1);
 }
 

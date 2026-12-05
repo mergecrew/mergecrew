@@ -15,6 +15,7 @@ import { PrismaService } from '../../common/prisma.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
 import { LoggerService } from '../../common/logger.service.js';
 import { githubProviderForOrg } from '../../common/github-providers.js';
+import { githubActionsProviderForOrg } from '../../common/github-actions-provider.js';
 
 /** Project secrets a runner step may receive (the tracker and error-tracker tokens). */
 export const RUNNER_PROJECT_SECRET_NAMES = ['TRACKER_TOKEN', 'ERROR_TRACKER_TOKEN'] as const;
@@ -32,6 +33,15 @@ export const RUNNER_TOKEN_PERMISSIONS = new Set([
   'checks',
   'statuses',
 ]);
+
+/**
+ * Read-only permissions a step may add when its project's dev deploy
+ * target is a GitHub Actions workflow on the connected repository: to
+ * follow the deploy run and read the environment URL its job reports.
+ * Starting a workflow (Actions write) stays with the API, see
+ * `RunnerCredentialsService.deployDispatch`.
+ */
+export const RUNNER_DEPLOY_READ_PERMISSIONS = new Set(['actions', 'deployments']);
 
 /** Step statuses for which credentials are still handed out. */
 const ACTIVE_STEP_STATUSES = new Set(['pending', 'running']);
@@ -52,6 +62,14 @@ export interface InstallationTokenInput {
   repositoryIds?: number[];
   repositoryNames?: string[];
   permissions?: Record<string, string>;
+}
+
+export interface DeployDispatchInput {
+  /** A branch of one of the project's changesets with an open pull request. */
+  branch: string;
+  /** Head commit of `branch` (40 hex), for `${ref.sha}`; empty when unknown. */
+  sha?: string;
+  correlationId: string;
 }
 
 /**
@@ -184,17 +202,8 @@ export class RunnerCredentialsService {
         message: 'GitHub App is not configured',
       });
     }
-    const repo = await this.prisma.withTenant(organizationId, (tx) =>
-      tx.connectedRepo.findFirst({
-        where: { projectId, disabledAt: null },
-        select: { installationId: true, repoId: true, repoFullName: true, vcsProvider: true },
-      }),
-    );
-    if (
-      !repo ||
-      (repo.vcsProvider && repo.vcsProvider !== 'github') ||
-      repo.installationId !== input.installationId
-    ) {
+    const repo = await this.connectedGitHubRepo(organizationId, projectId);
+    if (!repo || repo.installationId !== input.installationId) {
       throw new ForbiddenException({
         code: 'REPO_NOT_CONNECTED',
         message: 'installation is not the project’s connected repository',
@@ -221,8 +230,14 @@ export class RunnerCredentialsService {
         message: 'explicit token permissions are required',
       });
     }
+    const wantsDeployRead = entries.some(([name]) => RUNNER_DEPLOY_READ_PERMISSIONS.has(name));
+    const deployReadAllowed =
+      wantsDeployRead && (await this.actionsDevTarget(organizationId, projectId, repo)) !== null;
     for (const [name, level] of entries) {
-      if (!RUNNER_TOKEN_PERMISSIONS.has(name) || (level !== 'read' && level !== 'write')) {
+      const allowed = RUNNER_TOKEN_PERMISSIONS.has(name)
+        ? level === 'read' || level === 'write'
+        : RUNNER_DEPLOY_READ_PERMISSIONS.has(name) && deployReadAllowed && level === 'read';
+      if (!allowed) {
         throw new ForbiddenException({
           code: 'PERMISSION_NOT_ALLOWED',
           message: `permission not allowed: ${name}`,
@@ -243,5 +258,104 @@ export class RunnerCredentialsService {
       permissions,
     });
     return { token };
+  }
+
+  /**
+   * Start the project's dev deploy workflow for one of its changeset
+   * branches. The runner holds no Actions-write token, so it asks the
+   * API to dispatch; the API takes everything but the branch, commit and
+   * correlation id from the stored dev target, so a step can only start
+   * that one workflow, on a branch Mergecrew opened a pull request for.
+   */
+  async deployDispatch(
+    claims: StepCredentialClaims,
+    input: DeployDispatchInput,
+  ): Promise<{ correlationInputSent: boolean }> {
+    const { organizationId, projectId, stepId } = claims;
+    const creds = getGitHubAppCredentials();
+    if (!creds) {
+      throw new ServiceUnavailableException({
+        code: 'GITHUB_APP_UNCONFIGURED',
+        message: 'GitHub App is not configured',
+      });
+    }
+    const repo = await this.connectedGitHubRepo(organizationId, projectId);
+    if (!repo) {
+      throw new ForbiddenException({
+        code: 'REPO_NOT_CONNECTED',
+        message: 'the project has no connected GitHub repository',
+      });
+    }
+    const dt = await this.actionsDevTarget(organizationId, projectId, repo);
+    const cfg = (dt?.config ?? {}) as { triggerMode?: string; workflowFilename?: string };
+    if (!dt || (cfg.triggerMode ?? 'dispatch') !== 'dispatch') {
+      throw new ForbiddenException({
+        code: 'DEPLOY_TARGET_NOT_DISPATCHABLE',
+        message:
+          'the project’s dev deploy target is not a dispatch-mode GitHub Actions workflow on the connected repository',
+      });
+    }
+    const changeset = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.changeset.findFirst({
+        where: { projectId, branch: input.branch, prNumber: { not: null } },
+        select: { id: true },
+      }),
+    );
+    if (!changeset) {
+      throw new ForbiddenException({
+        code: 'BRANCH_NOT_A_CHANGESET',
+        message: 'the branch is not a changeset branch with a pull request in this project',
+      });
+    }
+    const provider = githubActionsProviderForOrg(this.prisma, organizationId, creds);
+    const result = await provider.dispatch(
+      { id: dt.id, kind: 'dev', adapterId: 'github-actions', config: dt.config },
+      { branch: input.branch, sha: input.sha ?? '', correlationId: input.correlationId },
+    );
+    this.logger.info('runner deploy dispatched', {
+      event: 'runner.deploy_dispatched',
+      stepId,
+      organizationId,
+      projectId,
+      deployTargetId: dt.id,
+      changesetId: changeset.id,
+      workflow: cfg.workflowFilename,
+      correlationInputSent: result.correlationInputSent,
+    });
+    return result;
+  }
+
+  private async connectedGitHubRepo(organizationId: string, projectId: string) {
+    const repo = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.connectedRepo.findFirst({
+        where: { projectId, disabledAt: null },
+        select: { installationId: true, repoId: true, repoFullName: true, vcsProvider: true },
+      }),
+    );
+    if (!repo || (repo.vcsProvider && repo.vcsProvider !== 'github')) return null;
+    return repo;
+  }
+
+  /**
+   * The project's enabled dev deploy target when it is GitHub Actions on
+   * the connected repository (same installation and repo), else null.
+   */
+  private async actionsDevTarget(
+    organizationId: string,
+    projectId: string,
+    repo: { installationId: string; repoFullName: string },
+  ): Promise<{ id: string; config: Record<string, unknown> } | null> {
+    const dt = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.deployTarget.findFirst({
+        where: { projectId, kind: 'dev', disabledAt: null },
+        select: { id: true, adapterId: true, config: true },
+      }),
+    );
+    if (!dt || dt.adapterId !== 'github-actions') return null;
+    const config = (dt.config ?? {}) as Record<string, unknown>;
+    const sameInstallation = String(config.installationId ?? '') === repo.installationId;
+    const sameRepo =
+      String(config.repoFullName ?? '').toLowerCase() === repo.repoFullName.toLowerCase();
+    return sameInstallation && sameRepo ? { id: dt.id, config } : null;
   }
 }

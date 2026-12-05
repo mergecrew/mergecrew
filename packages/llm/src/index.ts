@@ -13,3 +13,5 @@ export * from './model-catalog.js';
 export * from './errors.js';
 export * from './stop-reason.js';
 export * from './ollama-defaults.js';
+export * from './profile-select.js';
+export * from './context-editing.js';

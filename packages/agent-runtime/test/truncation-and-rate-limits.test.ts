@@ -171,4 +171,27 @@ describe('typed rate-limit and overload errors', () => {
     ]);
     expect(outcome.kind).toBe('failed');
   });
+
+  it('fails, not pauses, when the provider is out of quota on a 429 (OpenAI insufficient_quota)', async () => {
+    const err = Object.assign(new Error('429 You exceeded your current quota'), {
+      status: 429,
+      code: 'insufficient_quota',
+      type: 'insufficient_quota',
+    });
+    const { outcome } = await run([err]);
+    expect(outcome.kind).toBe('failed');
+    expect((outcome as any).reason).toMatch(
+      /^provider_out_of_credit: anthropic insufficient_quota \(HTTP 429\)/,
+    );
+  });
+
+  it('fails, not pauses, on a billing error (HTTP 402)', async () => {
+    const err = Object.assign(new Error('402 billing'), {
+      status: 402,
+      error: { type: 'error', error: { type: 'billing_error' } },
+    });
+    const { outcome } = await run([err]);
+    expect(outcome.kind).toBe('failed');
+    expect((outcome as any).reason).toMatch(/^provider_out_of_credit: /);
+  });
 });

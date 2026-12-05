@@ -10,6 +10,9 @@ import {
   isValidApprovalLabel,
   isValidIssueLabel,
   MAX_ISSUES_PER_RUN_LIMIT,
+  PRIORITY_ENTRY_MAX,
+  PRIORITY_ORDER_MAX,
+  priorityOrderOrDefault,
   DEFAULT_APPROVAL_LABEL,
   DEFAULT_PROPOSED_LABEL,
   DEFAULT_IN_PROGRESS_LABEL,
@@ -56,6 +59,12 @@ const TELEMETRY_DEPLOY_PROVIDERS = new Set<string>([
   'render',
   'railway',
 ]);
+
+/**
+ * Deploy adapters that can't be saved as a target: the runner has no
+ * path that deploys through them (#1071).
+ */
+const DEPLOY_ADAPTERS_NOT_RUN = new Set<string>(['fly', 'railway']);
 
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 const SUPPORTED_ERROR_TRACKERS = ['sentry'] as const;
@@ -270,6 +279,7 @@ export class ProjectService {
       maxLinesChanged?: number;
       deniedPaths?: string[];
       autoMergeThreshold?: number;
+      autoMergePullRequests?: boolean;
       sensitivePaths?: string[];
       graphProfile?: GraphProfile;
       graphYaml?: string | null;
@@ -286,6 +296,7 @@ export class ProjectService {
       maxLinesChanged?: number;
       deniedPaths?: any;
       autoMergeThreshold?: number;
+      autoMergePullRequests?: boolean;
       sensitivePaths?: any;
       graphProfile?: string;
       graphYaml?: string | null;
@@ -328,6 +339,12 @@ export class ProjectService {
         throw new ValidationError('autoMergeThreshold must be a non-negative integer');
       }
       data.autoMergeThreshold = patch.autoMergeThreshold;
+    }
+    if (patch.autoMergePullRequests !== undefined) {
+      if (typeof patch.autoMergePullRequests !== 'boolean') {
+        throw new ValidationError('autoMergePullRequests must be a boolean');
+      }
+      data.autoMergePullRequests = patch.autoMergePullRequests;
     }
     if (patch.sensitivePaths !== undefined) {
       if (!Array.isArray(patch.sensitivePaths) || patch.sensitivePaths.some((p) => typeof p !== 'string' || !p.trim())) {
@@ -580,6 +597,15 @@ export class ProjectService {
     adapterId: string;
     config: Record<string, unknown>;
   }) {
+    if (DEPLOY_ADAPTERS_NOT_RUN.has(input.adapterId)) {
+      // Adapters exist for these but runs never deploy through them, so
+      // a saved target would silently do nothing. Rows saved earlier stay
+      // readable; saving again needs another adapter.
+      throw new ValidationError(
+        `deploy adapter ${input.adapterId} isn't supported by runs yet; use External CI/CD or GitHub Actions (for example a workflow that runs your provider's deploy)`,
+        { field: 'adapterId', reason: 'DEPLOY_ADAPTER_NOT_SUPPORTED' },
+      );
+    }
     const project = await this.detail(slug);
     if (input.adapterId === 'github-actions') {
       // The GitHub Actions adapter mints installation tokens from the
@@ -731,7 +757,9 @@ export class ProjectService {
         proposedLabel: _p,
         inProgressLabel: _ip,
         autoQueueMaintainerIssues: _a,
+        queueBacklogIssues: _qb,
         maxIssuesPerRun: _m,
+        priorityOrder: _po,
         ...rest
       } = input.config;
       // Store GitHub's canonical casing.
@@ -1125,14 +1153,20 @@ const ISSUE_SETTING_KEYS = [
   'proposedLabel',
   'inProgressLabel',
   'autoQueueMaintainerIssues',
+  'queueBacklogIssues',
   'maxIssuesPerRun',
+  'priorityOrder',
 ] as const;
 
 /** The issue-backlog settings of a stored tracker config, to keep across a repo reconnect. */
 export function keptIssueSettings(config: unknown): Record<string, unknown> {
   const c = (config ?? {}) as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const k of ISSUE_SETTING_KEYS) if (c[k] !== undefined && c[k] !== null && c[k] !== '') out[k] = c[k];
+  for (const k of ISSUE_SETTING_KEYS) {
+    const v = c[k];
+    if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+      out[k] = v;
+  }
   return out;
 }
 
@@ -1140,7 +1174,9 @@ type IssueBacklogSettingsInput = {
   proposedLabel?: string;
   inProgressLabel?: string;
   autoQueueMaintainerIssues?: boolean;
+  queueBacklogIssues?: boolean;
   maxIssuesPerRun?: number;
+  priorityOrder?: string[];
 };
 
 /**
@@ -1181,6 +1217,14 @@ export function parseIssueBacklogSettings(
     if (typeof auto !== 'boolean') throw new ValidationError('autoQueueMaintainerIssues must be true or false');
     if (auto) out.autoQueueMaintainerIssues = true;
   }
+  // Backlog mode: issues a backlog-mode run files are labelled approved
+  // and queued, so the agents feed their own queue. Off by default.
+  const queueBacklog = config?.queueBacklogIssues;
+  if (queueBacklog !== undefined && queueBacklog !== null) {
+    if (typeof queueBacklog !== 'boolean')
+      throw new ValidationError('queueBacklogIssues must be true or false');
+    if (queueBacklog) out.queueBacklogIssues = true;
+  }
   const max = config?.maxIssuesPerRun;
   if (max !== undefined && max !== null && max !== '') {
     const n = typeof max === 'string' ? Number(max) : max;
@@ -1188,6 +1232,30 @@ export function parseIssueBacklogSettings(
       throw new ValidationError(`maxIssuesPerRun must be a whole number from 0 to ${MAX_ISSUES_PER_RUN_LIMIT}`);
     }
     out.maxIssuesPerRun = n;
+  }
+  const order = config?.priorityOrder;
+  if (order !== undefined && order !== null && order !== '') {
+    const entries = Array.isArray(order)
+      ? order
+      : typeof order === 'string'
+        ? order.split(/\r?\n/)
+        : null;
+    if (!entries || entries.some((e) => typeof e !== 'string')) {
+      throw new ValidationError('priorityOrder must be a list of milestone titles or label names');
+    }
+    const named = entries.map((e) => (e as string).trim()).filter(Boolean);
+    if (named.length > PRIORITY_ORDER_MAX) {
+      throw new ValidationError(
+        `priorityOrder can name at most ${PRIORITY_ORDER_MAX} milestones or labels`,
+      );
+    }
+    if (named.some((e) => e.length > PRIORITY_ENTRY_MAX)) {
+      throw new ValidationError(
+        `Each priorityOrder entry must be at most ${PRIORITY_ENTRY_MAX} characters`,
+      );
+    }
+    const normalized = priorityOrderOrDefault(named);
+    if (normalized.length > 0) out.priorityOrder = normalized;
   }
   return out;
 }

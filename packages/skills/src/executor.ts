@@ -38,6 +38,37 @@ export function isOutboundSkill(skill: Pick<AnySkill, 'sideEffectClass' | 'capab
   );
 }
 
+/**
+ * Skills that don't run when the project is in dry run: every
+ * `irreversible` skill, and every `write_external` one except those
+ * marked `runsInDryRun` (a local commit, a read-only fetch). `read` and
+ * `write_workspace` skills always run.
+ */
+export function skippedInDryRun(
+  skill: Pick<AnySkill, 'sideEffectClass' | 'runsInDryRun'>,
+): boolean {
+  if (skill.sideEffectClass === 'irreversible') return true;
+  return skill.sideEffectClass === 'write_external' && skill.runsInDryRun !== true;
+}
+
+/** What a skill skipped by dry run returns to the model. */
+export function dryRunSkippedResult(name: string): SkillResult<DryRunSkippedOutput> {
+  return {
+    output: {
+      skipped: true,
+      reason: 'dry_run',
+      message: `This project is in dry run, so ${name} was not run and nothing was sent. Carry on without it; the run's changeset records your work.`,
+    },
+    brief: `dry run: ${name} skipped`,
+  };
+}
+
+export interface DryRunSkippedOutput {
+  skipped: true;
+  reason: 'dry_run';
+  message: string;
+}
+
 export class SkillExecutor {
   private skills = new Map<string, AnySkill>();
   private readonly policy: PolicyEngine | undefined;
@@ -139,6 +170,14 @@ export class SkillExecutor {
           { skill: name, code: 'call_token_invalid' },
         );
       }
+    }
+
+    // Dry run: nothing leaves the run. Checked after the authorization
+    // gates (an agent that may not call the skill is still refused) and
+    // returned as a normal result, so the model reads why and carries on.
+    if (ctx.dryRun && skippedInDryRun(skill)) {
+      ctx.logger.info('skill skipped: dry run', { skill: name });
+      return dryRunSkippedResult(name) as SkillResult<O>;
     }
 
     // Outbound secret scan: anything this skill sends (PR / review /

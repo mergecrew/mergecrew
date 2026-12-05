@@ -9,7 +9,7 @@ description = "Official Python SDK for the Mergecrew API."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
-authors = [{ name = "Mergecrew", email = "open-source@mergecrew.dev" }]
+authors = [{ name = "Mergecrew" }]
 keywords = ["mergecrew", "api", "sdk", "agentic", "ci-cd"]
 classifiers = [
   "Development Status :: 3 - Alpha",

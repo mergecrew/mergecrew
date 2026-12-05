@@ -10,7 +10,7 @@ import { SeedGoalCard } from '@/components/onboarding/seed-goal-card';
 import { WizardRow, type WizardRowStatus } from '@/components/onboarding/wizard-row';
 import { canReopenStep, wizardRowStates, wizardStepHref } from '@/lib/setup-nav';
 import { RunnerStep } from '@/components/onboarding/runner-step';
-import { publicBaseUrl } from '@/lib/public-url';
+import { publicApiBaseUrl } from '@/lib/public-url';
 import { sentence } from '@/lib/run-readiness';
 import { RepoForm } from '../projects/[projectSlug]/settings/repo-form';
 import {
@@ -134,7 +134,7 @@ export default async function OnboardingPage({
               session,
             }),
           ),
-          publicBaseUrl(),
+          publicApiBaseUrl(),
         ])
       : [null, ''];
 

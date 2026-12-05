@@ -28,7 +28,7 @@ import { TelemetryService } from '../../common/telemetry.service.js';
 import { projectRunReadiness } from '../../common/run-readiness.js';
 import { hitFixedWindow } from '../../common/rate-limit.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
-import { effectiveBaseBranch, type Prisma } from '@mergecrew/db';
+import { effectiveBaseBranch, QUEUED_TASK_ORDER, type Prisma } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
 import { USAGE_SUM, startOfUtcMonth, sumSpendUsd, usageByRun } from '../../common/spend.js';
 import {
@@ -519,7 +519,7 @@ export class RunService {
       this.prisma.withTenant(t.organizationId, (tx) =>
         tx.intentInboxItem.findMany({
           where: { projectId: project.id, organizationId: t.organizationId, status: INTENT_STATUS_QUEUED },
-          orderBy: { createdAt: 'asc' },
+          orderBy: QUEUED_TASK_ORDER,
           take: RUN_NOW_QUEUE_LIST,
           select: { id: true, body: true, createdAt: true },
         }),
@@ -632,7 +632,7 @@ export class RunService {
       tasks = await this.prisma.withTenant(t.organizationId, (tx) =>
         tx.intentInboxItem.findMany({
           where: { projectId: project.id, organizationId: t.organizationId, status: INTENT_STATUS_QUEUED },
-          orderBy: { createdAt: 'asc' },
+          orderBy: QUEUED_TASK_ORDER,
           take: req.next,
           select: { id: true, body: true },
         }),

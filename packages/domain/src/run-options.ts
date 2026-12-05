@@ -76,6 +76,18 @@ export function runBatchOf(metadata: unknown): RunBatch | null {
 }
 
 /**
+ * Whether the run is a dry run. The project's dry-run setting is copied
+ * onto the run (`daily_runs.metadata.dryRun`) when the run starts, so
+ * turning it on or off mid-run doesn't change a run already going.
+ * Null for a run started before the setting was recorded: callers fall
+ * back to the project's current setting.
+ */
+export function runDryRunOf(metadata: unknown): boolean | null {
+  const v = obj(metadata)?.dryRun;
+  return typeof v === 'boolean' ? v : null;
+}
+
+/**
  * The whole-run cap: the budget profile's `run` cap and the run's hard
  * USD cap, the lower USD figure winning. Undefined when neither is set.
  */

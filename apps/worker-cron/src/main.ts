@@ -15,6 +15,7 @@ import { metricsRollupTick } from './metrics-rollup-tick.js';
 import { sloEvaluatorTick } from './slo-evaluator-tick.js';
 import { startProbeServer } from './probe-server.js';
 import { ISSUES_QUEUE, isNewSlot, issueReconcileIntervalMs, issueReconcileTick } from './issue-reconcile-tick.js';
+import { autoMergeIntervalMs, autoMergeTick } from './auto-merge-tick.js';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -213,6 +214,19 @@ function maybeReconcileIssues(): void {
   );
 }
 
+// mergecrew merges its own pull requests: one pass per opted-in project
+// per interval (default 2 min), on the orchestrator's github.issues queue.
+const AUTO_MERGE_MS = autoMergeIntervalMs();
+let lastAutoMergeSlot: number | null = null;
+function maybeAutoMerge(): void {
+  const now = new Date();
+  if (!isNewSlot(lastAutoMergeSlot, now, AUTO_MERGE_MS)) return;
+  lastAutoMergeSlot = Math.floor(now.getTime() / AUTO_MERGE_MS);
+  autoMergeTick({ queue: issuesQueue, logger, now, intervalMs: AUTO_MERGE_MS }).catch((err) =>
+    logger.error({ err: String(err?.message ?? err) }, 'auto-merge-tick failed'),
+  );
+}
+
 logger.info({ tickMs: TICK_MS }, 'worker-cron started');
 setInterval(() => {
   tick().catch((err) => logger.error({ err: String(err?.message ?? err) }, 'tick failed'));
@@ -236,6 +250,7 @@ setInterval(() => {
   );
   maybeRunRetention();
   maybeReconcileIssues();
+  maybeAutoMerge();
 }, TICK_MS);
 // First tick at startup
 tick().catch((err) => logger.error({ err: String(err?.message ?? err) }, 'initial tick failed'));
@@ -259,3 +274,4 @@ sloEvaluatorTick({ eventlog, logger }).catch((err) =>
 );
 maybeRunRetention();
 maybeReconcileIssues();
+maybeAutoMerge();

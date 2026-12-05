@@ -68,12 +68,16 @@ function memoryStore() {
         sourceKey: t.sourceKey,
         issueUrl: t.issueUrl,
         issueNumber: t.issueNumber,
+        queueRank: t.queueRank ?? null,
       });
       return true;
     },
-    async updateBody(id, body) {
+    async updateBody(id, body, _url, queueRank) {
       const r = rows.find((x) => x.id === id && x.status === 'queued');
-      if (r) r.body = body;
+      if (r) {
+        r.body = body;
+        if (queueRank !== undefined) r.queueRank = queueRank;
+      }
     },
     async cancel(ids, reason) {
       for (const r of rows) {
@@ -307,7 +311,7 @@ describe('issues webhook', () => {
   it('ignores pull requests and unrelated actions', async () => {
     const gh = fakeGitHub(new Map());
     expect(
-      await handleIssuesWebhook(hook('milestoned', issue(1)), deps(target(), gh, memoryStore())),
+      await handleIssuesWebhook(hook('locked', issue(1)), deps(target(), gh, memoryStore())),
     ).toEqual([]);
     expect(
       await handleIssuesWebhook(
@@ -634,6 +638,30 @@ describe('dependencies and budget-profile labels', () => {
     ]);
   });
 
+  it('the closed webhook releases dependents even while the open-issue list still shows the issue', async () => {
+    const issues = new Map<number, RawGitHubIssue>([
+      [1, issue(1)],
+      [2, dependent(2, [1])],
+    ]);
+    const base = fakeGitHub(issues, { 2: labeledByMaintainer });
+    // GitHub's list lags: it still has #1 as open after the close.
+    const stale = [issue(1), dependent(2, [1])];
+    const gh = {
+      ...base,
+      client: {
+        ...base.client,
+        async listOpenIssuesRaw() {
+          return { issues: stale.map((i) => ({ ...i })), complete: true };
+        },
+      } as IssueSyncClient,
+    };
+    const mem = memoryStore();
+    const t = target();
+    issues.set(1, { ...issue(1), state: 'closed' });
+    await handleIssuesWebhook(hook('closed', issues.get(1)!), deps(t, gh, mem));
+    expect(mem.rows.map((row) => [row.issueNumber, row.status])).toEqual([[2, 'queued']]);
+  });
+
   it('the reconcile pass queues approved issues it never saw change, oldest first, once their dependencies are closed', async () => {
     const old = '2025-01-01T00:00:00Z';
     const issues = new Map<number, RawGitHubIssue>([
@@ -688,5 +716,165 @@ describe('dependencies and budget-profile labels', () => {
     );
     expect(r[0]?.action.kind).toBe('update_body');
     expect(mem.rows[0]?.body.split('\n')[0]).toBe('[research] Issue 6');
+  });
+});
+
+describe('run order from the priority order', () => {
+  it('ranks new tasks by milestone, and the sweep re-ranks queued ones when the order changes', async () => {
+    const old = '2025-01-01T00:00:00Z';
+    const issues = new Map<number, RawGitHubIssue>([
+      [127, { ...approved(127), milestone: { title: 'Mobile web' }, updated_at: old }],
+      [141, { ...approved(141), milestone: { title: 'Purchase tracker' }, updated_at: old }],
+      [151, { ...approved(151), updated_at: old }],
+    ]);
+    const base = fakeGitHub(issues, {
+      127: labeledByMaintainer,
+      141: labeledByMaintainer,
+      151: labeledByMaintainer,
+    });
+    const gh = {
+      ...base,
+      client: {
+        ...base.client,
+        async listOpenIssuesRaw() {
+          return { issues: [...issues.values()].map((i) => ({ ...i })), complete: true };
+        },
+      } as IssueSyncClient,
+    };
+    const mem = memoryStore();
+    const since = new Date('2026-01-01T00:00:00Z');
+    const t = target({ priorityOrder: ['Mobile web', 'Purchase tracker'] });
+    await reconcileProjectIssues({ target: t, since, deps: deps(t, gh, mem) });
+    const rank = (n: number) => mem.rows.find((r) => r.issueNumber === n)?.queueRank;
+    expect([rank(127), rank(141), rank(151)]).toEqual([127, 1_000_141, null]);
+
+    // The owner moves Purchase tracker first: queued tasks follow on the next pass.
+    const t2 = target({ priorityOrder: ['Purchase tracker', 'Mobile web'] });
+    const r = await reconcileProjectIssues({ target: t2, since, deps: deps(t2, gh, mem) });
+    expect(r?.updated).toBe(2);
+    expect([rank(127), rank(141), rank(151)]).toEqual([1_000_127, 141, null]);
+    expect(mem.rows).toHaveLength(3);
+  });
+});
+
+describe('issues of merged pull requests', () => {
+  function setup(mergedPrs: Record<number, string | null>) {
+    const old = '2025-01-01T00:00:00Z';
+    const issues = new Map<number, RawGitHubIssue>([
+      [127, { ...approved(127), updated_at: old }],
+      [128, { ...approved(128), body: 'Next step.\n\nDepends on: #127', updated_at: old }],
+    ]);
+    const base = fakeGitHub(issues, { 127: labeledByMaintainer, 128: labeledByMaintainer });
+    const closedWith: Array<[number, string]> = [];
+    const client: IssueSyncClient = {
+      ...base.client,
+      async listOpenIssuesRaw() {
+        return {
+          issues: [...issues.values()].filter((i) => i.state === 'open').map((i) => ({ ...i })),
+          complete: true,
+        };
+      },
+      async pullRequestMergedAt(n) {
+        return mergedPrs[n] ?? null;
+      },
+      async closeIssueAsCompleted(n, comment) {
+        closedWith.push([n, comment]);
+        issues.set(n, { ...issues.get(n)!, state: 'closed' });
+      },
+    };
+    return { issues, gh: { ...base, client }, closedWith };
+  }
+  const since = new Date('2026-01-01T00:00:00Z');
+
+  it('closes the issue of a merged PR and releases the issues waiting on it in the same pass', async () => {
+    const { issues, gh, closedWith } = setup({ 250: '2026-12-04T21:04:39Z' });
+    const mem = memoryStore();
+    const t = target();
+    const d = {
+      ...deps(t, gh, mem),
+      mergeCandidatesFor: async () => [{ issueNumber: 127, prNumber: 250 }],
+    };
+    const r = await reconcileProjectIssues({ target: t, since, deps: d });
+    expect(closedWith.map(([n]) => n)).toEqual([127]);
+    expect(closedWith[0]![1]).toContain('#250');
+    expect(issues.get(127)?.state).toBe('closed');
+    expect(r?.closed).toBe(1);
+    // #127 is done; #128 no longer waits.
+    expect(mem.rows.map((row) => row.issueNumber)).toEqual([128]);
+  });
+
+  it('leaves the issue open while its PR is open or closed unmerged', async () => {
+    const { issues, gh, closedWith } = setup({ 250: null });
+    const mem = memoryStore();
+    const t = target();
+    const d = {
+      ...deps(t, gh, mem),
+      mergeCandidatesFor: async () => [{ issueNumber: 127, prNumber: 250 }],
+    };
+    await reconcileProjectIssues({ target: t, since, deps: d });
+    expect(closedWith).toEqual([]);
+    expect(issues.get(127)?.state).toBe('open');
+    // #127 itself is approved and ready; #128 still waits on it.
+    expect(mem.rows.map((row) => row.issueNumber)).toEqual([127]);
+  });
+});
+
+describe('queueBacklogIssues: issues a backlog-mode run filed', () => {
+  // Filed by the App with the proposed and approval labels (backlog mode, setting on).
+  const backlogIssue = (n: number) =>
+    issue(n, { user: APP, labels: ['mergecrew:proposed', DEFAULT_APPROVAL_LABEL] });
+  const labeledByApp: GitHubIssueEvent[] = [
+    { event: 'labeled', label: { name: DEFAULT_APPROVAL_LABEL }, actor: APP },
+  ];
+  /** The store, plus which issues this project's backlog runs filed with the approval label. */
+  function storeFiling(filed: number[]) {
+    const mem = memoryStore();
+    const asked: Array<Record<string, unknown>> = [];
+    mem.store.filedByBacklogRun = async (a) => {
+      asked.push(a);
+      return filed.includes(a.number);
+    };
+    return { ...mem, asked };
+  }
+  const labeled = (n: number) =>
+    hook('labeled', backlogIssue(n), { sender: APP, label: { name: DEFAULT_APPROVAL_LABEL } });
+
+  it("setting on: queued when this project's backlog run filed it", async () => {
+    const issues = new Map([[61, backlogIssue(61)]]);
+    const mem = storeFiling([61]);
+    await handleIssuesWebhook(
+      labeled(61),
+      deps(target({ queueBacklogIssues: true }), fakeGitHub(issues, { 61: labeledByApp }), mem),
+    );
+    expect(mem.rows.map((r) => r.issueNumber)).toEqual([61]);
+    expect(mem.asked).toEqual([
+      {
+        projectId: 'proj-1',
+        repoFullName: REPO,
+        number: 61,
+        approvalLabel: DEFAULT_APPROVAL_LABEL,
+      },
+    ]);
+  });
+
+  it('setting off (default): never queued, and the store is not asked', async () => {
+    const issues = new Map([[62, backlogIssue(62)]]);
+    const mem = storeFiling([62]);
+    await handleIssuesWebhook(
+      labeled(62),
+      deps(target(), fakeGitHub(issues, { 62: labeledByApp }), mem),
+    );
+    expect(mem.rows).toHaveLength(0);
+    expect(mem.asked).toHaveLength(0);
+  });
+
+  it('setting on: an App-labelled issue no backlog run of this project filed is not queued', async () => {
+    const issues = new Map([[63, backlogIssue(63)]]);
+    const mem = storeFiling([]);
+    await handleIssuesWebhook(
+      labeled(63),
+      deps(target({ queueBacklogIssues: true }), fakeGitHub(issues, { 63: labeledByApp }), mem),
+    );
+    expect(mem.rows).toHaveLength(0);
   });
 });

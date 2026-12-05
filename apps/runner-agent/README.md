@@ -15,9 +15,9 @@ What the agent holds and checks:
 - **Signed operations.** With each job the agent receives a per-step key. It runs only operations whose HMAC signature, step id and age check out, and each operation id once (`src/op-verifier.ts`). On `start` it always uses its own per-run directory and ignores host paths in the request.
 - **Nothing else.** No database access, no deployment encryption key, no LLM keys and no GitHub App private key. Model calls stay on the deployment.
 
-Protocol details: [docs/03-infrastructure/34-runner-agent.md § Protocol](../../docs/03-infrastructure/34-runner-agent.md#protocol-for-debugging). Where it fits: [runner isolation](../../docs/02-architecture/13-runner-isolation.md#bring-your-own-runners).
+Protocol details: [Runners § Protocol](../../docs/runners.md#protocol-for-debugging). Where it fits: [runner isolation](../../docs/internals/security.md#runner-isolation).
 
-Setup, Docker Compose and systemd examples, and troubleshooting: [docs/03-infrastructure/34-runner-agent.md](../../docs/03-infrastructure/34-runner-agent.md).
+Setup, Docker Compose and systemd examples, and troubleshooting: [docs/runners.md#bring-your-own-runner](../../docs/runners.md#bring-your-own-runner).
 
 ## Quickstart
 
@@ -37,15 +37,16 @@ docker run --rm \
 
 ### Flags
 
-| Flag                  | Env                                              | Default    | Notes                                                                       |
-| --------------------- | ------------------------------------------------ | ---------- | --------------------------------------------------------------------------- |
-| `--token`             | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | _required_ | Bearer issued from the org settings UI. Repeat `--token` for multi-org.     |
-| `--api-url`           | `MERGECREW_API_URL`                              | _required_ | Mergecrew API base URL.                                                     |
-| `--name`              | `MERGECREW_AGENT_NAME`                           | `hostname` | Display name in the org settings.                                           |
-| `--driver`            | `MERGECREW_AGENT_DRIVER`                         | `docker`   | `process` (no isolation) or `docker`.                                       |
-| `--concurrency`       | `MERGECREW_AGENT_CONCURRENCY`                    | `1`        | Parallel jobs per token; total in-flight = `concurrency × tokens.length`.   |
-| `--dry-run`           | `MERGECREW_AGENT_DRY_RUN`                        | `0`        | Print config and exit.                                                      |
-| `--help`              | —                                                |            | Show usage.                                                                 |
+| Flag               | Env                                                | Default    | Notes                                                                                                                            |
+| ------------------ | -------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--token`          | `MERGECREW_AGENT_TOKEN` / `MERGECREW_AGENT_TOKENS` | _required_ | Bearer issued from the org settings UI. Repeat `--token` for multi-org.                                                          |
+| `--api-url`        | `MERGECREW_API_URL`                                | _required_ | Mergecrew API base URL.                                                                                                          |
+| `--name`           | `MERGECREW_AGENT_NAME`                             | `hostname` | Display name in the org settings.                                                                                                |
+| `--driver`         | `MERGECREW_AGENT_DRIVER`                           | `docker`   | `process` (no isolation) or `docker`.                                                                                            |
+| `--concurrency`    | `MERGECREW_AGENT_CONCURRENCY`                      | `1`        | Parallel jobs per token; total in-flight = `concurrency × tokens.length`.                                                        |
+| `--workspace-root` | `MERGECREW_AGENT_WORKSPACE_ROOT`                   | see below  | Per-run checkouts. `docker`: `/var/lib/mergecrew-runner`, mounted from the host at the same path. `process`: under the temp dir. |
+| `--dry-run`        | `MERGECREW_AGENT_DRY_RUN`                          | `0`        | Print config and exit.                                                                                                           |
+| `--help`           | —                                                  |            | Show usage.                                                                                                                      |
 
 ### Multi-org mode (#774)
 
@@ -72,11 +73,14 @@ Resolution order is **repeated `--token`** > `MERGECREW_AGENT_TOKENS` (csv) > le
 ### Recommended setup
 
 - **Outbound HTTPS only.** The agent makes no inbound connections; no port exposure needed.
-- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs. Socket access is root-equivalent on that host, so run the agent on a machine dedicated to builds; [Docker socket security](../../docs/03-infrastructure/37-runner-docker-sock-security.md) lists hardening options.
+- **Same-path workspace mount** for the `docker` driver: `-v /var/lib/mergecrew-runner:/var/lib/mergecrew-runner`, owned by uid 1000 on the host. The host's Docker daemon mounts each run's checkout into its sandbox from the host, so the path has to match.
+- **`--group-add "$(stat -c %g /var/run/docker.sock)"`** so the image's non-root user can open the socket.
+- **Exit codes:** `0` stopped, `1` unexpected error, `2` bad config or setup (logged as `setup error:` with the fix), `4` every token rejected (after an hour's wait, so a restart policy doesn't loop).
+- **`/var/run/docker.sock` mount** for the `docker` driver. Without it the agent can't launch sandboxes for jobs. Socket access is root-equivalent on that host, so run the agent on a machine dedicated to builds; [Docker socket security](../../docs/runners.md#docker-api-proxy) lists hardening options.
 
 ### Self-host: skip the agent
 
-If you're running Mergecrew locally (`docker compose -f docker-compose.full.yml up`), you don't need this image — your org is the deployment owner, the trusted-org gate places you in the `instance_builtin` profile, and the bundled supervisor runs work for you. See [`docs/03-infrastructure/16-self-host-runbook.md`](../../docs/03-infrastructure/16-self-host-runbook.md).
+If you're running Mergecrew locally (`docker compose -f docker-compose.full.yml up`), you don't need this image — your org is the deployment owner, the trusted-org gate places you in the `instance_builtin` profile, and the bundled supervisor runs work for you. See [`docs/self-hosting.md`](../../docs/self-hosting.md).
 
 ## Development
 
