@@ -127,8 +127,10 @@ describe('AgentActivityPanel', () => {
     expect(dlg.textContent).toContain('Tool calls (2)');
     const rows = dlg.querySelectorAll('button[aria-expanded]');
     expect(rows).toHaveLength(2);
+    // Newest first.
     expect(rows[0]!.textContent).toContain('repo.read_file');
-    expect(rows[0]!.textContent).toContain('src/f1.ts');
+    expect(rows[0]!.textContent).toContain('src/f2.ts');
+    expect(rows[1]!.textContent).toContain('src/f1.ts');
     expect(rows[0]!.textContent).toContain('400ms');
   });
 
@@ -169,6 +171,12 @@ describe('AgentActivityPanel', () => {
     });
     expect(urls[1]).toContain('afterSequence=1');
     expect(host!.querySelectorAll('button[aria-expanded]')).toHaveLength(2);
+    // Newest first: the call that just arrived is at the top.
+    const rows = [...host!.querySelectorAll('button[aria-expanded]')].map(
+      (b) => b.textContent ?? '',
+    );
+    expect(rows[0]).toContain('f2.ts');
+    expect(rows[1]).toContain('f1.ts');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
     });
