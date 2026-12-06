@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { Card } from '@/components/ui';
+import { StepActivityButton } from '@/components/agent-activity-panel';
 import { MarkdownView } from '@/components/markdown-view';
 import {
   humanDuration,
@@ -54,6 +55,7 @@ export function RunStoryView({
   rawHref,
   networkBlocked,
   costMetrics = null,
+  activity = null,
 }: {
   story: RunStory;
   streamUrl: string;
@@ -61,6 +63,8 @@ export function RunStoryView({
   networkBlocked: number;
   /** Cost and cache numbers from the run's model calls; the per-agent breakdown below is the fallback. */
   costMetrics?: RunCostMetrics | null;
+  /** Where each step's activity panel loads from; no buttons without it. */
+  activity?: ActivityScope | null;
 }) {
   return (
     <div className="space-y-5">
@@ -97,7 +101,7 @@ export function RunStoryView({
           <ol className="space-y-3">
             {story.steps.map((s, i) => (
               <li key={s.id}>
-                <StepCard step={s} index={i + 1} />
+                <StepCard step={s} index={i + 1} activity={activity} />
               </li>
             ))}
           </ol>
@@ -244,7 +248,21 @@ const AGENT_ICONS: Record<string, { Icon: LucideIcon; accent: string }> = {
   Discovery: { Icon: Compass, accent: 'text-accent' },
 };
 
-function StepCard({ step, index }: { step: StoryStep; index: number }) {
+interface ActivityScope {
+  orgSlug: string;
+  projectSlug: string;
+  runId: string;
+}
+
+function StepCard({
+  step,
+  index,
+  activity,
+}: {
+  step: StoryStep;
+  index: number;
+  activity: ActivityScope | null;
+}) {
   const ic = AGENT_ICONS[step.kind] ?? { Icon: Bot, accent: 'text-ink-2' };
   const headingId = `step-${step.id}`;
   return (
@@ -283,6 +301,16 @@ function StepCard({ step, index }: { step: StoryStep; index: number }) {
               <span>{humanDuration(step.durationMs)}</span>
             )}
             {step.usd > 0 && <span className="font-mono">{usd(step.usd)}</span>}
+            {activity && !step.skipped && (
+              <StepActivityButton
+                orgSlug={activity.orgSlug}
+                projectSlug={activity.projectSlug}
+                runId={activity.runId}
+                stepId={step.id}
+                label={step.round > 1 ? `${step.label} · round ${step.round}` : step.label}
+                live={step.live}
+              />
+            )}
           </div>
         </header>
 

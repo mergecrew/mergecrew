@@ -1487,6 +1487,20 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/runs/{runId}/steps/{stepId}/activity": {
+      "get": {
+        "operationId": "RunController_stepActivityFor",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Run"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/projects/{projectSlug}/runs/{runId}/network-summary": {
       "get": {
         "operationId": "RunController_networkSummary",

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { clsx } from 'clsx';
 import { ExternalLink } from 'lucide-react';
 import { Card, StatusDot } from '@/components/ui';
+import { AgentActivityPanel, type ActivityTarget } from '@/components/agent-activity-panel';
 import {
   agentNode,
   graphForLane,
@@ -119,6 +120,10 @@ export function LiveBoard({
   );
   const [conn, setConn] = useState<Conn>(demo ? 'demo' : 'connecting');
   const [loadError, setLoadError] = useState(false);
+  // The agent step whose activity panel is open. The demo has no real
+  // steps to load, so its nodes don't open anything.
+  const [target, setTarget] = useState<ActivityTarget | null>(null);
+  const openStep = demo ? undefined : setTarget;
   const lanesRef = useRef(lanes);
   lanesRef.current = lanes;
 
@@ -294,6 +299,7 @@ export function LiveBoard({
                 now={now}
                 vertical={narrow}
                 href={demo ? null : `/orgs/${orgSlug}/projects/${projectSlug}/runs/${run.id}`}
+                onOpen={openStep}
               />
             );
           })}
@@ -306,8 +312,15 @@ export function LiveBoard({
           graphs={graphs}
           orgSlug={orgSlug}
           projectSlug={projectSlug}
+          onOpen={openStep}
         />
       )}
+      <AgentActivityPanel
+        orgSlug={orgSlug}
+        projectSlug={projectSlug}
+        target={target}
+        onClose={() => setTarget(null)}
+      />
     </div>
   );
 }
@@ -484,6 +497,11 @@ function nodeStates(lane: LaneState): Record<string, NodeState> {
   return out;
 }
 
+/** A step that has begun, so there is activity to show. */
+function stepStarted(s: StepTiming): boolean {
+  return s.phase !== 'queued' && s.phase !== 'skipped';
+}
+
 /** The name a step's agent goes by: its node label in the graph, else from its ref. */
 function labelFor(graph: Graph | null, ref: string, kind: string | null): string {
   return graph?.nodes.find((n) => n.ref === ref)?.label ?? agentNode(ref, null, kind).label;
@@ -499,11 +517,16 @@ function StepTimes({
   graph,
   now,
   className,
+  runId,
+  onOpen,
 }: {
   steps: StepTiming[];
   graph: Graph | null;
   now: number;
   className?: string;
+  /** With `onOpen`, each started step opens its activity panel. */
+  runId?: string;
+  onOpen?: (target: ActivityTarget) => void;
 }) {
   if (steps.length === 0) return null;
   const many = new Set(steps.filter((s) => s.attempt > 1).map((s) => s.ref));
@@ -515,6 +538,8 @@ function StepTimes({
       <ol className="m-0 mt-[6px] max-w-[420px] list-none space-y-[2px] p-0 font-mono text-[11.5px]">
         {steps.map((s) => {
           const live = s.phase === 'running' || s.phase === 'paused';
+          const name = `${labelFor(graph, s.ref, s.kind)}${many.has(s.ref) ? ` #${s.attempt}` : ''}`;
+          const openable = Boolean(onOpen && runId && stepStarted(s));
           return (
             <li key={s.id} className="flex items-baseline gap-3">
               <span
@@ -523,8 +548,19 @@ function StepTimes({
                   s.phase === 'queued' || s.phase === 'skipped' ? 'text-muted' : 'text-ink-2',
                 )}
               >
-                {labelFor(graph, s.ref, s.kind)}
-                {many.has(s.ref) ? ` #${s.attempt}` : ''}
+                {openable ? (
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => onOpen!({ runId: runId!, stepId: s.id, label: name })}
+                    className="max-w-full truncate bg-transparent p-0 text-left font-mono text-inherit underline decoration-dotted underline-offset-2 hover:text-accent"
+                  >
+                    {name}
+                    <span className="sr-only">: show its tool calls</span>
+                  </button>
+                ) : (
+                  name
+                )}
                 {s.phase === 'failed'
                   ? ' · failed'
                   : s.phase === 'cancelled'
@@ -563,6 +599,7 @@ function Lane({
   now,
   vertical,
   href,
+  onOpen,
 }: {
   run: LiveActiveRun;
   lane: LaneState;
@@ -570,6 +607,7 @@ function Lane({
   now: number;
   vertical: boolean;
   href: string | null;
+  onOpen?: (target: ActivityTarget) => void;
 }) {
   const graph = useMemo(() => graphForLane(graphs, lane.workflowId, lane.seen), [graphs, lane.workflowId, lane.seen]);
   const states = useMemo(() => nodeStates(lane), [lane]);
@@ -591,6 +629,37 @@ function Lane({
     };
   }
   const activeNode = lane.active ? graph.nodes.find((n) => n.ref === lane.active!.ref) : undefined;
+  // Each agent's node opens its latest step that has begun (the one at
+  // work, for the active agent).
+  const latestStep = useMemo(() => {
+    const out = new Map<string, StepTiming>();
+    for (const s of steps) if (stepStarted(s)) out.set(s.ref, s);
+    return out;
+  }, [steps]);
+  const selectable = useMemo(() => {
+    const refs = new Set(latestStep.keys());
+    if (lane.active?.stepId) refs.add(lane.active.ref);
+    return refs;
+  }, [latestStep, lane.active]);
+  const selectNode = useCallback(
+    (ref: string) => {
+      if (!onOpen) return;
+      const stepId =
+        lane.active?.ref === ref && lane.active.stepId
+          ? lane.active.stepId
+          : latestStep.get(ref)?.id;
+      if (!stepId) return;
+      const s = steps.find((x) => x.id === stepId);
+      const name = labelFor(graph, ref, s?.kind ?? null);
+      const attempts = steps.filter((x) => x.ref === ref).length;
+      onOpen({
+        runId: run.id,
+        stepId,
+        label: attempts > 1 && s ? `${name} #${s.attempt}` : name,
+      });
+    },
+    [graph, lane.active, latestStep, onOpen, run.id, steps],
+  );
   const rawPr = lane.pr ?? (run.pr ? { url: run.pr.url, number: run.pr.number } : null);
   const prHref = safeVcsUrl(rawPr?.url);
   const pr = rawPr && prHref ? { ...rawPr, url: prHref } : null;
@@ -666,6 +735,8 @@ function Lane({
             handoff={lane.handoff}
             vertical={vertical}
             timings={timings}
+            selectable={onOpen ? selectable : undefined}
+            onSelect={onOpen ? selectNode : undefined}
           />
         </div>
         <p className="m-0 min-h-[40px] px-[16px] pb-[12px] pt-[6px] text-[13.5px] text-ink-2 sm:px-[18px]">
@@ -683,6 +754,8 @@ function Lane({
           graph={graph}
           now={now}
           className="px-[16px] pb-[12px] sm:px-[18px]"
+          runId={run.id}
+          onOpen={onOpen}
         />
       </article>
     </Card>
@@ -696,6 +769,7 @@ function QuietState({
   graphs,
   orgSlug,
   projectSlug,
+  onOpen,
 }: {
   snap: LiveSnapshot;
   now: number;
@@ -703,6 +777,7 @@ function QuietState({
   graphs: LiveGraphs;
   orgSlug: string;
   projectSlug: string;
+  onOpen?: (target: ActivityTarget) => void;
 }) {
   const graph = graphs.defaultWorkflowId
     ? (graphs.byWorkflow[graphs.defaultWorkflowId] ?? null)
@@ -774,6 +849,8 @@ function QuietState({
                       graph={graph}
                       now={now}
                       className="mt-[4px]"
+                      runId={r.id}
+                      onOpen={onOpen}
                     />
                   </div>
                 </li>

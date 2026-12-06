@@ -1,11 +1,15 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { RunService } from './run.service.js';
+import { StepActivityService } from './step-activity.service.js';
 import { RequireRole, RoleGuard } from '../../common/role.guard.js';
 
 @Controller('v1/orgs/:slug/projects/:projectSlug/runs')
 @UseGuards(RoleGuard)
 export class RunController {
-  constructor(private runs: RunService) {}
+  constructor(
+    private runs: RunService,
+    private stepActivity: StepActivityService,
+  ) {}
 
   /** Cost and cache efficiency over the project's last N ended runs (default 20, max 100). */
   @Get('efficiency')
@@ -78,6 +82,22 @@ export class RunController {
     @Query('after') after?: string,
   ) {
     return { items: await this.runs.timeline(runId, after, projectSlug) };
+  }
+
+  /**
+   * One agent step's activity: the step, its tool calls in order (inputs
+   * and outputs capped), its output and, once it ended, the agent's
+   * messages. `afterSequence` returns only newer tool calls, for polling
+   * while the step runs.
+   */
+  @Get(':runId/steps/:stepId/activity')
+  async stepActivityFor(
+    @Param('projectSlug') projectSlug: string,
+    @Param('runId') runId: string,
+    @Param('stepId') stepId: string,
+    @Query('afterSequence') afterSequence?: string,
+  ) {
+    return this.stepActivity.activity(projectSlug, runId, stepId, afterSequence);
   }
 
   @Get(':runId/network-summary')

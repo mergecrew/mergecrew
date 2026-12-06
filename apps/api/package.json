@@ -27,6 +27,7 @@
     "@mergecrew/net": "workspace:*",
     "@mergecrew/skills": "workspace:*",
     "@mergecrew/telemetry": "workspace:*",
+    "@mergecrew/transcript-store": "workspace:*",
     "@nestjs/common": "^12.6.3",
     "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.6.3",
