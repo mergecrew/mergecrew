@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
+import { DIFF_LINE_TONE } from '@/lib/diff-lines';
 import {
   createCommentAction,
   updateCommentAction,
@@ -161,26 +162,36 @@ function FileBlock({
               No textual hunks (binary, rename without content change, or empty patch).
             </p>
           ) : (
-            file.hunks.map((h, i) => (
-              <HunkBlock
-                key={i}
-                hunk={h}
-                threadsByLine={threadsByLine}
-                openLine={openLine}
-                setOpenLine={setOpenLine}
-                onCreate={(input) =>
-                  createCommentAction(slug, projectSlug, csId, {
-                    ...input,
-                    filePath: file.path,
-                  })
-                }
-                onUpdate={(commentId, patch) =>
-                  updateCommentAction(slug, projectSlug, csId, commentId, patch)
-                }
-                onDelete={(commentId) => deleteCommentAction(slug, projectSlug, csId, commentId)}
-                currentUserId={currentUserId}
-              />
-            ))
+            // Long lines scroll sideways; the inner `w-max min-w-full` box
+            // makes every row as wide as the widest line, so row colours
+            // span the whole line. The container is a size container so
+            // comment threads can pin to its visible width (100cqw).
+            <div className="overflow-x-auto bg-paper-2 [container-type:inline-size]">
+              <div className="w-max min-w-full">
+                {file.hunks.map((h, i) => (
+                  <HunkBlock
+                    key={i}
+                    hunk={h}
+                    threadsByLine={threadsByLine}
+                    openLine={openLine}
+                    setOpenLine={setOpenLine}
+                    onCreate={(input) =>
+                      createCommentAction(slug, projectSlug, csId, {
+                        ...input,
+                        filePath: file.path,
+                      })
+                    }
+                    onUpdate={(commentId, patch) =>
+                      updateCommentAction(slug, projectSlug, csId, commentId, patch)
+                    }
+                    onDelete={(commentId) =>
+                      deleteCommentAction(slug, projectSlug, csId, commentId)
+                    }
+                    currentUserId={currentUserId}
+                  />
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </details>
@@ -209,41 +220,32 @@ function HunkBlock({
 }) {
   return (
     <div className="border-t border-hair-2 first:border-t-0">
-      <div className="px-3 py-1 font-mono text-[11px] text-muted">
+      <div className={`px-3 py-1 font-mono text-[11px] ${DIFF_LINE_TONE.hunk.row}`}>
         @@ {hunk.header || `${hunk.oldStart} → ${hunk.newStart}`} @@
       </div>
       <div className="font-mono text-xs">
         {hunk.lines.map((l, i) => {
           const anchorLine = l.newLine ?? l.oldLine ?? 0;
           const threads = threadsByLine.get(anchorLine) ?? [];
-          const tone =
-            l.type === 'add'
-              ? 'bg-positive/[0.08]'
-              : l.type === 'del'
-                ? 'bg-energy/[0.08]'
-                : '';
+          const tone = DIFF_LINE_TONE[l.type];
           return (
             <div key={i}>
               <button
                 type="button"
-                onClick={() =>
-                  setOpenLine(openLine === anchorLine ? null : anchorLine)
-                }
-                className={`flex w-full items-baseline gap-2 px-3 py-0.5 text-left hover:bg-paper-2 ${tone}`}
+                onClick={() => setOpenLine(openLine === anchorLine ? null : anchorLine)}
+                className={`flex w-full items-baseline gap-2 px-3 py-0.5 text-left hover:shadow-[inset_3px_0_0_var(--accent)] ${l.type === 'context' ? 'hover:bg-paper' : ''} ${tone.row}`}
                 title="Click to comment on this line"
               >
-                <span className="w-10 shrink-0 text-right text-muted-2">{l.oldLine ?? ''}</span>
-                <span className="w-10 shrink-0 text-right text-muted-2">{l.newLine ?? ''}</span>
-                <span className="w-3 shrink-0 select-none text-muted">
+                <span className={`w-10 shrink-0 text-right ${tone.lineNo}`}>{l.oldLine ?? ''}</span>
+                <span className={`w-10 shrink-0 text-right ${tone.lineNo}`}>{l.newLine ?? ''}</span>
+                <span className={`w-3 shrink-0 select-none ${tone.marker}`}>
                   {l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}
                 </span>
-                <span className="whitespace-pre-wrap break-all text-ink">
-                  {l.content || ' '}
-                </span>
+                <span className="whitespace-pre">{l.content || ' '}</span>
               </button>
 
               {threads.length > 0 && (
-                <div className="space-y-2 border-l-2 border-blue-300 bg-blue-50/40 px-3 py-2 dark:border-blue-800 dark:bg-blue-950/20">
+                <div className="sticky left-0 w-[100cqw] space-y-2 border-l-2 border-blue-300 bg-blue-50/40 px-3 py-2 dark:border-blue-800 dark:bg-blue-950/20">
                   {threads.map((t) => (
                     <ThreadView
                       key={t.root.id}
@@ -264,7 +266,7 @@ function HunkBlock({
               )}
 
               {openLine === anchorLine && anchorLine > 0 && (
-                <div className="border-l-2 border-warn bg-warn/20 px-3 py-2">
+                <div className="sticky left-0 w-[100cqw] border-l-2 border-warn bg-warn/20 px-3 py-2">
                   <Composer
                     placeholder={`Comment on line ${anchorLine}`}
                     onCancel={() => setOpenLine(null)}

@@ -3,6 +3,7 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Chip } from '@/components/ui';
 import { LocalTime } from '@/components/local-time';
+import { UnifiedDiffText } from '@/components/unified-diff';
 
 interface EvalRun {
   id: string;
@@ -111,9 +112,10 @@ export default async function EvalDetailPage({
                       <summary className="cursor-pointer text-xs uppercase tracking-wide text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300">
                         Agent diff ({c.agentDiff.length} chars)
                       </summary>
-                      <pre className="mt-2 max-h-80 overflow-auto rounded bg-zinc-50 p-2 text-[11px] dark:bg-zinc-900">
-                        {c.agentDiff}
-                      </pre>
+                      <UnifiedDiffText
+                        text={c.agentDiff}
+                        className="mt-2 max-h-80 border border-hair-2"
+                      />
                     </details>
                   )}
                 </li>
