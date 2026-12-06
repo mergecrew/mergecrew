@@ -22,6 +22,7 @@ import {
 } from '@/components/changeset-list';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 import { projectStatusTile, runNowDisabledReason, type RunReadiness } from '@/lib/run-readiness';
+import { promotionConfigured as isPromotionConfigured } from '@/lib/digest-actions';
 
 type Project = {
   id: string;
@@ -140,7 +141,7 @@ export default async function ProjectOverview({
   const approvals = approvalsRes?.items ?? [];
   const latestRun = runs[0];
   const digest = digestRes;
-  const promotionConfigured = (digest?.strategy?.kind ?? 'deferred') !== 'deferred';
+  const promotionConfigured = isPromotionConfigured(digest?.strategy?.kind);
 
   const runsPaused = Boolean(project.runsPausedAt);
   const orgPaused = Boolean(orgRes?.runsPausedAt);
