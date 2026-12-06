@@ -649,6 +649,28 @@ worker.on('failed', (job, err) => {
     ).catch((dbErr: any) =>
       logger.warn({ stepId: data.stepId, dbErr: dbErr?.message ?? dbErr }, 'failed to mark step as failed'),
     );
+    // Tell the orchestrator too, or the run waits on this step forever:
+    // a failed reply finishes the step and advances the workflow (and is
+    // ignored there when the step was dispatched again meanwhile).
+    replyQueue
+      .add(
+        'reply',
+        {
+          ...data,
+          credentialGeneration: dispatch.generation,
+          outcome: {
+            kind: 'failed',
+            reason: `runner_threw: ${String(err?.message ?? err).slice(0, 500)}`,
+          },
+        },
+        { removeOnComplete: 1000, removeOnFail: 1000 },
+      )
+      .catch((qErr: any) =>
+        logger.warn(
+          { stepId: data.stepId, qErr: qErr?.message ?? qErr },
+          'failed to send the failed reply',
+        ),
+      );
   }
 });
 
