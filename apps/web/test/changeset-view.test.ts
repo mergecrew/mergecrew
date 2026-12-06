@@ -7,7 +7,27 @@ import {
   plural,
   prFileUrl,
   statusView,
+  OPEN_CHANGESET_STATUSES,
+  countChangesets,
 } from '../src/lib/changeset-view';
+
+describe('countChangesets', () => {
+  const rows = [
+    { id: 'a', status: 'pr_open', updatedAt: '', displayStatus: 'in_review' },
+    { id: 'b', status: 'promoted', updatedAt: '', displayStatus: 'shipped' },
+  ];
+
+  it("uses the API's counts over every changeset when it sends them", () => {
+    const res = { items: rows, total: 53, counts: { in_review: 7, ci_failing: 2, merged: 40 } };
+    expect(countChangesets(res, rows, OPEN_CHANGESET_STATUSES)).toBe(9);
+    expect(countChangesets(res, rows, ['merged', 'shipped'])).toBe(40);
+  });
+
+  it('falls back to the rows at hand for an API without counts', () => {
+    expect(countChangesets({ items: rows }, rows, OPEN_CHANGESET_STATUSES)).toBe(1);
+    expect(countChangesets(null, rows, ['shipped'])).toBe(1);
+  });
+});
 
 describe('statusView', () => {
   it('uses the API display status with a plain label and explanation', () => {
