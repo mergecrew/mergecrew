@@ -323,3 +323,30 @@ env.describe('careful flow: coder PLAN_GAP with nothing committed', () => {
     expect(recorded.some((e) => e.type === 'REVIEW_LOOP_EXHAUSTED')).toBe(false);
   });
 });
+
+env.describe('careful flow: planner PLAN_GAP', () => {
+  it('ends the chain before any coder runs', async () => {
+    const seed = await seedCarefulRun('plannergap');
+    seeds.push(seed);
+    recorded.length = 0;
+
+    const wfrId = await orchestrator.startWorkflow(
+      seed.organizationId,
+      seed.projectId,
+      seed.runId,
+      seed.workflowId,
+    );
+    seed.workflowRunId = wfrId;
+
+    const planner = await findLatestStep(wfrId);
+    expect(planner?.agentKind).toBe('Planner');
+    await completeStep(seed, planner!.id, {
+      planMarkdown: 'PLAN_GAP: every price must be read on store pages that refuse fetches',
+    });
+
+    const wfrAfter = await prisma.workflowRun.findUnique({ where: { id: wfrId } });
+    expect(wfrAfter?.status).toBe('done');
+    const allSteps = await prisma.agentStep.findMany({ where: { workflowRunId: wfrId } });
+    expect(allSteps.map((s) => s.agentKind)).toEqual(['Planner']);
+  });
+});

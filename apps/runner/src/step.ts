@@ -82,7 +82,7 @@ import {
   runBranchName,
   type SkillExecutionContext,
 } from '@mergecrew/skills';
-import { gitStageAllAndList } from '@mergecrew/adapters-vcs';
+import { gitDiffPatch, gitStageAllAndList } from '@mergecrew/adapters-vcs';
 import {
   branchHeadSha,
   checkDeployAllowed,
@@ -2280,6 +2280,121 @@ async function ensureChangesetForCommit(opts: {
 }
 
 /**
+ * Hold a changeset that is over the blast-radius size caps: its PR stays
+ * open (as a draft) and an approval request (`blast_radius`) keeps
+ * auto-merge off it until a person approves. One open request per
+ * changeset.
+ */
+async function holdOversizeChangeset(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  workflowRunId: string;
+  cs: { id: string };
+  prNumber: number;
+  prUrl: string | null;
+  verdict: Extract<ReturnType<typeof checkBlastRadius>, { ok: false }>;
+  eventlog: Eventlog;
+  logger: Logger;
+}): Promise<void> {
+  const {
+    organizationId,
+    projectId,
+    runId,
+    workflowRunId,
+    cs,
+    prNumber,
+    prUrl,
+    verdict,
+    eventlog,
+    logger,
+  } = opts;
+  const pending = await withTenant(organizationId, (tx) =>
+    tx.approvalRequest.count({
+      where: { changesetId: cs.id, reason: 'blast_radius', resolvedAt: null },
+    }),
+  );
+  if (pending > 0) return;
+  await withTenant(organizationId, (tx) =>
+    tx.approvalRequest.create({
+      data: {
+        organizationId,
+        projectId,
+        workflowRunId,
+        changesetId: cs.id,
+        reason: 'blast_radius',
+        details: {
+          filesChanged: verdict.filesChanged,
+          linesChanged: verdict.linesChanged,
+          maxFilesChanged: verdict.maxFilesChanged,
+          maxLinesChanged: verdict.maxLinesChanged,
+          prNumber,
+          prUrl,
+        } as any,
+        requiredRole: 'operator',
+      },
+    }),
+  );
+  await eventlog.emit({
+    organizationId,
+    projectId,
+    dailyRunId: runId,
+    workflowRunId,
+    changesetId: cs.id,
+    type: 'CHANGESET_FLAGGED',
+    actor: { kind: 'system' },
+    payload: {
+      reason: 'blast_radius',
+      filesChanged: verdict.filesChanged,
+      linesChanged: verdict.linesChanged,
+      held: true,
+      prNumber,
+    },
+  });
+  logger.info(
+    {
+      changesetId: cs.id,
+      filesChanged: verdict.filesChanged,
+      linesChanged: verdict.linesChanged,
+      prNumber,
+    },
+    'blast-radius: over the size caps; PR kept open as a draft, held for approval',
+  );
+}
+
+/** Save the patch of a changeset that won't be pushed; its URL, or null. */
+async function keepUnpushedPatch(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  cs: { id: string; branch: string };
+  workspacePath: string;
+  baseBranch: string;
+  logger: Logger;
+}): Promise<string | null> {
+  const { organizationId, projectId, runId, cs, workspacePath, baseBranch, logger } = opts;
+  const store = transcriptStoreFromEnv();
+  if (!store) return null;
+  try {
+    const patch = await gitDiffPatch(workspacePath, baseBranch, cs.branch);
+    return await store.put(`runs/${runId}/changesets/${cs.id}.patch.json`, {
+      organizationId,
+      projectId,
+      runId,
+      changesetId: cs.id,
+      branch: cs.branch,
+      patch,
+    });
+  } catch (err: any) {
+    logger.warn(
+      { changesetId: cs.id, err: err?.message ?? err },
+      'blocked changeset: could not keep its patch',
+    );
+    return null;
+  }
+}
+
+/**
  * After an agent step completes, push every still-open changeset's branch
  * and open a PR for it. A changeset whose PR is already open gets its
  * branch pushed again (same gates), so commits from later Coder rounds
@@ -2356,11 +2471,24 @@ async function openPendingChangesetPrs(opts: {
   for (const cs of changesets) {
     try {
       // Blast-radius gate (#285). Compare branch vs default-branch in
-      // the local workspace before pushing; if any cap is exceeded,
-      // mark the changeset blocked with the breakdown and skip push.
+      // the local workspace before pushing. A change over the size caps
+      // is still pushed and gets a draft PR, held by an approval request
+      // (auto-merge never merges it): the work is never lost. Only a hit
+      // on a denied path (CI, deploy, infra) blocks the push; its patch
+      // is kept in the transcript store for a person to look at.
       const stats = await getLocalBranchStats(workspacePath, cs.branch, baseBranch);
       const verdict = checkBlastRadius({ files: stats }, limits);
-      if (!verdict.ok) {
+      const oversize = !verdict.ok && verdict.deniedHits.length === 0 ? verdict : null;
+      if (!verdict.ok && !oversize) {
+        const patchUrl = await keepUnpushedPatch({
+          organizationId,
+          projectId,
+          runId,
+          cs,
+          workspacePath,
+          baseBranch,
+          logger,
+        });
         await withTenant(organizationId, (tx) =>
           tx.changeset.update({
             where: { id: cs.id },
@@ -2375,6 +2503,7 @@ async function openPendingChangesetPrs(opts: {
                 filesOverLimit: verdict.filesOverLimit,
                 linesOverLimit: verdict.linesOverLimit,
                 deniedHits: verdict.deniedHits,
+                ...(patchUrl ? { patchUrl } : {}),
               } as any,
               updatedAt: new Date(),
             },
@@ -2396,8 +2525,8 @@ async function openPendingChangesetPrs(opts: {
           },
         });
         logger.info(
-          { changesetId: cs.id, filesChanged: verdict.filesChanged, linesChanged: verdict.linesChanged },
-          'blast-radius: blocking changeset; skipping push',
+          { changesetId: cs.id, deniedHits: verdict.deniedHits },
+          'blast-radius: denied path; blocking changeset, patch kept, skipping push',
         );
         continue;
       }
@@ -2444,6 +2573,20 @@ async function openPendingChangesetPrs(opts: {
       await vcs.push(workspacePath, cs.branch, repoRef, {
         protectedBranches: [baseBranch, repo.defaultBranch],
       });
+      if (oversize && cs.prNumber != null) {
+        await holdOversizeChangeset({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          cs,
+          prNumber: cs.prNumber,
+          prUrl: cs.prUrl,
+          verdict: oversize,
+          eventlog,
+          logger,
+        });
+      }
       if (cs.prNumber != null) {
         // PR already open: the push above brought it up to date (a no-op
         // when nothing new was committed). Keep its risk score current.
@@ -2474,7 +2617,7 @@ async function openPendingChangesetPrs(opts: {
         // case, the runner flips the PR to ready-for-review after the
         // reviewer approves; a human sees an honest "agent reviewed,
         // approved" signal instead of a non-reviewed PR sitting open.
-        draft: cs.status === 'tests_failed' || !!hasReviewerInLifecycle,
+        draft: cs.status === 'tests_failed' || !!hasReviewerInLifecycle || !!oversize,
       });
       // #193: compute a risk chip from PR file stats + test summary so
       // reviewers see at a glance how much attention the change needs.
@@ -2512,6 +2655,21 @@ async function openPendingChangesetPrs(opts: {
         actor: { kind: 'system' },
         payload: { prNumber: pr.number, prUrl: pr.url, branch: cs.branch },
       });
+
+      if (oversize) {
+        await holdOversizeChangeset({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          cs,
+          prNumber: pr.number,
+          prUrl: pr.url,
+          verdict: oversize,
+          eventlog,
+          logger,
+        });
+      }
 
       // Risk-score gate (#286). Reuses the same `stats` we computed for
       // blast-radius — no extra git work. A score over the threshold
