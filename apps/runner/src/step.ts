@@ -1284,6 +1284,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     agentDef.systemPrompt = PLANNER_BACKLOG_SYSTEM_PROMPT;
   }
 
+  // Offset for this dispatch's tool-call sequence numbers (see recordToolCall).
+  let toolSeqBase: number | null = null;
   const outcome = await runAgentStep({
     organizationId,
     projectId,
@@ -1409,6 +1411,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       });
     },
     recordToolCall: async (call) => {
+      // A re-dispatched step (stale-step sweeper) keeps its earlier tool
+      // calls, and the agent loop numbers this dispatch's calls from 1:
+      // continue after the ones already recorded.
+      toolSeqBase ??= (await nextSequence('tool', stepId)) - 1;
       // The step's tool-call log, and what follows from it: current
       // dispatch only.
       const logged = await step.whileCurrent(async (tx) => {
@@ -1416,7 +1422,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           data: {
             organizationId,
             agentStepId: stepId,
-            sequence: call.sequence,
+            sequence: toolSeqBase! + call.sequence,
             skillName: call.skillName,
             // Tool output can contain NUL, which Postgres rejects in json.
             input: withoutNul(call.input) as any,
