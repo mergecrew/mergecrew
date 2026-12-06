@@ -125,9 +125,7 @@ export interface RunHistorySummary {
 export interface RunHistoryStore {
   search(p: RunHistorySearchParams): Promise<RunHistoryHit[]>;
   /** The event and up to `before` / `after` neighbours in the same run, oldest first. */
-  eventWindow(
-    p: Scope & { eventId: string; before: number; after: number },
-  ): Promise<{
+  eventWindow(p: Scope & { eventId: string; before: number; after: number }): Promise<{
     anchorIndex: number;
     events: RunHistoryEvent[];
     hasMoreBefore: boolean;
