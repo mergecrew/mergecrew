@@ -148,3 +148,35 @@ describe('changeset decisions + approvals are bound to the URL project', () => {
     expect(tx.approvalRequest.update).not.toHaveBeenCalled();
   });
 });
+
+describe('approval lists carry the held changeset, scoped to the caller org', () => {
+  const SUMMARY = { id: true, title: true, prNumber: true, prUrl: true };
+
+  it("a project's open approvals include the changeset title and pull request", async () => {
+    const tx = {
+      project: table([
+        { id: 'p-b', slug: 'web', organizationId: ORG_B },
+        { id: 'p-a', slug: 'web', organizationId: ORG_A },
+      ]),
+      approvalRequest: table([
+        { id: 'ar-b', organizationId: ORG_B, projectId: 'p-b', resolvedAt: null },
+        { id: 'ar-a', organizationId: ORG_A, projectId: 'p-a', resolvedAt: null },
+      ]),
+    };
+    const svc = new ApprovalService(fakePrisma(tx), tenantA(), queue, elSvc);
+    const items = await svc.listForProject('web');
+    expect(items.map((r: any) => r.id)).toEqual(['ar-a']);
+    const args = tx.approvalRequest.findMany.mock.calls[0]![0] as any;
+    expect(args.where).toEqual({ projectId: 'p-a', organizationId: ORG_A, resolvedAt: null });
+    expect(args.include.changeset.select).toEqual(SUMMARY);
+  });
+
+  it('the org inbox includes the changeset title and pull request', async () => {
+    const tx = { approvalRequest: table([]) };
+    const svc = new ApprovalService(fakePrisma(tx), tenantA(), queue, elSvc);
+    await svc.listInbox();
+    const args = tx.approvalRequest.findMany.mock.calls[0]![0] as any;
+    expect(args.where).toEqual({ organizationId: ORG_A, resolvedAt: null });
+    expect(args.include.changeset.select).toEqual(SUMMARY);
+  });
+});

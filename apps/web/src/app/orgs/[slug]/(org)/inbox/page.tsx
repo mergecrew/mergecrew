@@ -3,7 +3,13 @@ import { api } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { Card, Button, PageHead, Label } from '@/components/ui';
 import { relativeTime } from '@/lib/format';
-import { safeVcsUrl } from '@/lib/pr-links';
+import {
+  approvalAnchorId,
+  approvalLabel,
+  approvalPrLink,
+  severityFromReason,
+  severityGlyph,
+} from '@/lib/approvals';
 
 interface InboxItem {
   id: string;
@@ -13,19 +19,7 @@ interface InboxItem {
   projectId: string;
   projectSlug: string | null;
   createdAt: string;
-}
-
-function severityFromReason(reason: string): 'high' | 'med' | 'low' {
-  if (reason === 'risk_score_high' || reason === 'blast_radius') return 'high';
-  if (reason === 'review_required') return 'med';
-  return 'low';
-}
-
-function severityGlyph(reason: string) {
-  if (reason === 'risk_score_high') return 'R';
-  if (reason === 'blast_radius') return 'B';
-  if (reason === 'review_required') return 'V';
-  return reason.slice(0, 1).toUpperCase();
+  changeset?: { title?: string | null; prUrl?: string | null; prNumber?: number | null } | null;
 }
 
 const SEVERITY_TONES: Record<'high' | 'med' | 'low', string> = {
@@ -99,7 +93,11 @@ export default async function InboxPage({
           {items.map((a) => {
             const sev = severityFromReason(a.reason);
             return (
-              <li key={a.id}>
+              <li
+                key={a.id}
+                id={approvalAnchorId(a.id)}
+                className="scroll-mt-6 target:outline target:outline-2 target:outline-accent"
+              >
                 <Card>
                   <div className="grid grid-cols-[56px_1fr_auto] gap-4 px-5 py-5">
                     <div
@@ -140,9 +138,23 @@ export default async function InboxPage({
 }
 
 function GenericItem({ item }: { item: InboxItem }) {
+  const pr = approvalPrLink(item);
   return (
     <div>
-      <div className="text-[14px] font-medium tracking-[-0.005em]">{item.reason}</div>
+      <div className="text-[14px] font-medium tracking-[-0.005em]">
+        {approvalLabel(item.reason, item.details)}
+      </div>
+      <ChangesetLine item={item} />
+      {pr && (
+        <a
+          href={pr.href}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1 inline-block text-[12px] text-accent underline-offset-[3px] hover:underline"
+        >
+          {pr.label} →
+        </a>
+      )}
       <pre className="mt-2 m-0 max-h-[140px] overflow-auto border-l-[3px] border-hair bg-bg-2 p-2 font-mono text-[11.5px] leading-[1.5] text-ink-2 whitespace-pre-wrap">
         {JSON.stringify(item.details, null, 2)}
       </pre>
@@ -151,8 +163,8 @@ function GenericItem({ item }: { item: InboxItem }) {
 }
 
 function RiskScoreItem({ item, slug }: { item: InboxItem; slug: string }) {
-  const { score, threshold, filesChanged, linesChanged, sensitiveHits, prNumber, prUrl } =
-    item.details ?? {};
+  const { score, threshold, filesChanged, linesChanged, sensitiveHits } = item.details ?? {};
+  const pr = approvalPrLink(item);
   const hits = Array.isArray(sensitiveHits) ? sensitiveHits : [];
   return (
     <div>
@@ -164,6 +176,7 @@ function RiskScoreItem({ item, slug }: { item: InboxItem; slug: string }) {
           {Number(score ?? 0).toFixed(1)} &gt; {Number(threshold ?? 0).toFixed(0)}
         </span>
       </div>
+      <ChangesetLine item={item} />
       <p className="mt-1 text-[12.5px] text-ink-2">
         Score breakdown:{' '}
         <span className="font-mono">
@@ -189,19 +202,26 @@ function RiskScoreItem({ item, slug }: { item: InboxItem; slug: string }) {
             View changeset →
           </Link>
         )}
-        {safeVcsUrl(prUrl) && (
+        {pr && (
           <a
-            href={safeVcsUrl(prUrl)!}
+            href={pr.href}
             target="_blank"
             rel="noreferrer"
             className="text-accent underline-offset-[3px] hover:underline"
           >
-            PR #{prNumber} →
+            {pr.label} →
           </a>
         )}
       </div>
     </div>
   );
+}
+
+/** The held changeset's title, when the approval is about one. */
+function ChangesetLine({ item }: { item: InboxItem }) {
+  const title = item.changeset?.title?.trim();
+  if (!title) return null;
+  return <div className="mt-1 text-[13px] text-ink-2">{title}</div>;
 }
 
 async function resolveAction(formData: FormData) {
