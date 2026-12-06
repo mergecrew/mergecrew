@@ -1599,7 +1599,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           tx.changeset.findFirst({
             where: { dailyRunId: runId, prNumber: { not: null } },
             orderBy: { updatedAt: 'desc' },
-            select: { id: true, prNumber: true, prUrl: true },
+            select: { id: true, prNumber: true, prUrl: true, branch: true },
           }),
         );
         if (repo && cs?.prNumber) {
@@ -1609,6 +1609,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
             repoFullName: repo.repoFullName,
             defaultBranch: effectiveBaseBranch(repo),
           };
+          const reviewedSha =
+            executor === 'agent' ? null : await branchHeadSha(workspacePath, cs.branch);
           const reviewBody =
             verdict === 'approve'
               ? reasoning
@@ -1684,6 +1686,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
               agentRef,
               flippedToReady: verdict === 'approve' && readiness.ready,
               ...(readiness.pending.length > 0 ? { pendingReviewers: readiness.pending } : {}),
+              // The commit this verdict is about: auto-merge only merges
+              // a PR whose head is still this commit.
+              ...(reviewedSha ? { headSha: reviewedSha } : {}),
             },
           });
         }
@@ -2276,9 +2281,10 @@ async function ensureChangesetForCommit(opts: {
 
 /**
  * After an agent step completes, push every still-open changeset's branch
- * and open a PR for it. Idempotent — changesets that already have
- * `prNumber` are skipped. Failures are logged and don't abort the rest of
- * the run.
+ * and open a PR for it. A changeset whose PR is already open gets its
+ * branch pushed again (same gates), so commits from later Coder rounds
+ * (review fixes) reach the PR; its risk score is recomputed. Failures are
+ * logged and don't abort the rest of the run.
  */
 async function openPendingChangesetPrs(opts: {
   organizationId: string;
@@ -2310,8 +2316,10 @@ async function openPendingChangesetPrs(opts: {
     tx.changeset.findMany({
       where: {
         dailyRunId: runId,
-        prNumber: null,
-        status: { in: ['proposed', 'building', 'testing', 'tests_failed'] },
+        OR: [
+          { prNumber: null, status: { in: ['proposed', 'building', 'testing', 'tests_failed'] } },
+          { prNumber: { not: null }, status: { in: ['tests_failed', 'pr_open', 'dev_deployed'] } },
+        ],
       },
     }),
   );
@@ -2436,6 +2444,26 @@ async function openPendingChangesetPrs(opts: {
       await vcs.push(workspacePath, cs.branch, repoRef, {
         protectedBranches: [baseBranch, repo.defaultBranch],
       });
+      if (cs.prNumber != null) {
+        // PR already open: the push above brought it up to date (a no-op
+        // when nothing new was committed). Keep its risk score current.
+        const updated = computeRiskScore({ files: stats }, riskConfig.sensitivePaths);
+        await withTenant(organizationId, (tx) =>
+          tx.changeset.update({
+            where: { id: cs.id },
+            data: {
+              riskScore: updated.score,
+              riskScoreBreakdown: {
+                filesChanged: updated.filesChanged,
+                linesChanged: updated.linesChanged,
+                sensitiveHits: updated.sensitiveHits,
+              } as any,
+              updatedAt: new Date(),
+            },
+          }),
+        );
+        continue;
+      }
       const pr = await vcs.openPullRequest(repoRef, {
         head: cs.branch,
         base: baseBranch,
