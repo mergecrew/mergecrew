@@ -292,3 +292,34 @@ env.describe('careful flow: reviewer loop-back exhaustion (#349)', () => {
     expect(allSteps.filter((s) => s.agentKind === 'Reviewer')).toHaveLength(3);
   });
 });
+
+env.describe('careful flow: coder PLAN_GAP with nothing committed', () => {
+  it('ends the chain without a reviewer', async () => {
+    const seed = await seedCarefulRun('plangap');
+    seeds.push(seed);
+    recorded.length = 0;
+
+    const wfrId = await orchestrator.startWorkflow(
+      seed.organizationId,
+      seed.projectId,
+      seed.runId,
+      seed.workflowId,
+    );
+    seed.workflowRunId = wfrId;
+
+    let step = await findLatestStep(wfrId);
+    expect(step?.agentKind).toBe('Planner');
+    await completeStep(seed, step!.id, { planMarkdown: '## Plan' });
+
+    step = await findLatestStep(wfrId);
+    expect(step?.agentKind).toBe('Coder');
+    await completeStep(seed, step!.id, 'PLAN_GAP: the plan needs prices no store lets me fetch');
+
+    // No reviewer was queued: the workflow finished after the coder.
+    const wfrAfter = await prisma.workflowRun.findUnique({ where: { id: wfrId } });
+    expect(wfrAfter?.status).toBe('done');
+    const allSteps = await prisma.agentStep.findMany({ where: { workflowRunId: wfrId } });
+    expect(allSteps.map((s) => s.agentKind).sort()).toEqual(['Coder', 'Planner']);
+    expect(recorded.some((e) => e.type === 'REVIEW_LOOP_EXHAUSTED')).toBe(false);
+  });
+});
