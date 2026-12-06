@@ -49,6 +49,24 @@
   }
 }
 
+/* Agent nodes that open the activity panel. */
+.node {
+  cursor: pointer;
+  outline: none;
+}
+
+.node .focus {
+  opacity: 0;
+}
+
+.node:hover .focus {
+  opacity: 0.6;
+}
+
+.node:focus-visible .focus {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .halo,
   .flow {

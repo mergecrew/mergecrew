@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, resolve } from 'node:path';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 export interface TranscriptStore {
   /**
@@ -12,12 +13,36 @@ export interface TranscriptStore {
   put(key: string, value: unknown): Promise<string>;
 }
 
+/** Largest transcript `get` loads by default, in bytes. */
+export const DEFAULT_MAX_TRANSCRIPT_BYTES = 25 * 1024 * 1024;
+
+export interface TranscriptReader {
+  /**
+   * Load a transcript this store wrote, by the URL `put` returned.
+   * Returns null when the URL points outside this store (another bucket
+   * or directory, another scheme), the object is missing, or it is
+   * larger than `maxBytes`. Throws only on real failures (network, bad
+   * JSON).
+   */
+  get(url: string, opts?: { maxBytes?: number }): Promise<unknown | null>;
+}
+
+function isMissing(err: unknown): boolean {
+  const e = err as { name?: string; code?: string; $metadata?: { httpStatusCode?: number } } | null;
+  return (
+    e?.name === 'NoSuchKey' ||
+    e?.name === 'NotFound' ||
+    e?.code === 'ENOENT' ||
+    e?.$metadata?.httpStatusCode === 404
+  );
+}
+
 /**
  * S3-backed transcript store. Honors `S3_ENDPOINT_URL` so MinIO and
  * LocalStack work without further config. `forcePathStyle` is required
  * for those.
  */
-export class S3TranscriptStore implements TranscriptStore {
+export class S3TranscriptStore implements TranscriptStore, TranscriptReader {
   private client: S3Client;
   constructor(
     private bucket: string,
@@ -45,21 +70,70 @@ export class S3TranscriptStore implements TranscriptStore {
     );
     return `s3://${this.bucket}/${key}`;
   }
+
+  async get(url: string, opts: { maxBytes?: number } = {}): Promise<unknown | null> {
+    // Only objects in this store's bucket.
+    const prefix = `s3://${this.bucket}/`;
+    if (!url.startsWith(prefix)) return null;
+    const key = url.slice(prefix.length);
+    if (!key || key.split('/').some((seg) => seg === '..' || seg === '.')) return null;
+    const max = opts.maxBytes ?? DEFAULT_MAX_TRANSCRIPT_BYTES;
+    try {
+      const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      if (typeof res.ContentLength === 'number' && res.ContentLength > max) {
+        await res.Body?.transformToString().catch(() => undefined);
+        return null;
+      }
+      const body = await res.Body?.transformToString('utf8');
+      if (body === undefined || body.length > max) return null;
+      return JSON.parse(body);
+    } catch (err) {
+      if (isMissing(err)) return null;
+      throw err;
+    }
+  }
 }
 
 /**
  * Filesystem fallback. Written under `dir`; the returned URL is
  * `file://<absolute path>`.
  */
-export class LocalTranscriptStore implements TranscriptStore {
+export class LocalTranscriptStore implements TranscriptStore, TranscriptReader {
   constructor(private dir: string) {}
 
+  private root(): string {
+    return isAbsolute(this.dir) ? this.dir : resolve(process.cwd(), this.dir);
+  }
+
   async put(key: string, value: unknown): Promise<string> {
-    const root = isAbsolute(this.dir) ? this.dir : resolve(process.cwd(), this.dir);
-    const path = resolve(root, key);
+    const path = resolve(this.root(), key);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify(value), 'utf8');
     return `file://${path}`;
+  }
+
+  async get(url: string, opts: { maxBytes?: number } = {}): Promise<unknown | null> {
+    if (!url.startsWith('file://')) return null;
+    let path: string;
+    try {
+      // `put` returns `file://` + the raw path; read that back as is, and
+      // decode properly encoded URLs.
+      path = url.includes('%') ? fileURLToPath(url) : url.slice('file://'.length);
+    } catch {
+      return null;
+    }
+    // Only files under this store's directory.
+    const rel = relative(this.root(), resolve(path));
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+    const max = opts.maxBytes ?? DEFAULT_MAX_TRANSCRIPT_BYTES;
+    try {
+      const info = await stat(path);
+      if (!info.isFile() || info.size > max) return null;
+      return JSON.parse(await readFile(path, 'utf8'));
+    } catch (err) {
+      if (isMissing(err)) return null;
+      throw err;
+    }
   }
 }
 
@@ -71,6 +145,18 @@ export class LocalTranscriptStore implements TranscriptStore {
  *   3. neither → null (caller skips persistence)
  */
 export function transcriptStoreFromEnv(): TranscriptStore | null {
+  return storeFromEnv();
+}
+
+/**
+ * The reader for the store `transcriptStoreFromEnv` writes to: same
+ * variables, same order. Null when neither is set.
+ */
+export function transcriptReaderFromEnv(): TranscriptReader | null {
+  return storeFromEnv();
+}
+
+function storeFromEnv(): (TranscriptStore & TranscriptReader) | null {
   const bucket = process.env.TRANSCRIPT_S3_BUCKET;
   if (bucket) return new S3TranscriptStore(bucket);
   const localDir = process.env.TRANSCRIPT_LOCAL_DIR;

@@ -333,6 +333,7 @@ export default async function RunPage({
             rawHref={`${runPath}?tab=raw`}
             networkBlocked={network?.mode === 'enforced' ? network.totals.blocked : 0}
             costMetrics={costMetrics}
+            activity={{ orgSlug: slug, projectSlug, runId }}
           />
         ) : (
           <RawView>

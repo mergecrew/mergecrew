@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { clsx } from 'clsx';
 import type { AgentGraph as Graph, AgentNode } from '@/lib/live/graph';
 import type { Handoff } from '@/lib/live/reduce';
@@ -120,12 +120,17 @@ export const AgentGraph = memo(function AgentGraph({
   handoff,
   vertical = false,
   timings,
+  selectable,
+  onSelect,
 }: {
   graph: Graph;
   states: Record<string, NodeState>;
   handoff: Handoff | null;
   vertical?: boolean;
   timings?: Record<string, NodeTiming>;
+  /** Agents whose node opens their activity (they have a step that started). */
+  selectable?: ReadonlySet<string>;
+  onSelect?: (ref: string) => void;
 }) {
   const L = vertical ? VERTICAL : HORIZONTAL;
   const W = L.w;
@@ -155,12 +160,17 @@ export const AgentGraph = memo(function AgentGraph({
     handoff ? ` Last move: ${handoff.kind === 'sendback' ? 'sent back from' : 'handed off from'} ${handoff.from} to ${handoff.to}.` : ''
   }`;
 
+  const canSelect = (ref: string) => Boolean(onSelect && selectable?.has(ref));
+  // Clickable nodes need to stay in the accessibility tree, which an
+  // `img` role would hide.
+  const anySelectable = graph.nodes.some((n) => canSelect(n.ref));
+
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
       width="100%"
       style={vertical ? { maxWidth: width, margin: "0 auto" } : { minWidth: graph.nodes.length * 104, maxWidth: width * 1.15 }}
-      role="img"
+      role={anySelectable ? 'group' : 'img'}
       aria-label={label}
       className="block h-auto"
     >
@@ -236,9 +246,42 @@ export const AgentGraph = memo(function AgentGraph({
       {graph.nodes.map((n, i) => {
         const state = states[n.ref] ?? 'waiting';
         const timing = timings?.[n.ref];
+        const clickable = canSelect(n.ref);
+        const open = () => onSelect?.(n.ref);
         return (
-          <g key={n.ref} transform={`translate(${L.node(i).x} ${L.node(i).y})`}>
-            <title>{`${n.label}${n.sub ? ` (${n.sub})` : ''}: ${STATE_WORD[state]}${n.conditional ? ', runs only when its paths change' : ''}${timing?.detail ? `. ${timing.detail}` : ''}`}</title>
+          <g
+            key={n.ref}
+            transform={`translate(${L.node(i).x} ${L.node(i).y})`}
+            {...(clickable
+              ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  'aria-label': `${n.label}, ${STATE_WORD[state]}. Show what it ${state === 'active' ? 'is doing' : 'did'}.`,
+                  'aria-haspopup': 'dialog' as const,
+                  className: styles.node,
+                  onClick: open,
+                  onKeyDown: (e: KeyboardEvent<SVGGElement>) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      open();
+                    }
+                  },
+                }
+              : {})}
+          >
+            <title>{`${n.label}${n.sub ? ` (${n.sub})` : ''}: ${STATE_WORD[state]}${n.conditional ? ', runs only when its paths change' : ''}${timing?.detail ? `. ${timing.detail}` : ''}${clickable ? '. Click to see its tool calls.' : ''}`}</title>
+            {clickable && (
+              <rect
+                x={-3}
+                y={-3}
+                width={W + 6}
+                height={H + 6}
+                rx={9}
+                fill="none"
+                strokeWidth={2}
+                className={clsx('stroke-accent', styles.focus)}
+              />
+            )}
             {state === 'active' && (
               <rect
                 x={-5}
