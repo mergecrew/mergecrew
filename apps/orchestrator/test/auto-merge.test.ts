@@ -161,6 +161,7 @@ describe('runAutoMergeJob', () => {
     ['other base', candidate(1), snapshot(1, { baseBranch: 'release' })],
     ['foreign head', candidate(1), snapshot(1, { headBranch: 'feature/x' })],
     ['not reviewed', candidate(1, { reviewApproved: false }), snapshot(1)],
+    ['approved at another commit', candidate(1, { reviewedSha: 'sha-old' }), snapshot(1)],
     ['run not done', candidate(1, { runDone: false }), snapshot(1)],
     ['ci pending', candidate(1), snapshot(1, {}, 'pending')],
     ['ci failing', candidate(1), snapshot(1, {}, 'failing')],
@@ -182,6 +183,13 @@ describe('runAutoMergeJob', () => {
     expect(gh.fileCalls).toEqual([]);
     expect(gh.merges).toEqual([]);
     expect(d.events).toEqual([]);
+  });
+
+  it('merges a pull request whose head is the reviewed commit', async () => {
+    const gh = fakeVcs({ snapshots: [snapshot(4)] });
+    const d = deps(store([candidate(4, { reviewedSha: 'sha-4' })]), gh.vcs);
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(r?.merged?.prNumber).toBe(4);
   });
 
   it.each([['.github/workflows/ci.yml'], ['src/auth/session.ts'], ['.npmrc']])(

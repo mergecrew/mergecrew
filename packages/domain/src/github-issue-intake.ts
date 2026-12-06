@@ -618,7 +618,28 @@ export function issueTitleSimilarity(a: string, b: string): number {
 /** Titles at or above this similarity count as the same issue. */
 export const DUPLICATE_TITLE_SIMILARITY = 0.8;
 
-/** The first open issue whose title matches `title` closely enough, if any. */
+/** A title needs this many words before containment alone makes it a duplicate. */
+const CONTAINMENT_MIN_WORDS = 5;
+
+/**
+ * True when every word of the shorter title appears in the longer one,
+ * and the shorter has at least `CONTAINMENT_MIN_WORDS` words: the same
+ * issue with a few words added ("…target" vs "…target; budgets need owner").
+ */
+function titleContained(a: string, b: string): boolean {
+  const ta = titleTokens(a);
+  const tb = titleTokens(b);
+  const [small, large] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+  if (small.size < CONTAINMENT_MIN_WORDS) return false;
+  for (const w of small) if (!large.has(w)) return false;
+  return true;
+}
+
+/**
+ * The first open issue whose title matches `title` closely enough (word
+ * overlap at or above `threshold`, or one title's words all in the
+ * other's), if any.
+ */
 export function findSimilarIssue<T extends { title: string }>(
   title: string,
   open: T[],
@@ -627,7 +648,7 @@ export function findSimilarIssue<T extends { title: string }>(
   let best: T | null = null;
   let bestScore = 0;
   for (const i of open) {
-    const s = issueTitleSimilarity(title, i.title);
+    const s = titleContained(title, i.title) ? 1 : issueTitleSimilarity(title, i.title);
     if (s >= threshold && s > bestScore) {
       best = i;
       bestScore = s;

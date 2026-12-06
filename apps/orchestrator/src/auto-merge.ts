@@ -49,6 +49,11 @@ export interface AutoMergeCandidate {
   riskScore: number | null;
   runDone: boolean;
   reviewApproved: boolean;
+  /**
+   * The commit the deciding review was about, when the runner recorded
+   * it. The approval only counts while the PR's head is that commit.
+   */
+  reviewedSha?: string | null;
   approvals: AutoMergeInput['approvals'];
 }
 
@@ -172,11 +177,18 @@ export const prismaAutoMergeStore: AutoMergeStore = {
     );
     // The latest review decides: it approved and every applicable
     // reviewer had approved (the runner then marked the PR ready).
-    const approved = new Map<string, boolean>();
+    const approved = new Map<string, { ok: boolean; sha: string | null }>();
     for (const e of reviews) {
       if (!e.changesetId || approved.has(e.changesetId)) continue;
-      const p = (e.payload ?? {}) as { verdict?: unknown; flippedToReady?: unknown };
-      approved.set(e.changesetId, p.verdict === 'approve' && p.flippedToReady === true);
+      const p = (e.payload ?? {}) as {
+        verdict?: unknown;
+        flippedToReady?: unknown;
+        headSha?: unknown;
+      };
+      approved.set(e.changesetId, {
+        ok: p.verdict === 'approve' && p.flippedToReady === true,
+        sha: typeof p.headSha === 'string' ? p.headSha : null,
+      });
     }
     // Oldest first, so pull requests merge in the order they were opened.
     return rows.reverse().map((r) => ({
@@ -187,7 +199,8 @@ export const prismaAutoMergeStore: AutoMergeStore = {
       workflowRunId: r.workflowRunId,
       riskScore: r.riskScore,
       runDone: r.dailyRun?.status === 'done',
-      reviewApproved: approved.get(r.id) ?? false,
+      reviewApproved: approved.get(r.id)?.ok ?? false,
+      reviewedSha: approved.get(r.id)?.sha ?? null,
       approvals: r.approvalRequests,
     }));
   },
@@ -242,7 +255,9 @@ async function autoMergeProject(
       },
       baseBranch: target.repo.defaultBranch,
       changesetBranch: c.branch,
-      reviewApproved: c.reviewApproved,
+      // An approval of another commit (the head moved since) doesn't count.
+      reviewApproved:
+        c.reviewApproved && (!c.reviewedSha || !pr.headSha || c.reviewedSha === pr.headSha),
       runDone: c.runDone,
       approvals: c.approvals,
       riskScore: c.riskScore,
