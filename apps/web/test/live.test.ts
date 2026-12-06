@@ -3,8 +3,15 @@ import { buildAgentGraphs, graphForLane, FALLBACK_GRAPH } from '../src/lib/live/
 import { describeTool, runStatusLine } from '../src/lib/live/activity';
 import { applyEvents, emptyLane, laneFromRun, refreshLane } from '../src/lib/live/reduce';
 import { DEMO_LIFECYCLE, demoLengthMs, demoRecording, demoSnapshotAt } from '../src/lib/live/demo';
-import { elapsed, nextScheduledRun, until, usd } from '../src/lib/live/format';
-import type { LiveEvent } from '../src/lib/live/types';
+import { duration, elapsed, nextScheduledRun, until, usd } from '../src/lib/live/format';
+import {
+  agentTimingDetail,
+  mergeSteps,
+  nodeTimingLine,
+  stepDuration,
+  timingsByAgent,
+} from '../src/lib/live/timing';
+import type { LiveEvent, LiveStep } from '../src/lib/live/types';
 
 let n = 0;
 function ev(type: string, extra: Partial<LiveEvent> = {}, at?: string): LiveEvent {
@@ -132,6 +139,15 @@ describe('lane reducer', () => {
     expect(lane).toMatchObject({ status: 'done', active: null, pr: { number: 9 } });
     expect(lane.skipped).toEqual(['security_reviewer']);
     expect(lane.handoff).toMatchObject({ from: 'coder', to: 'security_reviewer', kind: 'handoff' });
+    // Each step's start and finish, as the feed reported them.
+    expect(Object.keys(lane.steps)).toEqual(['s1', 's2', 's3', 's4', 's5']);
+    expect(lane.steps.s4).toMatchObject({ ref: 'coder', status: 'done' });
+    expect(lane.steps.s4!.startedAt! < lane.steps.s4!.finishedAt!).toBe(true);
+    expect(lane.steps.s5).toMatchObject({
+      ref: 'security_reviewer',
+      status: 'skipped',
+      startedAt: null,
+    });
   });
 
   it('ignores duplicate events and older tool calls from a refresh', () => {
@@ -209,6 +225,149 @@ describe('demo replay', () => {
     expect(end.active).toHaveLength(0);
     expect(end.recent.length).toBe(5);
     expect(end.spend.todayUsd).toBeGreaterThan(18.4);
+    // Demo snapshots list steps the way the API does, with timings and cost.
+    const r1 = end.recent.find((r) => r.id === 'demo-run-1')!;
+    expect(r1.steps!.map((x) => [x.ref, x.status])).toEqual([
+      ['planner', 'done'],
+      ['coder', 'done'],
+      ['reviewer', 'done'],
+      ['security_reviewer', 'skipped'],
+    ]);
+    expect(r1.steps![1]!.usd).toBeGreaterThan(0);
+  });
+});
+
+describe('agent timings', () => {
+  const T = (m: number, s = 0) => new Date(Date.UTC(2026, 0, 1, 10, m, s)).toISOString();
+  const now = Date.UTC(2026, 0, 1, 10, 30, 0);
+  const st = (o: Partial<LiveStep> & Pick<LiveStep, 'id' | 'ref' | 'status'>): LiveStep => ({
+    kind: o.ref,
+    attempt: 1,
+    startedAt: null,
+    finishedAt: null,
+    usd: 0,
+    ...o,
+  });
+  // Planner → Coder → Reviewer sends back → Coder (running), specialist skipped, reviewer queued.
+  const steps: LiveStep[] = [
+    st({
+      id: 'p',
+      ref: 'planner',
+      status: 'done',
+      startedAt: T(0),
+      finishedAt: T(2, 10),
+      usd: 0.2,
+    }),
+    st({
+      id: 'c1',
+      ref: 'coder',
+      status: 'done',
+      startedAt: T(2, 15),
+      finishedAt: T(12, 20),
+      usd: 0.9,
+    }),
+    st({
+      id: 'r1',
+      ref: 'reviewer',
+      status: 'done',
+      startedAt: T(12, 25),
+      finishedAt: T(15, 30),
+      usd: 0.3,
+    }),
+    st({
+      id: 'sec',
+      ref: 'security_reviewer',
+      status: 'skipped',
+      startedAt: T(15, 31),
+      finishedAt: T(15, 32),
+    }),
+    st({ id: 'c2', ref: 'coder', status: 'running', startedAt: T(28, 55), usd: 0.05 }),
+    st({ id: 'r2', ref: 'reviewer', status: 'pending' }),
+  ];
+
+  it('formats a duration like the run timer', () => {
+    expect(duration(42_000)).toBe('42s');
+    expect(duration(185_000)).toBe('3m 05s');
+    expect(duration(3_720_000)).toBe('1h 02m');
+    expect(duration(-5)).toBe('0s');
+    expect(duration(Number.NaN)).toBe('—');
+  });
+
+  it('times finished steps, ticks the running one and leaves queued ones blank', () => {
+    const merged = mergeSteps(steps);
+    const by = (id: string) => merged.find((x) => x.id === id)!;
+    expect(stepDuration(by('p'), now)).toBe('2m 10s');
+    expect(stepDuration(by('c2'), now)).toBe('1m 05s');
+    expect(stepDuration(by('c2'), now + 10_000)).toBe('1m 15s');
+    expect(stepDuration(by('r2'), now)).toBe('—');
+    expect(stepDuration(by('sec'), now)).toBe('skipped');
+    expect(merged.map((x) => [x.id, x.phase, x.attempt])).toEqual([
+      ['p', 'done', 1],
+      ['c1', 'done', 1],
+      ['r1', 'done', 1],
+      ['sec', 'skipped', 1],
+      ['c2', 'running', 2],
+      ['r2', 'queued', 2],
+    ]);
+  });
+
+  it('totals an agent over its attempts and fits the node line', () => {
+    const by = timingsByAgent(mergeSteps(steps), now);
+    expect(by.coder).toMatchObject({
+      ran: 2,
+      totalMs: (10 * 60 + 5 + 65) * 1000,
+      current: { id: 'c2' },
+    });
+    expect(by.coder!.usd).toBeCloseTo(0.95);
+    expect(nodeTimingLine(by.planner, 'done', now, 22)).toBe('✓ 2m 10s · $0.20');
+    expect(nodeTimingLine(by.coder, 'active', now, 22)).toBe('working 1m 05s · #2');
+    expect(nodeTimingLine(by.coder, 'done', now, 30)).toBe('✓ 11m 10s ×2 · $0.95');
+    expect(nodeTimingLine(by.security_reviewer, 'skipped', now, 22)).toBe('skipped');
+    expect(nodeTimingLine(by.reviewer, 'failed', now, 22)).toBe('failed 3m 05s · $0.30');
+    // Cost is dropped first when the line is too long for the node.
+    expect(nodeTimingLine(by.coder, 'done', now, 16)).toBe('✓ 11m 10s ×2');
+    // Nothing to time yet: the node keeps its usual line.
+    expect(nodeTimingLine(undefined, 'waiting', now, 22)).toBeNull();
+    expect(nodeTimingLine({ ...by.reviewer!, ran: 0 }, 'done', now, 22)).toBeNull();
+    expect(agentTimingDetail(by.coder, now)).toBe(
+      '#1 10m 05s ($0.90), #2 running 1m 05s ($0.05), total 11m 10s ($0.95)',
+    );
+    expect(agentTimingDetail(by.planner, now)).toBe('2m 10s ($0.20)');
+  });
+
+  it('lets the live feed run ahead of the snapshot', () => {
+    const snapshot = [
+      st({ id: 'p', ref: 'planner', status: 'running', startedAt: T(0), usd: 0.1 }),
+      st({ id: 'c1', ref: 'coder', status: 'pending' }),
+    ];
+    const merged = mergeSteps(
+      snapshot,
+      {
+        p: { ref: 'planner', status: 'done', startedAt: T(0), finishedAt: T(2) },
+        c1: { ref: 'coder', status: 'running', startedAt: T(2, 5), finishedAt: null },
+        c9: { ref: 'docs', status: 'running', startedAt: T(3), finishedAt: null },
+      },
+      (ref) => (ref === 'docs' ? 'DocWriter' : null),
+    );
+    expect(merged.map((x) => [x.id, x.phase, x.startedAt, x.usd])).toEqual([
+      ['p', 'done', T(0), 0.1],
+      ['c1', 'running', T(2, 5), 0],
+      ['c9', 'running', T(3), null],
+    ]);
+    expect(merged[2]!.kind).toBe('DocWriter');
+    // A finished snapshot row is never reopened by an older feed entry.
+    const done = mergeSteps(
+      [st({ id: 'p', ref: 'planner', status: 'done', startedAt: T(0), finishedAt: T(2) })],
+      {
+        p: { ref: 'planner', status: 'running', startedAt: T(0), finishedAt: null },
+      },
+    );
+    expect(done[0]!.phase).toBe('done');
+  });
+
+  it('handles API versions without steps', () => {
+    expect(mergeSteps(undefined)).toEqual([]);
+    expect(timingsByAgent([], now)).toEqual({});
   });
 });
 

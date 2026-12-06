@@ -22,6 +22,21 @@ export interface LiveEvent {
   };
 }
 
+/** One agent step of a run (per-agent timings). */
+export interface LiveStep {
+  id: string;
+  /** The lifecycle agent ref, i.e. the graph node it belongs to. */
+  ref: string;
+  kind: string;
+  /** 1-based: the agent's Nth step in the run (review loops, retries). */
+  attempt: number;
+  /** pending | running | paused_gate | paused_rate_limit | done | failed | cancelled | skipped */
+  status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  usd: number;
+}
+
 export interface LiveRunSummary {
   id: string;
   status: string;
@@ -34,6 +49,8 @@ export interface LiveRunSummary {
   pr: { url: string; number: number | null; title: string | null } | null;
   /** The GitHub issue the run's task came from. */
   issue?: { url: string; number: number | null } | null;
+  /** The run's agent steps, oldest first. Absent from older API versions. */
+  steps?: LiveStep[];
 }
 
 export interface LiveActiveRun extends LiveRunSummary {
