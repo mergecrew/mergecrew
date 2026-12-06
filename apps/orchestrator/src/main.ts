@@ -12,6 +12,7 @@ import { downgradeUntrustedBuiltinProfiles } from './runner-trust.js';
 import { ISSUES_QUEUE, runReconcileJob } from './github-issue-sync.js';
 import { syncRunIssueComments } from './issue-run-comments.js';
 import { AUTO_MERGE_JOB, runAutoMergeJob } from './auto-merge.js';
+import { STEP_QUEUE_EVENTS_MAX_LEN } from '@mergecrew/domain';
 
 const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -140,7 +141,10 @@ const fanoutWorker = new Worker<FanoutPayload>(
 // (ADR-0005). The sweeper only re-dispatches steps that landed there
 // originally — agent-profile steps are handled by the agent's own
 // heartbeat path via the long-poll endpoint (lands in #766).
-const runnerQueue = new Queue('runner.step.instance', { connection: conn });
+const runnerQueue = new Queue('runner.step.instance', {
+  connection: conn,
+  streams: { events: { maxLen: STEP_QUEUE_EVENTS_MAX_LEN } },
+});
 const sweeperIntervalMs = Number(process.env.ORCHESTRATOR_HEARTBEAT_SWEEPER_INTERVAL_MS ?? 30_000);
 const heartbeatSweeper = new HeartbeatSweeper({
   runnerQueue,
