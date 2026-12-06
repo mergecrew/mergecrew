@@ -7,6 +7,21 @@ let _prisma: PrismaClient | null = null;
 let _systemPrisma: PrismaClient | null = null;
 
 /**
+ * How long an idle pooled connection stays open. node-postgres closes
+ * idle connections after 10 s by default, so a page load a few seconds
+ * after the last one opened its connections again (TCP, auth, startup)
+ * before running any query, and a page that fires several API calls at
+ * once paid for that on every call. Five minutes keeps them across
+ * ordinary browsing; the pool size (10 per client) is unchanged.
+ */
+export const POOL_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/** node-postgres pool settings for a runtime client (exported for tests). */
+export function poolConfig(connectionString: string) {
+  return { connectionString, idleTimeoutMillis: POOL_IDLE_TIMEOUT_MS, keepAlive: true };
+}
+
+/**
  * Returns the singleton PrismaClient for tenant-scoped queries. Use
  * `withTenant()` for any tenant query so RLS sees a populated
  * `app.org_id`. Connects via `DATABASE_URL` (the no-bypass
@@ -24,7 +39,7 @@ export function getPrisma(): PrismaClient {
   if (!url) {
     throw new Error('getPrisma: DATABASE_URL is required for the runtime PrismaClient');
   }
-  const adapter = new PrismaPg(url);
+  const adapter = new PrismaPg(poolConfig(url));
   _prisma = new PrismaClient({
     adapter,
     log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
@@ -135,7 +150,7 @@ export function getSystemPrisma(): PrismaClient {
         'This fallback is disabled when NODE_ENV=production.',
     );
   }
-  const adapter = new PrismaPg(resolved.url);
+  const adapter = new PrismaPg(poolConfig(resolved.url));
   _systemPrisma = new PrismaClient({
     adapter,
     log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
