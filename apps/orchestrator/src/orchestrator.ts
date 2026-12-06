@@ -1084,18 +1084,18 @@ export class Orchestrator {
     // Backlog mode: the Planner / PM filed issues instead of planning
     // code. The chain ends here whatever edges the graph has.
     if (isPlanningKind(step.agentKind) && isBacklogModeOutput(step.output)) return false;
-    // A Coder that stopped with PLAN_GAP and committed nothing: there is no
-    // diff to review, and sending it back would only hit the same gap.
-    // The chain ends; the run finishes without a pull request.
-    if (step.agentKind === CODER_KIND && isPlanGapOutput(step.output)) {
+    // A Planner or Coder that stopped with PLAN_GAP and nothing committed:
+    // there is nothing to code or review, and going on would only hit the
+    // same gap. The chain ends; the run finishes without a pull request.
+    if (
+      (step.agentKind === CODER_KIND || step.agentKind === PLANNER_KIND) &&
+      isPlanGapOutput(step.output)
+    ) {
       const changesets = await withTenant(organizationId, (tx) =>
         tx.changeset.count({ where: { dailyRunId: runId } }),
       );
       if (changesets === 0) {
-        this.deps.logger.info(
-          { runId, stepId },
-          'coder reported PLAN_GAP with no changeset; ending the chain',
-        );
+        this.deps.logger.info({ runId, stepId }, 'PLAN_GAP with no changeset; ending the chain');
         return false;
       }
     }

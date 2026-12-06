@@ -7,6 +7,7 @@ import {
   agentKindMayUseSkill,
   isRestrictedAgentKind,
   withAgentOutputFormat,
+  withPlannerPlanGap,
   type AgentDefinition,
   type ModelCapability,
   type StepOutcome,
@@ -962,8 +963,12 @@ export function sanitizeToolName(name: string): string {
  * custom prompt can't silently break parsing.
  */
 export function resolveSystemPrompt(agent: Pick<AgentDefinition, 'kind' | 'systemPrompt'>): string {
-  if (agent.systemPrompt === undefined) return defaultSystemPrompt(agent.kind);
-  return withAgentOutputFormat(agent.kind, agent.systemPrompt);
+  const prompt =
+    agent.systemPrompt === undefined
+      ? defaultSystemPrompt(agent.kind)
+      : withAgentOutputFormat(agent.kind, agent.systemPrompt);
+  // A Planner may stop with PLAN_GAP before any Coder money is spent.
+  return agent.kind === PLANNER_AGENT_KIND ? withPlannerPlanGap(prompt) : prompt;
 }
 
 export function defaultSystemPrompt(kind: string): string {

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_OUTPUT_FORMATS,
   MergecrewConfig,
+  PLANNER_PLAN_GAP_INSTRUCTION,
   STOCK_LIFECYCLE_TEMPLATES,
   findStockLifecycleTemplate,
   type AgentDefinition,
@@ -172,7 +173,6 @@ describe('custom systemPrompt overrides', () => {
 
   it('kinds whose output is not parsed are left alone', () => {
     for (const kind of [
-      'Planner',
       'Coder',
       'BackendEngineer',
       'SRE',
@@ -182,6 +182,15 @@ describe('custom systemPrompt overrides', () => {
     ]) {
       expect(resolveSystemPrompt(agent(kind, 'Custom prompt.'))).toBe('Custom prompt.');
     }
+  });
+
+  it("a Planner's custom prompt gets the PLAN_GAP way out, unless it mentions PLAN_GAP", () => {
+    expect(resolveSystemPrompt(agent('Planner', 'Custom prompt.'))).toBe(
+      `Custom prompt.\n\n${PLANNER_PLAN_GAP_INSTRUCTION}`,
+    );
+    expect(resolveSystemPrompt(agent('Planner', 'Say PLAN_GAP when stuck.'))).toBe(
+      'Say PLAN_GAP when stuck.',
+    );
   });
 
   it('agents without a systemPrompt get the built-in prompt', () => {

@@ -740,6 +740,27 @@ export async function gitDiffNumstat(workspace: string, base: string, head: stri
   return out;
 }
 
+/** Full patch of `<base>...<head>`, to keep a changeset that is not pushed. */
+export async function gitDiffPatch(workspace: string, base: string, head: string): Promise<string> {
+  const baseName = base.replace(/^origin\//, '');
+  assertValidBranchName(baseName);
+  assertValidBranchName(head);
+  const r = await runGit(
+    [
+      'diff',
+      '--binary',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--end-of-options',
+      `refs/remotes/origin/${baseName}...refs/heads/${head}`,
+      '--',
+    ],
+    { cwd: workspace, maxBuffer: 256 * 1024 * 1024 },
+  );
+  return r.stdout;
+}
+
 /** Added lines of `<base>...<head>` (for outbound secret scanning before push). */
 export async function gitAddedLines(workspace: string, base: string, head: string): Promise<string> {
   const baseName = base.replace(/^origin\//, '');
