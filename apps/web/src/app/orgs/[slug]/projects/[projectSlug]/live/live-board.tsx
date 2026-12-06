@@ -5,7 +5,12 @@ import Link from 'next/link';
 import { clsx } from 'clsx';
 import { ExternalLink } from 'lucide-react';
 import { Card, StatusDot } from '@/components/ui';
-import { graphForLane, type LiveGraphs } from '@/lib/live/graph';
+import {
+  agentNode,
+  graphForLane,
+  type AgentGraph as Graph,
+  type LiveGraphs,
+} from '@/lib/live/graph';
 import {
   applyEvent,
   laneFromRun,
@@ -15,10 +20,18 @@ import {
 import { runStatusLine, startingActivity } from '@/lib/live/activity';
 import { demoLengthMs, demoRecording, demoSnapshotAt } from '@/lib/live/demo';
 import { elapsed, nextScheduledRun, until, usd } from '@/lib/live/format';
+import {
+  agentTimingDetail,
+  mergeSteps,
+  nodeTimingLine,
+  stepDuration,
+  timingsByAgent,
+  type StepTiming,
+} from '@/lib/live/timing';
 import { relativeTime } from '@/lib/format';
 import { safeVcsUrl } from '@/lib/pr-links';
 import type { LiveActiveRun, LiveEvent, LiveSnapshot } from '@/lib/live/types';
-import { AgentGraph, type NodeState } from './agent-graph';
+import { AgentGraph, lineMax, type NodeState, type NodeTiming } from './agent-graph';
 
 type Conn = 'connecting' | 'live' | 'polling' | 'demo';
 
@@ -286,7 +299,14 @@ export function LiveBoard({
           })}
         </section>
       ) : (
-        <QuietState snap={snap} now={now} demo={demo} orgSlug={orgSlug} projectSlug={projectSlug} />
+        <QuietState
+          snap={snap}
+          now={now}
+          demo={demo}
+          graphs={graphs}
+          orgSlug={orgSlug}
+          projectSlug={projectSlug}
+        />
       )}
     </div>
   );
@@ -464,6 +484,78 @@ function nodeStates(lane: LaneState): Record<string, NodeState> {
   return out;
 }
 
+/** The name a step's agent goes by: its node label in the graph, else from its ref. */
+function labelFor(graph: Graph | null, ref: string, kind: string | null): string {
+  return graph?.nodes.find((n) => n.ref === ref)?.label ?? agentNode(ref, null, kind).label;
+}
+
+/**
+ * Every step of a run in order, with how long each took (the running
+ * one ticks with the page clock). Collapsed by default: the graph nodes
+ * carry the per-agent totals, this shows each attempt.
+ */
+function StepTimes({
+  steps,
+  graph,
+  now,
+  className,
+}: {
+  steps: StepTiming[];
+  graph: Graph | null;
+  now: number;
+  className?: string;
+}) {
+  if (steps.length === 0) return null;
+  const many = new Set(steps.filter((s) => s.attempt > 1).map((s) => s.ref));
+  return (
+    <details className={className}>
+      <summary className="cursor-pointer select-none font-mono text-[11.5px] text-muted hover:text-ink-2">
+        Time per agent ({steps.length} {steps.length === 1 ? 'step' : 'steps'})
+      </summary>
+      <ol className="m-0 mt-[6px] max-w-[420px] list-none space-y-[2px] p-0 font-mono text-[11.5px]">
+        {steps.map((s) => {
+          const live = s.phase === 'running' || s.phase === 'paused';
+          return (
+            <li key={s.id} className="flex items-baseline gap-3">
+              <span
+                className={clsx(
+                  'min-w-0 flex-1 truncate',
+                  s.phase === 'queued' || s.phase === 'skipped' ? 'text-muted' : 'text-ink-2',
+                )}
+              >
+                {labelFor(graph, s.ref, s.kind)}
+                {many.has(s.ref) ? ` #${s.attempt}` : ''}
+                {s.phase === 'failed'
+                  ? ' · failed'
+                  : s.phase === 'cancelled'
+                    ? ' · cancelled'
+                    : s.phase === 'paused'
+                      ? ' · paused'
+                      : ''}
+              </span>
+              <span
+                className={clsx(
+                  'shrink-0 tabular-nums',
+                  live
+                    ? 'text-accent-deep'
+                    : s.phase === 'failed'
+                      ? 'text-energy-deep'
+                      : 'text-ink-2',
+                )}
+              >
+                {s.phase === 'queued' ? 'queued' : stepDuration(s, now)}
+              </span>
+              <span className="w-[52px] shrink-0 text-right tabular-nums text-muted">
+                {s.usd != null && s.phase !== 'skipped' && s.phase !== 'queued' ? usd(s.usd) : ''}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
+
 function Lane({
   run,
   lane,
@@ -481,6 +573,23 @@ function Lane({
 }) {
   const graph = useMemo(() => graphForLane(graphs, lane.workflowId, lane.seen), [graphs, lane.workflowId, lane.seen]);
   const states = useMemo(() => nodeStates(lane), [lane]);
+  const steps = useMemo(
+    () =>
+      mergeSteps(
+        run.steps,
+        lane.steps,
+        (ref) => lane.seen.find((x) => x.ref === ref)?.kind ?? null,
+      ),
+    [run.steps, lane.steps, lane.seen],
+  );
+  const byAgent = timingsByAgent(steps, now);
+  const timings: Record<string, NodeTiming> = {};
+  for (const n of graph.nodes) {
+    timings[n.ref] = {
+      line: nodeTimingLine(byAgent[n.ref], states[n.ref] ?? 'waiting', now, lineMax(vertical)),
+      detail: agentTimingDetail(byAgent[n.ref], now),
+    };
+  }
   const activeNode = lane.active ? graph.nodes.find((n) => n.ref === lane.active!.ref) : undefined;
   const rawPr = lane.pr ?? (run.pr ? { url: run.pr.url, number: run.pr.number } : null);
   const prHref = safeVcsUrl(rawPr?.url);
@@ -551,7 +660,13 @@ function Lane({
           )}
         </div>
         <div className="overflow-x-auto px-[10px] pt-[10px] sm:px-[14px]">
-          <AgentGraph graph={graph} states={states} handoff={lane.handoff} vertical={vertical} />
+          <AgentGraph
+            graph={graph}
+            states={states}
+            handoff={lane.handoff}
+            vertical={vertical}
+            timings={timings}
+          />
         </div>
         <p className="m-0 min-h-[40px] px-[16px] pb-[12px] pt-[6px] text-[13.5px] text-ink-2 sm:px-[18px]">
           {activeNode ? (
@@ -563,6 +678,12 @@ function Lane({
             runStatusLine(lane.status, lane.reason)
           )}
         </p>
+        <StepTimes
+          steps={steps}
+          graph={graph}
+          now={now}
+          className="px-[16px] pb-[12px] sm:px-[18px]"
+        />
       </article>
     </Card>
   );
@@ -572,15 +693,20 @@ function QuietState({
   snap,
   now,
   demo,
+  graphs,
   orgSlug,
   projectSlug,
 }: {
   snap: LiveSnapshot;
   now: number;
   demo: boolean;
+  graphs: LiveGraphs;
   orgSlug: string;
   projectSlug: string;
 }) {
+  const graph = graphs.defaultWorkflowId
+    ? (graphs.byWorkflow[graphs.defaultWorkflowId] ?? null)
+    : null;
   const base = `/orgs/${orgSlug}/projects/${projectSlug}`;
   const next = nextScheduledRun(snap.schedule, new Date(now));
   return (
@@ -643,6 +769,12 @@ function QuietState({
                       )}
                       <IssueLink issue={r.issue} />
                     </div>
+                    <StepTimes
+                      steps={mergeSteps(r.steps)}
+                      graph={graph}
+                      now={now}
+                      className="mt-[4px]"
+                    />
                   </div>
                 </li>
               ))}

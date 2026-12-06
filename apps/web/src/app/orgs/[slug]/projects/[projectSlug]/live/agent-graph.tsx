@@ -15,6 +15,17 @@ import styles from './live.module.css';
 
 export type NodeState = 'waiting' | 'active' | 'done' | 'skipped' | 'failed';
 
+/** Per-node timing, worked out by the lane from its steps and clock. */
+export interface NodeTiming {
+  /** Short line for the node; fitted to `lineMax(vertical)` characters. */
+  line: string | null;
+  /** Each attempt's time and cost, for the tooltip. */
+  detail: string | null;
+}
+
+/** Characters the node's second line has room for. */
+export const lineMax = (vertical: boolean) => (vertical ? 30 : 22);
+
 const H = 46;
 const PAD_TOP = 16;
 
@@ -78,7 +89,8 @@ function clip(s: string, max = 18) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-function subline(n: AgentNode, state: NodeState): string {
+function subline(n: AgentNode, state: NodeState, timing?: NodeTiming): string {
+  if (timing?.line && state !== 'waiting') return timing.line;
   switch (state) {
     case 'active':
       return 'working';
@@ -107,11 +119,13 @@ export const AgentGraph = memo(function AgentGraph({
   states,
   handoff,
   vertical = false,
+  timings,
 }: {
   graph: Graph;
   states: Record<string, NodeState>;
   handoff: Handoff | null;
   vertical?: boolean;
+  timings?: Record<string, NodeTiming>;
 }) {
   const L = vertical ? VERTICAL : HORIZONTAL;
   const W = L.w;
@@ -221,9 +235,10 @@ export const AgentGraph = memo(function AgentGraph({
 
       {graph.nodes.map((n, i) => {
         const state = states[n.ref] ?? 'waiting';
+        const timing = timings?.[n.ref];
         return (
           <g key={n.ref} transform={`translate(${L.node(i).x} ${L.node(i).y})`}>
-            <title>{`${n.label}${n.sub ? ` (${n.sub})` : ''}: ${STATE_WORD[state]}${n.conditional ? ', runs only when its paths change' : ''}`}</title>
+            <title>{`${n.label}${n.sub ? ` (${n.sub})` : ''}: ${STATE_WORD[state]}${n.conditional ? ', runs only when its paths change' : ''}${timing?.detail ? `. ${timing.detail}` : ''}`}</title>
             {state === 'active' && (
               <rect
                 x={-5}
@@ -271,7 +286,7 @@ export const AgentGraph = memo(function AgentGraph({
                 (state === 'waiting' || state === 'skipped') && 'fill-muted',
               )}
             >
-              {clip(subline(n, state), vertical ? 30 : 22)}
+              {clip(subline(n, state, timing), lineMax(vertical))}
             </text>
           </g>
         );

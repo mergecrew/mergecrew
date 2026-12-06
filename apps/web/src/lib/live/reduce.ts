@@ -26,6 +26,14 @@ export interface Handoff {
   at: string;
 }
 
+/** What the event feed says about one step; the snapshot fills in the rest. */
+export interface StepSeen {
+  ref: string;
+  status: 'running' | 'done' | 'failed' | 'skipped';
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
 export interface LaneState {
   runId: string;
   status: LaneStatus;
@@ -47,6 +55,8 @@ export interface LaneState {
   /** Failure or pause reason for the run, when the feed gave one. */
   reason: string | null;
   lastEventAt: string | null;
+  /** Step id → its start/finish as the feed reported them. */
+  steps: Record<string, StepSeen>;
   /** Internal: step id → agent ref, last finished ref, dedupe window. */
   stepRef: Record<string, string>;
   lastRef: string | null;
@@ -87,6 +97,7 @@ export function emptyLane(runId: string, status = 'running'): LaneState {
     pr: null,
     reason: null,
     lastEventAt: null,
+    steps: {},
     stepRef: {},
     lastRef: null,
     pendingSendback: false,
@@ -122,6 +133,24 @@ function enter(lane: LaneState, ref: string, at: string): LaneState {
       to: ref,
       kind: lane.pendingSendback ? 'sendback' : 'handoff',
       at,
+    },
+  };
+}
+
+function noteStep(
+  lane: LaneState,
+  stepId: string | null,
+  next: Partial<StepSeen> & { ref: string },
+): LaneState['steps'] {
+  if (!stepId) return lane.steps;
+  const prev = lane.steps[stepId];
+  return {
+    ...lane.steps,
+    [stepId]: {
+      status: prev?.status ?? 'running',
+      startedAt: prev?.startedAt ?? null,
+      finishedAt: prev?.finishedAt ?? null,
+      ...next,
     },
   };
 }
@@ -175,6 +204,15 @@ export function applyEvent(prev: LaneState, e: LiveEvent): LaneState {
         status: 'running',
         seen: noteSeen(lane, ref, kind),
         stepRef: e.stepId ? { ...lane.stepRef, [e.stepId]: ref } : lane.stepRef,
+        steps:
+          e.type === 'AGENT_STEP_STARTED'
+            ? noteStep(lane, e.stepId, {
+                ref,
+                status: 'running',
+                startedAt: e.at,
+                finishedAt: null,
+              })
+            : lane.steps,
         active: { ref, stepId: e.stepId, since: e.at },
         // Null until we know the kind; the UI falls back to startingActivity(node kind).
         activity: kind ? startingActivity(kind) : null,
@@ -188,6 +226,7 @@ export function applyEvent(prev: LaneState, e: LiveEvent): LaneState {
         ...lane,
         seen: noteSeen(lane, ref, e.agentKind),
         skipped: addUnique(lane.skipped, ref),
+        steps: noteStep(lane, e.stepId, { ref, status: 'skipped', finishedAt: e.at }),
         active: null,
         activity: null,
         lastRef: ref,
@@ -233,6 +272,11 @@ export function applyEvent(prev: LaneState, e: LiveEvent): LaneState {
         ...lane,
         finished: addUnique(lane.finished, ref),
         failed: e.type === 'AGENT_STEP_FAILED' ? addUnique(lane.failed, ref) : lane.failed,
+        steps: noteStep(lane, e.stepId, {
+          ref,
+          status: e.type === 'AGENT_STEP_FAILED' ? 'failed' : 'done',
+          finishedAt: e.at,
+        }),
         active: isActive ? null : lane.active,
         activity: isActive ? null : lane.activity,
         lastRef: ref,

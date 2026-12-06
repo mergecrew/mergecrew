@@ -10,8 +10,13 @@ export function usd(n: number): string {
 /** "42s", "3m 05s", "1h 12m". */
 export function elapsed(fromIso: string | null, nowMs: number): string {
   if (!fromIso) return '—';
-  const ms = Math.max(0, nowMs - new Date(fromIso).getTime());
-  const s = Math.floor(ms / 1000);
+  return duration(nowMs - new Date(fromIso).getTime());
+}
+
+/** A length of time in the same "42s" / "3m 05s" / "1h 12m" form. */
+export function duration(ms: number): string {
+  if (!Number.isFinite(ms)) return '—';
+  const s = Math.floor(Math.max(0, ms) / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;

@@ -171,8 +171,24 @@ function startOfUtcDay(d: Date): Date {
   return r;
 }
 
+/**
+ * Per-step columns the Live page shows timings from. `input` is the
+ * small `{ agentRef, workflowRunId }` object the orchestrator writes when
+ * it creates the step; outputs and transcripts are never selected.
+ */
+const STEP_SELECT = {
+  id: true,
+  agentKind: true,
+  graphNodeKey: true,
+  input: true,
+  status: true,
+  startedAt: true,
+  finishedAt: true,
+  totalUsdEstimate: true,
+} as const;
+
 const RUN_INCLUDE = {
-  workflowRuns: { select: { steps: { select: { totalUsdEstimate: true } } } },
+  workflowRuns: { select: { steps: { select: STEP_SELECT } } },
   changesets: {
     select: { title: true, prUrl: true, prNumber: true },
     orderBy: { createdAt: 'asc' as const },
@@ -193,6 +209,74 @@ export function liveIssue(
   return { url, number: intent?.issueNumber ?? null };
 }
 
+type StepRow = {
+  id?: string;
+  agentKind?: string;
+  graphNodeKey?: string | null;
+  input?: unknown;
+  status?: string;
+  startedAt?: Date | null;
+  finishedAt?: Date | null;
+  totalUsdEstimate: unknown;
+};
+
+/** One agent step of a run, for per-agent timings on the Live page. */
+export interface LiveStep {
+  id: string;
+  /** The lifecycle agent ref (the graph node), e.g. `coder` or `security_reviewer`. */
+  ref: string;
+  kind: string;
+  /** 1-based: this is the agent's Nth step in the run (review loops, retries). */
+  attempt: number;
+  /** pending | running | paused_gate | paused_rate_limit | done | failed | cancelled | skipped */
+  status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  usd: number;
+}
+
+/** Most steps listed per run; a runaway review loop keeps its latest ones. */
+const MAX_STEPS_PER_RUN = 60;
+
+/**
+ * A run's agent steps, oldest first (not-started steps last), with the
+ * agent ref each one ran as and its attempt number. Steps that a
+ * `runWhen` condition skipped are stored as `done`; `skipped` holds
+ * their ids so they read as skipped.
+ */
+export function liveSteps(
+  workflowRuns: Array<{ steps: StepRow[] }>,
+  skipped: ReadonlySet<string>,
+): LiveStep[] {
+  const rows = workflowRuns
+    .flatMap((w) => w.steps)
+    .filter((s): s is StepRow & { id: string } => typeof s.id === 'string');
+  const t = (d: Date | null | undefined) => (d ? d.getTime() : Number.POSITIVE_INFINITY);
+  const ordered = rows
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => t(a.s.startedAt) - t(b.s.startedAt) || a.i - b.i)
+    .map((x) => x.s);
+  const seen = new Map<string, number>();
+  const out = ordered.map((s): LiveStep => {
+    const inputRef = (s.input as { agentRef?: unknown } | null | undefined)?.agentRef;
+    const ref =
+      (typeof inputRef === 'string' && inputRef) || s.graphNodeKey || s.agentKind || 'agent';
+    const attempt = (seen.get(ref) ?? 0) + 1;
+    seen.set(ref, attempt);
+    return {
+      id: s.id,
+      ref,
+      kind: s.agentKind ?? ref,
+      attempt,
+      status: skipped.has(s.id) ? 'skipped' : (s.status ?? 'pending'),
+      startedAt: s.startedAt?.toISOString() ?? null,
+      finishedAt: s.finishedAt?.toISOString() ?? null,
+      usd: Number(s.totalUsdEstimate ?? 0),
+    };
+  });
+  return out.length > MAX_STEPS_PER_RUN ? out.slice(-MAX_STEPS_PER_RUN) : out;
+}
+
 type RunRow = {
   id: string;
   status: string;
@@ -201,12 +285,12 @@ type RunRow = {
   finishedAt: Date | null;
   metadata: unknown;
   taskTitle?: string | null;
-  workflowRuns: Array<{ steps: Array<{ totalUsdEstimate: unknown }> }>;
+  workflowRuns: Array<{ steps: StepRow[] }>;
   changesets: Array<{ title: string | null; prUrl: string | null; prNumber: number | null }>;
   intentsPicked: Array<{ body: string; issueUrl?: string | null; issueNumber?: number | null }>;
 };
 
-function runSummary(r: RunRow) {
+function runSummary(r: RunRow, skipped: ReadonlySet<string> = new Set()) {
   const pr = r.changesets.find((c) => c.prUrl);
   return {
     id: r.id,
@@ -222,6 +306,7 @@ function runSummary(r: RunRow) {
     ),
     pr: pr?.prUrl ? { url: pr.prUrl, number: pr.prNumber ?? null, title: pr.title ?? null } : null,
     issue: liveIssue(r.intentsPicked[0]),
+    steps: liveSteps(r.workflowRuns, skipped),
   };
 }
 
@@ -254,21 +339,39 @@ export class LiveService {
     // Sequential: one query at a time on the transaction's client. pg
     // warns about a second query while one is in flight, and pg 9 rejects
     // it (#902).
-    const { active, recent, queued, queuedTotal, schedule, org, spend } =
-      await this.prisma.withTenant(orgId, async (tx) => ({
-        active: await tx.dailyRun.findMany({
+    const { active, recent, skippedRows, queued, queuedTotal, schedule, org, spend } =
+      await this.prisma.withTenant(orgId, async (tx) => {
+        const active = await tx.dailyRun.findMany({
           where: { ...scope, status: { in: [...ACTIVE_RUN_STATUSES] } },
           orderBy: { scheduledAt: 'asc' },
           take: MAX_ACTIVE,
           include: RUN_INCLUDE,
-        }),
-        recent: await tx.dailyRun.findMany({
+        });
+        const recent = await tx.dailyRun.findMany({
           where: { ...scope, status: { in: [...FINISHED_RUN_STATUSES] } },
           orderBy: { scheduledAt: 'desc' },
           take: RECENT_FINISHED,
           include: RUN_INCLUDE,
-        }),
-        queued: await tx.intentInboxItem.findMany({
+        });
+        const runIds = [...active, ...recent].map((r) => r.id);
+        return {
+          active,
+          recent,
+          // Which steps a `runWhen` condition skipped: one indexed lookup
+          // for every listed run, a handful of rows at most.
+          skippedRows:
+            runIds.length === 0
+              ? []
+              : await tx.timelineEvent.findMany({
+                  where: {
+                    organizationId: orgId,
+                    dailyRunId: { in: runIds },
+                    type: 'AGENT_STEP_SKIPPED',
+                  },
+                  select: { agentStepId: true },
+                  take: 500,
+                }),
+          queued: await tx.intentInboxItem.findMany({
           where: { ...scope, status: 'queued' },
           orderBy: { createdAt: 'asc' },
           take: QUEUED_SHOWN,
@@ -285,7 +388,13 @@ export class LiveService {
           where: { organizationId: orgId, occurredAt: { gte: startOfUtcDay(new Date()) } },
           _sum: { usdEstimate: true },
         }),
-      }));
+        };
+      });
+    const skipped = new Set(
+      (skippedRows as Array<{ agentStepId: string | null }>)
+        .map((e) => e.agentStepId)
+        .filter((id): id is string => typeof id === 'string'),
+    );
 
     const activeIds = (active as RunRow[]).map((r) => r.id);
     const events = activeIds.length > 0 ? await this.activeEvents(orgId, activeIds) : [];
@@ -293,10 +402,10 @@ export class LiveService {
     return {
       generatedAt: new Date().toISOString(),
       active: (active as RunRow[]).map((r) => ({
-        ...runSummary(r),
+        ...runSummary(r, skipped),
         events: events.filter((e) => e.runId === r.id),
       })),
-      recent: (recent as RunRow[]).map(runSummary),
+      recent: (recent as RunRow[]).map((r) => runSummary(r, skipped)),
       queued: {
         total: queuedTotal,
         items: queued.map((q) => ({

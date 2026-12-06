@@ -7,7 +7,7 @@
  * have returned `ms` into the recording, so the page replays it through
  * the exact code path it uses for real snapshots.
  */
-import type { LiveEvent, LiveRunSummary, LiveSnapshot } from './types';
+import type { LiveEvent, LiveRunSummary, LiveSnapshot, LiveStep } from './types';
 import type { ParsedLifecycleLike } from './graph';
 
 export const DEMO_LIFECYCLE: ParsedLifecycleLike = {
@@ -228,6 +228,39 @@ export function demoLengthMs(rec = demoRecording()): number {
   return (rec[rec.length - 1]?.ms ?? 0) + 8_000;
 }
 
+/** The steps a run's recorded events so far describe, as the snapshot would list them. */
+function demoSteps(evs: DemoRecordedEvent[], iso: (ms: number) => string): LiveStep[] {
+  const steps = new Map<string, LiveStep>();
+  const count = new Map<string, number>();
+  for (const r of evs) {
+    const { stepId, type, p, agentKind } = r.event;
+    if (!stepId) continue;
+    let s = steps.get(stepId);
+    if (!s && (type === 'AGENT_STEP_STARTED' || type === 'AGENT_STEP_SKIPPED') && p.agentRef) {
+      const attempt = (count.get(p.agentRef) ?? 0) + 1;
+      count.set(p.agentRef, attempt);
+      s = {
+        id: stepId,
+        ref: p.agentRef,
+        kind: agentKind ?? p.agentRef,
+        attempt,
+        status: 'running',
+        startedAt: iso(r.ms),
+        finishedAt: null,
+        usd: 0,
+      };
+      steps.set(stepId, s);
+    }
+    if (!s) continue;
+    s.usd += r.usd;
+    if (type === 'AGENT_STEP_COMPLETED')
+      Object.assign(s, { status: 'done', finishedAt: iso(r.ms) });
+    if (type === 'AGENT_STEP_SKIPPED')
+      Object.assign(s, { status: 'skipped', finishedAt: iso(r.ms) });
+  }
+  return [...steps.values()];
+}
+
 const FINISHED: LiveRunSummary[] = [
   {
     id: 'demo-done-1',
@@ -302,6 +335,7 @@ export function demoSnapshotAt(elapsedMs: number, t0: number, rec = demoRecordin
       title: run.title,
       totalUsd: usd,
       pr: pr?.prUrl ? { url: pr.prUrl, number: pr.prNumber ?? null, title: null } : null,
+      steps: demoSteps(evs, iso),
     };
     // A finished run stays in its lane briefly so its last handoff is seen.
     const lastMs = evs[evs.length - 1]?.ms ?? 0;
