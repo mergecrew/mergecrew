@@ -31,6 +31,8 @@ import {
   graphEntryForWorkflow,
   isBacklogModeOutput,
   isPlanGapOutput,
+  STEP_JOB_RETENTION,
+  STEP_QUEUE_EVENTS_MAX_LEN,
   newRunIdForDate,
   nextSpecialistReviewer,
   parseAndValidateGraphYaml,
@@ -129,7 +131,10 @@ export class Orchestrator {
 
   constructor(private deps: OrchestratorDeps) {
     this.runDueQueue = new Queue('run.due', { connection: deps.connection });
-    this.runnerInstance = new Queue('runner.step.instance', { connection: deps.connection });
+    this.runnerInstance = new Queue('runner.step.instance', {
+      connection: deps.connection,
+      streams: { events: { maxLen: STEP_QUEUE_EVENTS_MAX_LEN } },
+    });
     this.wake = new Queue('orchestrator.rate-limit.resume', { connection: deps.connection });
     this.digestSlack = new Queue('digest.slack', { connection: deps.connection });
     this.digestEmail = new Queue('digest.email', { connection: deps.connection });
@@ -207,11 +212,7 @@ export class Orchestrator {
       await this.runnerInstance.add(
         'step',
         { ...payload, ...dispatch },
-        {
-          removeOnComplete: 1000,
-          removeOnFail: 1000,
-          attempts: 1,
-        },
+        { ...STEP_JOB_RETENTION, attempts: 1 },
       );
       return;
     }

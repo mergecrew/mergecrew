@@ -34,7 +34,7 @@ import {
 } from '@mergecrew/sandbox-driver';
 import { withSystem } from '@mergecrew/db';
 import { launchFargateAgent } from './fargate-byo-launcher.js';
-import { isTrustedOrgId } from '@mergecrew/domain';
+import { isTrustedOrgId, STEP_JOB_RETENTION, STEP_QUEUE_EVENTS_MAX_LEN } from '@mergecrew/domain';
 import { launchGithubActionsWorkflow } from './github-actions-launcher.js';
 import {
   clearDispatchToken,
@@ -159,7 +159,10 @@ const conn = new IORedis(url, { maxRetriesPerRequest: null });
 const pubsub = new RedisPubSub(url);
 const fanoutQueue = new Queue('webhook.fanout', { connection: conn });
 const eventlog = new Eventlog(pubsub, fanoutToBullmq(fanoutQueue));
-const replyQueue = new Queue('orchestrator.step-reply', { connection: conn });
+const replyQueue = new Queue('orchestrator.step-reply', {
+  connection: conn,
+  streams: { events: { maxLen: STEP_QUEUE_EVENTS_MAX_LEN } },
+});
 
 const concurrency = Number(process.env.RUNNER_CONCURRENCY ?? 4);
 // Per-org fairness for steps on bring-your-own runners (see org-slots.ts).
@@ -343,12 +346,16 @@ async function handleStepJobInner(data: RunnerStepJob) {
         : cancellation,
       driver,
     });
+    // The transcript is already in the transcript store; the reply and the
+    // job's return value only carry what the orchestrator reads, so Redis
+    // doesn't hold every conversation twice.
+    const reply = withoutTranscript(outcome);
     await replyQueue.add(
       'reply',
-      { ...data, credentialGeneration: dispatch.generation, outcome },
-      { removeOnComplete: 1000 },
+      { ...data, credentialGeneration: dispatch.generation, outcome: reply },
+      STEP_JOB_RETENTION,
     );
-    return outcome;
+    return reply;
   } finally {
     if (isRemoteAgent) {
       // V2.ag: signal the BYO agent's sandbox-ops loop to exit
@@ -706,3 +713,9 @@ async function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+/** A step outcome without its transcript (kept in the transcript store), for the reply queue. */
+function withoutTranscript<T extends object>(outcome: T): Omit<T, 'transcript'> {
+  const { transcript: _transcript, ...rest } = outcome as T & { transcript?: unknown };
+  return rest;
+}
