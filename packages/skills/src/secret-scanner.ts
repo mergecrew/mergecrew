@@ -174,3 +174,67 @@ export function assertNoSecretsInValue(value: unknown, label: string, opts: Scan
   const f = scanValue(value, label, opts);
   if (f.length > 0) throw new OutboundSecretError(label, f);
 }
+
+/**
+ * Replace secret material in `text` with `[redacted:<kind>]`, for content
+ * read back to a model from storage (`history.*`): the same credential
+ * shapes and exact secret values the outbound scan refuses. Returns the
+ * text and how many replacements were made.
+ */
+export function redactSecrets(text: string, opts: ScanOpts = {}): { text: string; count: number } {
+  return redactWith(text, redactionValues(opts));
+}
+
+/** Exact values to redact, longest first, so a value containing another is replaced whole. */
+function redactionValues(opts: ScanOpts): string[] {
+  return [...new Set([...knownSecretValues(opts.env), ...(opts.extraValues ?? [])])]
+    .filter((v) => v.length >= MIN_SECRET_LEN)
+    .sort((a, b) => b.length - a.length);
+}
+
+function redactWith(text: string, values: readonly string[]): { text: string; count: number } {
+  if (typeof text !== 'string' || text.length === 0) return { text, count: 0 };
+  let out = text;
+  let count = 0;
+  for (const v of values) {
+    if (!out.includes(v)) continue;
+    const parts = out.split(v);
+    count += parts.length - 1;
+    out = parts.join('[redacted:known_secret_value]');
+  }
+  for (const { kind, re } of PATTERNS) {
+    const global = new RegExp(re.source, `${re.flags.replace('g', '')}g`);
+    out = out.replace(global, () => {
+      count++;
+      return `[redacted:${kind}]`;
+    });
+  }
+  return { text: out, count };
+}
+
+/**
+ * `redactSecrets` over every string (and object key) in a JSON-like value.
+ * Returns a copy; the input is not changed.
+ */
+export function redactSecretsInValue<T>(
+  value: T,
+  opts: ScanOpts = {},
+): { value: T; count: number } {
+  const values = redactionValues(opts);
+  let count = 0;
+  const visit = (v: unknown, depth: number): unknown => {
+    if (typeof v === 'string') {
+      const r = redactWith(v, values);
+      count += r.count;
+      return r.text;
+    }
+    if (!v || typeof v !== 'object' || depth > 32 || v instanceof Date) return v;
+    if (Array.isArray(v)) return v.map((item) => visit(item, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
+      out[visit(k, depth + 1) as string] = visit(item, depth + 1);
+    }
+    return out;
+  };
+  return { value: visit(value, 0) as T, count };
+}
