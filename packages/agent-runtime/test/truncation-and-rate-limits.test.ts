@@ -23,8 +23,13 @@ vi.mock('@mergecrew/llm', async (importOriginal) => {
 });
 
 const { buildChatModel } = await import('@mergecrew/llm');
-const { runAgentStep, CONTINUE_TRUNCATED_REPLY, MAX_TRUNCATED_REPLIES_IN_A_ROW } =
-  await import('../src/loop.js');
+const {
+  runAgentStep,
+  CONTINUE_TRUNCATED_REPLY,
+  MAX_TRUNCATED_REPLIES_IN_A_ROW,
+  ASK_FOR_FINAL_ANSWER,
+  MAX_EMPTY_FINAL_REPLIES_IN_A_ROW,
+} = await import('../src/loop.js');
 const { BudgetTracker } = await import('../src/budget.js');
 
 const MODEL = 'claude-opus-5-5';
@@ -99,6 +104,32 @@ async function run(replies: Array<unknown | Error>) {
   });
   return { outcome, requests, execute };
 }
+
+describe('final replies with no text', () => {
+  const thinkingOnly = () =>
+    message([{ type: 'thinking', thinking: '', signature: 'sig' }], 'end_turn');
+
+  it('drops a thinking-only final reply and asks for the answer', async () => {
+    const { outcome, requests } = await run([
+      thinkingOnly(),
+      message([{ type: 'text', text: 'VERDICT: approve' }], 'end_turn'),
+    ]);
+    expect(outcome).toMatchObject({ kind: 'completed', output: 'VERDICT: approve' });
+    expect(requests).toHaveLength(2);
+    const sent = requests[1].messages;
+    expect(sent.at(-1).role).toBe('user');
+    expect(JSON.stringify(sent.at(-1))).toContain(ASK_FOR_FINAL_ANSWER);
+    // The empty reply isn't sent back.
+    expect(sent.some((m: any) => m.role === 'assistant')).toBe(false);
+  });
+
+  it('ends the step after repeated empty replies instead of looping', async () => {
+    const replies = Array.from({ length: MAX_EMPTY_FINAL_REPLIES_IN_A_ROW + 1 }, thinkingOnly);
+    const { outcome, requests } = await run(replies);
+    expect(outcome).toMatchObject({ kind: 'completed', output: '' });
+    expect(requests).toHaveLength(MAX_EMPTY_FINAL_REPLIES_IN_A_ROW + 1);
+  });
+});
 
 describe('replies cut off at max_tokens', () => {
   it('does not run a tool call from a truncated reply and asks for it again', async () => {

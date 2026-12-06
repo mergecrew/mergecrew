@@ -328,6 +328,8 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   // Replies cut off at the output token limit (see handleTruncatedReply).
   let truncatedInARow = 0;
   let truncatedText: string[] = [];
+  // Final replies with no text (see handleEmptyFinalReply).
+  let emptyInARow = 0;
 
   // Unpriced models seen this step, so the warning is emitted once each.
   const unpricedReported = new Set<string>();
@@ -485,6 +487,10 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       return handleTruncatedReply(aiMessage, state);
     }
     truncatedInARow = 0;
+    if (isEmptyFinalReply(aiMessage) && truncatedText.length === 0) {
+      return handleEmptyFinalReply(aiMessage, state);
+    }
+    emptyInARow = 0;
     // A reply with tool calls starts new work: text cut off before it is
     // no longer part of the final answer.
     if ((aiMessage.tool_calls ?? []).length > 0) truncatedText = [];
@@ -540,6 +546,25 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     truncatedText.push(aiMessageText(aiMessage));
     return {
       messages: [aiMessage, new HumanMessage(CONTINUE_TRUNCATED_REPLY)],
+      iteration: state.iteration + 1,
+    };
+  };
+
+  /**
+   * A reply that ends the turn with no tool calls and no text (only a
+   * thinking block) would end the step with an empty answer, which a
+   * Reviewer's verdict parser reads as "changes requested". The reply is
+   * dropped and the model is asked for its final answer, up to
+   * `MAX_EMPTY_FINAL_REPLIES_IN_A_ROW` times; after that the step ends
+   * as before.
+   */
+  const handleEmptyFinalReply = (aiMessage: AIMessage, state: State): Partial<State> => {
+    emptyInARow++;
+    if (emptyInARow > MAX_EMPTY_FINAL_REPLIES_IN_A_ROW) {
+      return { messages: [aiMessage], iteration: state.iteration + 1 };
+    }
+    return {
+      messages: [new HumanMessage(ASK_FOR_FINAL_ANSWER)],
       iteration: state.iteration + 1,
     };
   };
@@ -891,8 +916,23 @@ export const TRUNCATED_TOOL_CALL_ERROR =
   'not run: your reply hit the output token limit, so this call\'s input may be incomplete. ' +
   'Send the call again; split a large file write into smaller edits.';
 
+/** Text-less final replies answered with ASK_FOR_FINAL_ANSWER before the step ends anyway. */
+export const MAX_EMPTY_FINAL_REPLIES_IN_A_ROW = 2;
+
+export const ASK_FOR_FINAL_ANSWER =
+  'Your previous reply had no text. Reply now with your final answer, in the format your instructions ask for.';
+
 export const CONTINUE_TRUNCATED_REPLY =
   'Your previous reply was cut off at the output token limit. Continue exactly where it stopped, without repeating anything.';
+
+function isEmptyFinalReply(msg: AIMessage): boolean {
+  return (
+    (msg.tool_calls ?? []).length === 0 &&
+    (msg.invalid_tool_calls ?? []).length === 0 &&
+    !isPauseTurn(msg) &&
+    aiMessageText(msg).trim() === ''
+  );
+}
 
 function aiMessageText(msg: AIMessage | undefined): string {
   if (!msg) return '';
