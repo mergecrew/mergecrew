@@ -351,22 +351,28 @@ function PanelBody({ data, error }: { data: StepActivity | null; error: LoadErro
               : 'This agent made no tool calls.'}
           </p>
         ) : (
-          <ol className="m-0 list-none divide-y divide-hair-2 border border-hair-2 p-0">
-            {data.toolCalls.map((c) => (
-              <li key={c.sequence}>
-                <ToolCallRow call={c} />
-              </li>
-            ))}
-          </ol>
-        )}
-        {step.live && data.toolCalls.length > 0 && (
-          <p
-            className="m-0 mt-2 flex items-center gap-2 font-mono text-[11.5px] text-muted"
-            aria-live="polite"
-          >
-            <span className="h-[6px] w-[6px] rounded-full bg-accent animate-pulse" aria-hidden />
-            Watching for new tool calls…
-          </p>
+          <>
+            {step.live && (
+              <p
+                className="m-0 mb-2 flex items-center gap-2 font-mono text-[11.5px] text-muted"
+                aria-live="polite"
+              >
+                <span
+                  className="h-[6px] w-[6px] rounded-full bg-accent animate-pulse"
+                  aria-hidden
+                />
+                Watching for new tool calls…
+              </p>
+            )}
+            {/* Newest first: new calls appear at the top while the agent works. */}
+            <ol className="m-0 list-none divide-y divide-hair-2 border border-hair-2 p-0">
+              {[...data.toolCalls].reverse().map((c) => (
+                <li key={c.sequence}>
+                  <ToolCallRow call={c} />
+                </li>
+              ))}
+            </ol>
+          </>
         )}
       </Section>
 
