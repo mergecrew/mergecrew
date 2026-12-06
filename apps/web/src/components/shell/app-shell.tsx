@@ -70,7 +70,15 @@ export function AppShell({
           className="fixed inset-0 top-[56px] z-30 cursor-default bg-ink/30 md:hidden"
         />
       )}
-      <main className="min-w-0 overflow-y-auto md:col-start-2">{children}</main>
+      {/* `relative` makes <main> the containing block for absolutely
+          positioned descendants. Without it, an `absolute` element with no
+          positioned ancestor (Tailwind's `sr-only`, for one) resolves
+          against the viewport: <main>'s overflow doesn't clip it, so it
+          stretches the document past the h-screen grid. The window then
+          scrolls on top of <main>'s own scroll, the shell scrolls out of
+          view and leaves a blank area, and content further down can't be
+          reached. */}
+      <main className="relative min-w-0 overflow-y-auto md:col-start-2">{children}</main>
     </div>
   );
 }
