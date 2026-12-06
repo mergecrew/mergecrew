@@ -16,6 +16,7 @@ export type SkillCapability =
   | 'comms.write'
   | 'memory.read'
   | 'memory.write'
+  | 'history.read'
   | 'llm.chat'
   | 'changeset.write';
 

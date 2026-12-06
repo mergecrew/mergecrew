@@ -70,6 +70,9 @@ export const CLEARABLE_TOOL_RESULTS: ReadonlySet<string> = new Set([
   'tracker.get_issue',
   'tracker.list_issues',
   'memory.recall',
+  'history.search',
+  'history.read',
+  'history.describe',
 ]);
 
 /** Rough token count of a text: chars / 4. */

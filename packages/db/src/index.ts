@@ -145,3 +145,18 @@ export {
   updateStepIfCurrent,
   type StepDispatch,
 } from './step-dispatch.js';
+export {
+  RUN_HISTORY_SOURCES,
+  RUN_HISTORY_CANDIDATES_PER_SOURCE,
+  createRunHistoryStore,
+  runHistoryStore,
+  type RunHistorySource,
+  type RunHistorySearchParams,
+  type RunHistoryHit,
+  type RunHistoryEvent,
+  type RunHistoryToolCall,
+  type RunHistoryComment,
+  type RunHistorySummary,
+  type RunHistoryStore,
+  type TenantRunner,
+} from './run-history.js';

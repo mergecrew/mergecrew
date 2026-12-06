@@ -5,6 +5,8 @@ import {
   __clearRegisteredSecretsForTests,
   assertNoSecrets,
   knownSecretValues,
+  redactSecrets,
+  redactSecretsInValue,
   registerKnownSecret,
   scanText,
   scanValue,
@@ -131,5 +133,40 @@ describe('SkillExecutor outbound scan', () => {
       if (prev === undefined) delete process.env.KMS_MASTER_KEY;
       else process.env.KMS_MASTER_KEY = prev;
     }
+  });
+});
+
+describe('redactSecrets', () => {
+  it('replaces every credential shape and exact secret value, and counts them', () => {
+    const text = [
+      'a ghp_abcdefghijklmnopqrstuvwxyz0123456789 b',
+      'again ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+      `kms ${env.KMS_MASTER_KEY}`,
+      'password S3cr3t-Pa55word! in a log',
+      'nothing secret here',
+    ].join('\n');
+    const r = redactSecrets(text, { env });
+    expect(r.count).toBe(4);
+    expect(r.text).not.toContain('ghp_');
+    expect(r.text).not.toContain(env.KMS_MASTER_KEY as string);
+    expect(r.text).not.toContain('S3cr3t-Pa55word!');
+    expect(r.text).toContain('[redacted:github_token]');
+    expect(r.text).toContain('[redacted:known_secret_value]');
+    expect(r.text).toContain('nothing secret here');
+  });
+
+  it('leaves clean text alone', () => {
+    expect(redactSecrets('plain words', { env })).toEqual({ text: 'plain words', count: 0 });
+  });
+
+  it('redacts strings and keys inside a value without changing the input', () => {
+    const input = {
+      out: ['ok', 'xoxb-1234567890-abcdef'],
+      nested: { 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz': 1 },
+    };
+    const r = redactSecretsInValue(input, { env });
+    expect(r.count).toBe(2);
+    expect(JSON.stringify(r.value)).not.toMatch(/xoxb-|sk-ant-/);
+    expect(input.out[1]).toBe('xoxb-1234567890-abcdef');
   });
 });

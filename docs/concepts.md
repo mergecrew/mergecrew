@@ -136,6 +136,21 @@ New projects start from the full roster lifecycle, with a $10 cap per run, unles
 
 **Long steps.** Every model call re-sends the whole conversation, so old file reads get paid for again on each turn. Once a step's context passes 60k tokens, the oldest results of re-runnable reads (`repo.read_file`, `repo.search`, `repo.list_paths`, …) are cleared, so the model reads again if it needs them. On Claude (Anthropic API and Bedrock) the API does this with context editing; on other models Mergecrew replaces them with a one-line note that names the call. The last 6 results are always kept, and clearing happens in large chunks so the prompt cache keeps working. The step's transcript keeps every output in full. Tune it per agent with `contextTrim: { trigger: 60000, keep: 6, clearAtLeast: 20000 }`, or turn it off with `contextTrim: false`.
 
+**Searching past runs (opt-in).** Mergecrew keeps a full record of every run: the timeline (plans, review verdicts, test and deploy results, failures), every tool call with its whole input and output, and review comments. Three read-only skills let an agent look through it:
+
+- `history.search` finds past runs by keywords, such as `"TypeError" checkout` or `migration or schema`. You can narrow it to event types, an agent kind, a skill, one run or a start date. Each hit has a short snippet and a reference like `event:…`, `toolcall:…` or `comment:…`.
+- `history.read` opens a reference: an event with the events around it, a run's events in order, a review comment with its replies, or the full output of one tool call. That last one also gets back a result that was cleared from a long step. Long output comes in pages, and a cut result says how to read the next one.
+- `history.describe` says how much history there is, the dates it covers and which event types and agent kinds appear.
+
+An agent only sees its own project's history. Output is capped in size, and secrets are replaced with `[redacted:…]`. No lifecycle or template includes these skills yet. To try them, add them to an agent's `skills:` list. Read-only kinds such as planners and reviewers can use them too.
+
+```yaml
+agents:
+  planner:
+    kind: Planner
+    skills: [repo.read_file, repo.list_paths, repo.search, history.search, history.read]
+```
+
 ### Plan and code in one step
 
 A budget profile can also pick the workflow a run starts with. Small, well-specified tasks can then skip the separate planner: one coder step reads the task, decides the minimal change and makes it, and the reviewer checks it as usual.

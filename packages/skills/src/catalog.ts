@@ -9,6 +9,7 @@ import { memorySkills } from './stock/memory.js';
 import { llmSkills } from './stock/llm.js';
 import { changesetSkills } from './stock/changeset.js';
 import { designSkills } from './stock/design.js';
+import { historySkills } from './stock/history.js';
 import type { AnySkill } from './types.js';
 
 export const stockSkills: AnySkill[] = [
@@ -23,6 +24,7 @@ export const stockSkills: AnySkill[] = [
   ...llmSkills,
   ...changesetSkills,
   ...designSkills,
+  ...historySkills,
 ];
 
 export function findStockSkill(name: string): AnySkill | undefined {

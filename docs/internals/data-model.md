@@ -153,6 +153,8 @@ Each row has:
 
 The run page, the Live page, digests, outbound webhooks and the GitHub issue comments are all built from these events, so live and replayed views show the same thing.
 
+**Search.** `timeline_events`, `tool_calls` and `changeset_comments` each have a `search_tsv` column that Postgres fills in itself (a generated full-text vector) with a GIN index. The `history.*` skills search these through [`packages/db/src/run-history.ts`](../../packages/db/src/run-history.ts), inside `withTenant` and filtered to the caller's project. Text longer than 64,000 characters, such as a long test log, is indexed by its first and last 32,000 characters, so an insert never fails for being too big to index. Search ranks the most recent 200 matches from each table.
+
 `audit_log_entries` is a separate log of admin actions: API keys and runner agents created or revoked, runner profile and spend limit changes, invitations, runs paused or resumed, outbound webhooks, auto-promote rules, changeset rollbacks and drops. Unlike the timeline, it is pruned: `worker-cron` deletes entries older than the org's retention setting once a day.
 
 ## Schema and migrations
