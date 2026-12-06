@@ -546,12 +546,19 @@ describe('issue title similarity', () => {
   });
 
   it('counts a title with a few words added as the same issue', () => {
-    const open = [{ id: '7', title: 'PF-07: shell is 236.5 KB gzip, 1.5 KB over the 235 KB target' }];
+    const open = [
+      { id: '7', title: 'PF-07: shell is 236.5 KB gzip, 1.5 KB over the 235 KB target' },
+    ];
     expect(
-      findSimilarIssue('PF-07: shell is 236.5 KB gzip, 1.5 KB over the 235 KB target; budgets need owner', open)?.id,
+      findSimilarIssue(
+        'PF-07: shell is 236.5 KB gzip, 1.5 KB over the 235 KB target; budgets need owner',
+        open,
+      )?.id,
     ).toBe('7');
     // Short titles need real overlap, not containment.
-    expect(findSimilarIssue('Fix tests', [{ id: '8', title: 'Fix tests in the export job' }])).toBeNull();
+    expect(
+      findSimilarIssue('Fix tests', [{ id: '8', title: 'Fix tests in the export job' }]),
+    ).toBeNull();
   });
 });
 

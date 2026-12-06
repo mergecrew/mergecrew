@@ -180,7 +180,11 @@ export const prismaAutoMergeStore: AutoMergeStore = {
     const approved = new Map<string, { ok: boolean; sha: string | null }>();
     for (const e of reviews) {
       if (!e.changesetId || approved.has(e.changesetId)) continue;
-      const p = (e.payload ?? {}) as { verdict?: unknown; flippedToReady?: unknown; headSha?: unknown };
+      const p = (e.payload ?? {}) as {
+        verdict?: unknown;
+        flippedToReady?: unknown;
+        headSha?: unknown;
+      };
       approved.set(e.changesetId, {
         ok: p.verdict === 'approve' && p.flippedToReady === true,
         sha: typeof p.headSha === 'string' ? p.headSha : null,
