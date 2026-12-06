@@ -29,9 +29,12 @@ export function SettingsLayout({ nav, children }: { nav: NavGroup[]; children: R
       }
       setActive(best);
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
+    // The page scrolls inside the app shell's <main>, not the window, and
+    // scroll events from an element don't bubble. Listen in the capture
+    // phase on the document so the spy hears whichever container scrolls.
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
     onScroll();
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => document.removeEventListener('scroll', onScroll, { capture: true });
   }, [nav]);
 
   return (
