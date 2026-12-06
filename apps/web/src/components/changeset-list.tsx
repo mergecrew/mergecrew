@@ -1,7 +1,15 @@
 import Link from 'next/link';
 import { relativeTime } from '@/lib/format';
 import { prLinkFor } from '@/lib/pr-links';
-import { STATUS_TONE_CLASSES, formatUsd, plural, statusView } from '@/lib/changeset-view';
+import {
+  STATUS_TONE_CLASSES,
+  formatUsd,
+  plural,
+  statusView,
+  type DisplayStatus,
+} from '@/lib/changeset-view';
+
+export { OPEN_CHANGESET_STATUSES, countChangesets } from '@/lib/changeset-view';
 
 /** A changeset row as the list endpoint returns it. Every extra field is optional for older APIs. */
 export interface ChangesetListItem {
@@ -23,6 +31,18 @@ export interface ChangesetListItem {
   linesChanged?: number | null;
   displayStatus?: string | null;
   pr?: { title?: string | null; mergedAt?: string | null; closedAt?: string | null } | null;
+}
+
+/**
+ * The list endpoint's answer: one page of rows plus `total` and `counts`
+ * (rows per display status) over every match. Older APIs sent only `items`.
+ */
+export interface ChangesetListResponse {
+  items: ChangesetListItem[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  counts?: Partial<Record<DisplayStatus, number>>;
 }
 
 export function changesetTitle(cs: Pick<ChangesetListItem, 'id' | 'title' | 'pr' | 'taskHeadline'>): string {

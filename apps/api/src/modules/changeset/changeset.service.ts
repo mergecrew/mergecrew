@@ -15,7 +15,8 @@ import {
 } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch } from '@mergecrew/db';
 import { PrismaService } from '../../common/prisma.service.js';
-import { githubProviderForOrg } from '../../common/github-providers.js';
+import { githubProviderForOrg, sharedGithubProviderForOrg } from '../../common/github-providers.js';
+import { SwrCache } from '../../common/swr-cache.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 import {
@@ -28,15 +29,62 @@ import {
   prBodyText,
   taskHeadline,
   usd,
+  type ChangesetDisplayStatus,
   type ReviewVerdict,
   type StoryStep,
 } from './changeset-story.js';
 
-/** Live PR reads must never hold a page hostage. */
-const GITHUB_TIMEOUT_MS = 5_000;
+/** Rows per page of the changesets list when the caller doesn't say. */
+export const CHANGESET_LIST_DEFAULT_LIMIT = 50;
+export const CHANGESET_LIST_MAX_LIMIT = 200;
+
+/**
+ * Live PR reads never hold a page hostage. Pages answer from the cache
+ * (stale-while-revalidate) and refresh it in the background; only a PR
+ * with nothing cached waits, and only this long, before the page falls
+ * back to the stored status. The refresh keeps going and fills the cache.
+ */
+const PR_LIST_WAIT_MS = 600;
+const PR_DETAIL_WAIT_MS = 2_000;
+/** A background refresh gives up after this. */
+const GITHUB_REFRESH_TIMEOUT_MS = 30_000;
 /** PR state, CI and size change slowly enough that a minute is fresh. */
-const PR_CACHE_TTL_MS = 60_000;
+const PR_FRESH_MS = 60_000;
+/** Older snapshots aren't shown, not even while a refresh runs. */
+const PR_STALE_MS = 24 * 60 * 60_000;
+/** After GitHub fails for a repo, don't ask again (or wait) for this long. */
+const PR_FAILURE_BACKOFF_MS = 30_000;
 const PR_CACHE_MAX = 5_000;
+
+const prLogger = new Logger('ChangesetPrCache');
+// Module-level: ChangesetService is request-scoped (it injects the
+// request-scoped TenantContextService), so instance fields would start
+// empty on every request. Keys start with the org id.
+const prSnapshotCache = new SwrCache<PullRequestSnapshot>({
+  freshMs: PR_FRESH_MS,
+  staleMs: PR_STALE_MS,
+  max: PR_CACHE_MAX,
+  failureBackoffMs: PR_FAILURE_BACKOFF_MS,
+  onError: (err) => prLogger.warn(`PR snapshot fetch failed: ${(err as Error)?.message ?? err}`),
+});
+const prDetailCache = new SwrCache<{ pr: PullRequestDetail | null; readable: boolean }>({
+  freshMs: PR_FRESH_MS,
+  staleMs: PR_STALE_MS,
+  max: PR_CACHE_MAX,
+  failureBackoffMs: PR_FAILURE_BACKOFF_MS,
+  onError: (err) => prLogger.warn(`PR detail fetch failed: ${(err as Error)?.message ?? err}`),
+});
+
+/** Test hook: forget cached PR snapshots and details. */
+export function resetChangesetPrCaches(): void {
+  prSnapshotCache.clear();
+  prDetailCache.clear();
+}
+
+function clampInt(v: number | undefined, fallback: number, min: number, max: number): number {
+  if (v == null || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(Math.trunc(v), max));
+}
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -76,46 +124,114 @@ function prBrief(pr: PullRequestSnapshot) {
 
 @Injectable()
 export class ChangesetService {
-  private readonly logger = new Logger(ChangesetService.name);
-  private readonly prCache = new Map<string, { value: PullRequestSnapshot; expires: number }>();
-  private readonly prDetailCache = new Map<string, { value: PullRequestDetail | null; expires: number }>();
-
   constructor(
     private prisma: PrismaService,
     private tenant: TenantContextService,
     private elSvc: EventlogService,
   ) {}
 
-  async list(projectSlug: string, opts: { status?: string; runId?: string; limit?: number }) {
+  /**
+   * One page of a project's changesets, newest first, with the counts the
+   * list pages show. `limit` defaults to 50 (max 200); `page` is 1-based.
+   * `total` and `counts` (rows per display status) cover every changeset
+   * that matches the filters, not just this page.
+   */
+  async list(
+    projectSlug: string,
+    opts: { status?: string; runId?: string; limit?: number; page?: number },
+  ) {
     const t = this.tenant.require();
     const project = await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.project.findFirst({ where: { slug: projectSlug, organizationId: t.organizationId } }),
     );
     if (!project) throw new NotFoundError();
-    const take =
-      opts.limit != null && Number.isFinite(opts.limit)
-        ? Math.max(1, Math.min(Math.trunc(opts.limit), 200))
-        : undefined;
-    const rows = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.changeset.findMany({
-        where: {
-          projectId: project.id,
-          ...(opts.status ? { status: opts.status as any } : {}),
-          ...(opts.runId ? { dailyRunId: opts.runId } : {}),
-        },
-        orderBy: { updatedAt: 'desc' },
-        ...(take ? { take } : {}),
+    const pageSize = clampInt(
+      opts.limit,
+      CHANGESET_LIST_DEFAULT_LIMIT,
+      1,
+      CHANGESET_LIST_MAX_LIMIT,
+    );
+    const page = clampInt(opts.page, 1, 1, 10_000);
+    const where = {
+      projectId: project.id,
+      ...(opts.status ? { status: opts.status as any } : {}),
+      ...(opts.runId ? { dailyRunId: opts.runId } : {}),
+    };
+    // One query at a time on the transaction's client (#902).
+    const { rows, all } = await this.prisma.withTenant(t.organizationId, async (tx) => ({
+      rows: await tx.changeset.findMany({
+        where,
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        take: pageSize,
+        skip: (page - 1) * pageSize,
+      }),
+      // Just what the display status needs, for the counts.
+      all: await tx.changeset.findMany({
+        where,
+        select: { id: true, status: true, prNumber: true, isDryRun: true, droppedAt: true },
+      }),
+    }));
+
+    const ids = all.map((r) => r.id);
+    const [verdicts, prs] = await Promise.all([
+      this.reviewVerdicts(t.organizationId, ids),
+      this.prSnapshots(
+        t.organizationId,
+        project.id,
+        all.map((r) => r.prNumber).filter((n): n is number => typeof n === 'number'),
+      ),
+    ]);
+    const counts: Partial<Record<ChangesetDisplayStatus, number>> = {};
+    for (const r of all) {
+      const pr = r.prNumber != null ? (prs.get(r.prNumber) ?? null) : null;
+      const s = deriveDisplayStatus({
+        status: r.status,
+        isDryRun: r.isDryRun,
+        droppedAt: r.droppedAt,
+        prNumber: r.prNumber,
+        pr,
+        ci: pr?.ci?.state ?? null,
+        reviewVerdict: verdicts.get(r.id) ?? null,
+      });
+      counts[s] = (counts[s] ?? 0) + 1;
+    }
+    const items = await this.withListSummaries(t.organizationId, rows, { prs, verdicts });
+    return { items, total: all.length, page, pageSize, counts };
+  }
+
+  /** Latest Reviewer verdict per changeset (CHANGESET_REVIEW_POSTED). */
+  private async reviewVerdicts(
+    organizationId: string,
+    ids: string[],
+  ): Promise<Map<string, ReviewVerdict>> {
+    const out = new Map<string, ReviewVerdict>();
+    if (ids.length === 0) return out;
+    const reviews = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.timelineEvent.findMany({
+        where: { organizationId, changesetId: { in: ids }, type: 'CHANGESET_REVIEW_POSTED' },
+        orderBy: { occurredAt: 'desc' },
+        select: { changesetId: true, payload: true },
       }),
     );
-    return this.withListSummaries(t.organizationId, project.id, rows);
+    for (const e of reviews) {
+      const v = (e.payload as { verdict?: unknown } | null)?.verdict;
+      if (
+        e.changesetId &&
+        !out.has(e.changesetId) &&
+        (v === 'approve' || v === 'request_changes')
+      ) {
+        out.set(e.changesetId, v);
+      }
+    }
+    return out;
   }
 
   /**
    * Adds what a list row needs to explain itself: a summary line, the
    * task's headline, run cost, diff size, live PR state and CI, and a
    * single display status. Everything past the stored row is best-effort:
-   * a missing piece leaves its field null, and GitHub being slow or
-   * unreachable falls back to the stored status.
+   * a missing piece leaves its field null, and a PR GitHub hasn't
+   * answered for falls back to the stored status.
    */
   private async withListSummaries<
     R extends {
@@ -129,11 +245,14 @@ export class ChangesetService {
       estimatedUsd: unknown;
       riskScoreBreakdown: unknown;
     },
-  >(organizationId: string, projectId: string, rows: R[]) {
+  >(
+    organizationId: string,
+    rows: R[],
+    live: { prs: Map<number, PullRequestSnapshot>; verdicts: Map<string, ReviewVerdict> },
+  ) {
     if (rows.length === 0) return [];
     const dailyRunIds = [...new Set(rows.map((r) => r.dailyRunId))];
-    const ids = rows.map((r) => r.id);
-    const [steps, coderSteps, intents, reviews, prs] = await Promise.all([
+    const [steps, coderSteps, intents] = await Promise.all([
       this.prisma.withTenant(organizationId, (tx) =>
         tx.agentStep.findMany({
           where: { organizationId, workflowRun: { dailyRunId: { in: dailyRunIds } } },
@@ -162,18 +281,6 @@ export class ChangesetService {
           select: { pickedUpRunId: true, body: true },
         }),
       ),
-      this.prisma.withTenant(organizationId, (tx) =>
-        tx.timelineEvent.findMany({
-          where: { organizationId, changesetId: { in: ids }, type: 'CHANGESET_REVIEW_POSTED' },
-          orderBy: { occurredAt: 'desc' },
-          select: { changesetId: true, payload: true },
-        }),
-      ),
-      this.prSnapshots(
-        organizationId,
-        projectId,
-        rows.map((r) => r.prNumber).filter((n): n is number => typeof n === 'number'),
-      ),
     ]);
 
     const costByWorkflow = new Map<string, number>();
@@ -188,23 +295,16 @@ export class ChangesetService {
     for (const i of intents) {
       if (i.pickedUpRunId && !intentByRun.has(i.pickedUpRunId)) intentByRun.set(i.pickedUpRunId, i.body);
     }
-    const verdictByCs = new Map<string, ReviewVerdict>();
-    for (const e of reviews) {
-      const v = (e.payload as { verdict?: unknown } | null)?.verdict;
-      if (e.changesetId && !verdictByCs.has(e.changesetId) && (v === 'approve' || v === 'request_changes')) {
-        verdictByCs.set(e.changesetId, v);
-      }
-    }
 
     return rows.map((r) => {
       const coder =
         coderSteps.find((s) => r.workflowRunId && s.workflowRunId === r.workflowRunId) ??
         coderSteps.find((s) => s.workflowRun.dailyRunId === r.dailyRunId);
       const task = intentByRun.get(r.dailyRunId) ?? null;
-      const pr = r.prNumber != null ? (prs.get(r.prNumber) ?? null) : null;
+      const pr = r.prNumber != null ? (live.prs.get(r.prNumber) ?? null) : null;
       const runCost = r.workflowRunId ? costByWorkflow.get(r.workflowRunId) : costByDaily.get(r.dailyRunId);
       const breakdown = (r.riskScoreBreakdown ?? null) as { filesChanged?: unknown; linesChanged?: unknown } | null;
-      const reviewVerdict = verdictByCs.get(r.id) ?? null;
+      const reviewVerdict = live.verdicts.get(r.id) ?? null;
       return {
         ...r,
         summary: deriveSummary({ coderReport: coderReportOf(coder), task }),
@@ -230,9 +330,10 @@ export class ChangesetService {
   }
 
   /**
-   * Live PR snapshots for a project's PRs, keyed by number. Best-effort:
-   * returns an empty map when the project has no GitHub repo, the App
-   * isn't configured, or GitHub doesn't answer in time.
+   * Live PR snapshots for a project's PRs, keyed by number, from the
+   * stale-while-revalidate cache. Best-effort: PRs are left out when the
+   * project has no GitHub repo, the App isn't configured, or GitHub hasn't
+   * answered yet.
    */
   private async prSnapshots(
     organizationId: string,
@@ -241,26 +342,23 @@ export class ChangesetService {
   ): Promise<Map<number, PullRequestSnapshot>> {
     const out = new Map<number, PullRequestSnapshot>();
     if (numbers.length === 0) return out;
-    const now = Date.now();
-    const missing: number[] = [];
-    for (const n of numbers) {
-      const hit = this.prCache.get(`${organizationId}:${projectId}:${n}`);
-      if (hit && hit.expires > now) out.set(n, hit.value);
-      else missing.push(n);
-    }
-    if (missing.length === 0) return out;
-    try {
-      const gh = await this.githubFor(organizationId, projectId);
-      if (!gh) return out;
-      const fresh = await withTimeout(gh.provider.getPullRequestSnapshots(gh.repoRef, missing), GITHUB_TIMEOUT_MS);
-      this.trimCache();
-      for (const [n, snap] of fresh) {
-        out.set(n, snap);
-        this.prCache.set(`${organizationId}:${projectId}:${n}`, { value: snap, expires: now + PR_CACHE_TTL_MS });
-      }
-    } catch (err) {
-      this.logger.warn(`PR snapshot fetch failed: ${(err as Error)?.message ?? err}`);
-    }
+    const prefix = `${organizationId}:${projectId}:`;
+    const cached = await prSnapshotCache.get(
+      `${organizationId}:${projectId}`,
+      numbers.map((n) => `${prefix}${n}`),
+      async (keys) => {
+        const gh = await this.githubFor(organizationId, projectId);
+        if (!gh) return new Map();
+        const wanted = keys.map((k) => Number(k.slice(prefix.length)));
+        const fresh = await withTimeout(
+          gh.provider.getPullRequestSnapshots(gh.repoRef, wanted),
+          GITHUB_REFRESH_TIMEOUT_MS,
+        );
+        return new Map([...fresh].map(([n, snap]) => [`${prefix}${n}`, snap] as const));
+      },
+      PR_LIST_WAIT_MS,
+    );
+    for (const [k, snap] of cached) out.set(Number(k.slice(prefix.length)), snap);
     return out;
   }
 
@@ -269,20 +367,25 @@ export class ChangesetService {
     projectId: string,
     prNumber: number,
   ): Promise<{ pr: PullRequestDetail | null; unavailable: boolean }> {
-    const key = `${organizationId}:${projectId}:${prNumber}:detail`;
-    const hit = this.prDetailCache.get(key);
-    if (hit && hit.expires > Date.now()) return { pr: hit.value, unavailable: false };
-    try {
-      const gh = await this.githubFor(organizationId, projectId);
-      if (!gh) return { pr: null, unavailable: true };
-      const pr = await withTimeout(gh.provider.getPullRequestDetail(gh.repoRef, prNumber), GITHUB_TIMEOUT_MS);
-      this.trimCache();
-      this.prDetailCache.set(key, { value: pr, expires: Date.now() + PR_CACHE_TTL_MS });
-      return { pr, unavailable: false };
-    } catch (err) {
-      this.logger.warn(`PR detail fetch failed: ${(err as Error)?.message ?? err}`);
-      return { pr: null, unavailable: true };
-    }
+    const key = `${organizationId}:${projectId}:${prNumber}`;
+    const cached = await prDetailCache.get(
+      `${organizationId}:${projectId}`,
+      [key],
+      async () => {
+        const gh = await this.githubFor(organizationId, projectId);
+        if (!gh) return new Map([[key, { pr: null, readable: false }]]);
+        const pr = await withTimeout(
+          gh.provider.getPullRequestDetail(gh.repoRef, prNumber),
+          GITHUB_REFRESH_TIMEOUT_MS,
+        );
+        return new Map([[key, { pr, readable: true }]]);
+      },
+      PR_DETAIL_WAIT_MS,
+    );
+    const hit = cached.get(key);
+    // Nothing from GitHub (no App, no repo, failed or still loading): the
+    // page says the live PR couldn't be read.
+    return hit ? { pr: hit.pr, unavailable: !hit.readable } : { pr: null, unavailable: true };
   }
 
   private async githubFor(organizationId: string, projectId: string) {
@@ -293,7 +396,7 @@ export class ChangesetService {
     );
     if (!repo || repo.disabledAt || (repo.vcsProvider && repo.vcsProvider !== 'github')) return null;
     return {
-      provider: githubProviderForOrg(this.prisma, organizationId, creds),
+      provider: sharedGithubProviderForOrg(this.prisma, organizationId, creds),
       repoRef: {
         installationId: repo.installationId,
         repoId: repo.repoId ?? undefined,
@@ -301,11 +404,6 @@ export class ChangesetService {
         defaultBranch: effectiveBaseBranch(repo),
       },
     };
-  }
-
-  private trimCache() {
-    if (this.prCache.size > PR_CACHE_MAX) this.prCache.clear();
-    if (this.prDetailCache.size > PR_CACHE_MAX) this.prDetailCache.clear();
   }
 
   /**

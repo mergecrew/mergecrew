@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMigrationUrl } from '../prisma.config.js';
-import { resolveSystemDatabaseUrl } from '../src/client.js';
+import { POOL_IDLE_TIMEOUT_MS, poolConfig, resolveSystemDatabaseUrl } from '../src/client.js';
 
 const APP = 'postgresql://mergecrew_app:a@db:5432/mergecrew';
 const SYSTEM = 'postgresql://mergecrew_system:s@db:5432/mergecrew';
@@ -141,5 +141,16 @@ describe('getSystemPrisma', () => {
     await expect(withSystem(async () => 'unreachable')).rejects.toThrow(
       /DATABASE_SYSTEM_URL is required in production/,
     );
+  });
+});
+
+describe('poolConfig', () => {
+  it('keeps idle connections for minutes, not the node-postgres 10 s default', () => {
+    expect(poolConfig(APP)).toEqual({
+      connectionString: APP,
+      idleTimeoutMillis: POOL_IDLE_TIMEOUT_MS,
+      keepAlive: true,
+    });
+    expect(POOL_IDLE_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000);
   });
 });

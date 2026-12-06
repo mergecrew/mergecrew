@@ -14,8 +14,12 @@ import { PauseRunsControl } from '@/components/pause-runs-control';
 import { SpendLimitBanner, type SpendLimitState } from '@/components/spend-limit-banner';
 import { RunNowDialog } from '@/components/run-now-dialog';
 import { RunNowForm } from '@/components/run-now-button';
-import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
-import { statusView } from '@/lib/changeset-view';
+import {
+  ChangesetList,
+  OPEN_CHANGESET_STATUSES,
+  countChangesets,
+  type ChangesetListResponse,
+} from '@/components/changeset-list';
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 import { projectStatusTile, runNowDisabledReason, type RunReadiness } from '@/lib/run-readiness';
 
@@ -48,8 +52,6 @@ type Run = {
   trigger?: string | null;
   outcome?: { text: string } | null;
 };
-
-type Changeset = ChangesetListItem;
 
 type ApprovalRequest = {
   id: string;
@@ -93,7 +95,8 @@ export default async function ProjectOverview({
       ),
     ),
     safe(() =>
-      api<{ items: Changeset[] }>(`/v1/orgs/${slug}/projects/${projectSlug}/changesets`, {
+      // Only the rows this page shows; the API counts the rest.
+      api<ChangesetListResponse>(`/v1/orgs/${slug}/projects/${projectSlug}/changesets?limit=5`, {
         session,
       }),
     ),
@@ -196,9 +199,8 @@ export default async function ProjectOverview({
     }
   };
 
-  const openChangesetsCount = changesets.filter((c) =>
-    ['open', 'in_review', 'ci_failing', 'changes_requested'].includes(statusView(c).key),
-  ).length;
+  const openChangesetsCount = countChangesets(changesetsRes, changesets, OPEN_CHANGESET_STATUSES);
+  const totalChangesets = changesetsRes?.total ?? changesets.length;
   const recentChangesets = changesets.slice(0, 5);
 
   return (
@@ -398,7 +400,7 @@ export default async function ProjectOverview({
           <Tile
             k="Open changesets"
             v={String(openChangesetsCount)}
-            n={`${changesets.length} total`}
+            n={`${totalChangesets} total`}
           />
           <Tile
             k="Status"

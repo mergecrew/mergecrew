@@ -1,7 +1,7 @@
 /**
- * Live PR snapshots for the changeset pages: one GraphQL call for many
- * PRs, a read-only token, CI folded into one state, and a fallback
- * without CI when the App can't read checks.
+ * Live PR snapshots for the changeset pages: batched GraphQL calls that
+ * run in parallel on one read-only token, CI folded into one state, and a
+ * fallback without CI when the App can't read checks.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,7 +18,12 @@ vi.mock('@octokit/auth-app', () => ({
 const kit = { graphql: vi.fn() };
 vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function () { return kit; }) }));
 
-import { GitHubProvider, pullRequestStateOf, summarizeChecks } from '../src/github.js';
+import {
+  GitHubProvider,
+  pullRequestStateOf,
+  snapshotBatches,
+  summarizeChecks,
+} from '../src/github.js';
 import type { CiCheck } from '../src/types.js';
 
 const repo = { installationId: '42', repoId: '1234', repoFullName: 'acme/web', defaultBranch: 'main' };
@@ -118,15 +123,73 @@ describe('getPullRequestSnapshots', () => {
     expect(out.get(5)).toMatchObject({ state: 'open', ci: null });
   });
 
-  it('splits more than 100 PRs into batches of 100', async () => {
+  it('splits many PRs into even batches of at most 25', async () => {
     kit.graphql.mockImplementation(async (query: string) => {
       const nums = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
       return { repository: Object.fromEntries(nums.map((n) => [`pr${n}`, prNode(n)])) };
     });
-    const numbers = Array.from({ length: 150 }, (_, i) => i + 1);
+    const numbers = Array.from({ length: 53 }, (_, i) => i + 1);
     const out = await gh().getPullRequestSnapshots(repo, numbers, { withChecks: false });
-    expect(kit.graphql).toHaveBeenCalledTimes(2);
-    expect(out.size).toBe(150);
+    expect(kit.graphql).toHaveBeenCalledTimes(3);
+    const sizes = kit.graphql.mock.calls.map(
+      (c) => [...(c[0] as string).matchAll(/: pullRequest\(/g)].length,
+    );
+    expect(sizes.sort()).toEqual([17, 18, 18]);
+    expect(out.size).toBe(53);
+    expect(snapshotBatches(Array.from({ length: 25 }, (_, i) => i))).toHaveLength(1);
+    expect(snapshotBatches(Array.from({ length: 26 }, (_, i) => i)).map((b) => b.length)).toEqual([
+      13, 13,
+    ]);
+  });
+
+  it('runs the batches in parallel and mints one token for all of them', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    kit.graphql.mockImplementation(async (query: string) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      const nums = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
+      return { repository: Object.fromEntries(nums.map((n) => [`pr${n}`, prNode(n)])) };
+    });
+    const numbers = Array.from({ length: 100 }, (_, i) => i + 1);
+    const out = await gh().getPullRequestSnapshots(repo, numbers);
+    expect(kit.graphql).toHaveBeenCalledTimes(4);
+    expect(peak).toBe(4);
+    expect(authCalls).toHaveLength(1);
+    expect(out.get(100)!.ci).toMatchObject({ state: 'failing' });
+  });
+
+  it('tries the checks token once, then every batch falls back to one read-only token', async () => {
+    refuseChecks = true;
+    kit.graphql.mockImplementation(async (query: string) => {
+      const nums = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
+      return { repository: Object.fromEntries(nums.map((n) => [`pr${n}`, prNode(n)])) };
+    });
+    const out = await gh().getPullRequestSnapshots(
+      repo,
+      Array.from({ length: 60 }, (_, i) => i + 1),
+    );
+    expect(out.size).toBe(60);
+    expect(authCalls.map((c) => Boolean(c.permissions.checks))).toEqual([true, false]);
+    expect(kit.graphql).toHaveBeenCalledTimes(3);
+    for (const [q] of kit.graphql.mock.calls) expect(q).not.toContain('checkSuites');
+  });
+
+  it('fails the call when a batch fails', async () => {
+    kit.graphql.mockImplementation(async (query: string) => {
+      if (query.includes('pr40:')) throw new Error('boom');
+      const nums = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
+      return { repository: Object.fromEntries(nums.map((n) => [`pr${n}`, prNode(n)])) };
+    });
+    await expect(
+      gh().getPullRequestSnapshots(
+        repo,
+        Array.from({ length: 50 }, (_, i) => i + 1),
+        { withChecks: false },
+      ),
+    ).rejects.toThrow('boom');
   });
 });
 

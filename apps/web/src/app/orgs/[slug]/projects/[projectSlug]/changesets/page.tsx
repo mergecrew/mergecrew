@@ -1,32 +1,47 @@
 import { apiOr404 } from '@/lib/api';
 import { requireSession } from '@/lib/session';
-import { Card, PageHead, Tile } from '@/components/ui';
-import { ChangesetList, type ChangesetListItem } from '@/components/changeset-list';
-import { statusView } from '@/lib/changeset-view';
+import { Card, LinkButton, PageHead, Tile } from '@/components/ui';
+import {
+  ChangesetList,
+  countChangesets,
+  type ChangesetListResponse,
+} from '@/components/changeset-list';
+
+const PAGE_SIZE = 50;
 
 export default async function ChangesetsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string; projectSlug: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { slug, projectSlug } = await params;
+  const rawPage = Number((await searchParams)?.page);
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1;
   const session = await requireSession();
-  const list = await apiOr404<{ items: ChangesetListItem[] }>(
-    `/v1/orgs/${slug}/projects/${projectSlug}/changesets`,
+  const list = await apiOr404<ChangesetListResponse>(
+    `/v1/orgs/${slug}/projects/${projectSlug}/changesets?limit=${PAGE_SIZE}&page=${page}`,
     { session },
   );
   const items = list.items ?? [];
+  const total = list.total ?? items.length;
+  const pageSize = list.pageSize ?? PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const base = `/orgs/${slug}/projects/${projectSlug}/changesets`;
+  const pageHref = (n: number) => (n <= 1 ? base : `${base}?page=${n}`);
 
-  const counts = items.reduce(
-    (acc, c) => {
-      const k = statusView(c).key;
-      if (['open', 'in_review'].includes(k)) acc.open += 1;
-      if (['ci_failing', 'changes_requested', 'blocked', 'tests_failed'].includes(k)) acc.attention += 1;
-      if (['merged', 'shipped'].includes(k)) acc.merged += 1;
-      return acc;
-    },
-    { open: 0, attention: 0, merged: 0 },
-  );
+  // Counts cover every changeset, not just this page.
+  const counts = {
+    open: countChangesets(list, items, ['open', 'in_review']),
+    attention: countChangesets(list, items, [
+      'ci_failing',
+      'changes_requested',
+      'blocked',
+      'tests_failed',
+    ]),
+    merged: countChangesets(list, items, ['merged', 'shipped']),
+  };
 
   return (
     <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-9 sm:py-7">
@@ -41,7 +56,7 @@ export default async function ChangesetsPage({
       />
 
       <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile k="Total" v={String(items.length)} />
+        <Tile k="Total" v={String(total)} />
         <Tile k="Open" v={String(counts.open)} accent />
         <Tile k="Needs attention" v={String(counts.attention)} energy />
         <Tile k="Merged" v={String(counts.merged)} positive />
@@ -56,6 +71,28 @@ export default async function ChangesetsPage({
           <ChangesetList items={items} slug={slug} projectSlug={projectSlug} />
         )}
       </Card>
+
+      {pages > 1 && (
+        <nav aria-label="Pages" className="mt-4 flex items-center justify-between gap-3">
+          {page > 1 ? (
+            <LinkButton href={pageHref(page - 1)} variant="ghost" size="sm">
+              ← Newer
+            </LinkButton>
+          ) : (
+            <span />
+          )}
+          <span className="font-mono text-[12px] text-muted">
+            Page {page} of {pages}
+          </span>
+          {page < pages ? (
+            <LinkButton href={pageHref(page + 1)} variant="ghost" size="sm">
+              Older →
+            </LinkButton>
+          ) : (
+            <span />
+          )}
+        </nav>
+      )}
     </main>
   );
 }

@@ -29,7 +29,8 @@ import { projectRunReadiness } from '../../common/run-readiness.js';
 import { hitFixedWindow } from '../../common/rate-limit.js';
 import { getGitHubAppCredentials, pullRequestStateOf, type PullRequestState } from '@mergecrew/adapters-vcs';
 import { effectiveBaseBranch, QUEUED_TASK_ORDER, type Prisma } from '@mergecrew/db';
-import { githubProviderForOrg } from '../../common/github-providers.js';
+import { sharedGithubProviderForOrg } from '../../common/github-providers.js';
+import { SwrCache } from '../../common/swr-cache.js';
 import { USAGE_SUM, startOfUtcMonth, sumSpendUsd, usageByRun } from '../../common/spend.js';
 import {
   WEB_SEARCH_SKILL,
@@ -122,9 +123,22 @@ function mergedPrsOf(
   return mergedPrCount(prs);
 }
 
-const PR_STATE_TTL_MS = 60_000;
-const PR_STATE_TIMEOUT_MS = 2_500;
-const PR_STATE_CACHE = new Map<string, { at: number; states: Map<number, PullRequestState> }>();
+/**
+ * PR states for the runs list come from a stale-while-revalidate cache:
+ * fresh for a minute, served up to a day old while a background refresh
+ * runs. Only a PR with nothing cached waits, at most PR_STATE_WAIT_MS,
+ * before the row falls back to the state mergecrew recorded.
+ */
+const PR_STATE_FRESH_MS = 60_000;
+const PR_STATE_STALE_MS = 24 * 60 * 60_000;
+const PR_STATE_WAIT_MS = 600;
+const PR_STATE_REFRESH_TIMEOUT_MS = 30_000;
+const PR_STATE_CACHE = new SwrCache<PullRequestState>({
+  freshMs: PR_STATE_FRESH_MS,
+  staleMs: PR_STATE_STALE_MS,
+  max: 5_000,
+  failureBackoffMs: 30_000,
+});
 
 /** Tests only: forget cached PR states. */
 export function clearPrStateCache(): void {
@@ -407,9 +421,9 @@ export class RunService {
   }
 
   /**
-   * PR states from GitHub for a page of runs: one batch lookup, cached for
-   * a minute per repo and bounded by a short timeout. On any failure the
-   * rows fall back to the state mergecrew recorded on the changeset.
+   * PR states from GitHub for a page of runs, from the stale-while-
+   * revalidate cache (see PR_STATE_CACHE). A PR GitHub hasn't answered for
+   * falls back to the state mergecrew recorded on the changeset.
    */
   private async prStates(
     orgId: string,
@@ -425,34 +439,36 @@ export class RunService {
   ): Promise<Map<number, PullRequestState>> {
     const wanted = [...new Set(numbers.filter((n) => n > 0))];
     if (!repo || repo.vcsProvider !== 'github' || wanted.length === 0) return new Map();
-    const key = `${orgId}:${repo.repoFullName}`;
-    const cached = PR_STATE_CACHE.get(key);
-    const fresh = cached && Date.now() - cached.at < PR_STATE_TTL_MS;
-    if (fresh && wanted.every((n) => cached.states.has(n))) return cached.states;
-    const creds = getGitHubAppCredentials();
-    if (!creds) return cached?.states ?? new Map();
-    try {
-      const provider = githubProviderForOrg(this.prisma, orgId, creds);
-      const snapshots = await withTimeout(
-        provider.getPullRequestSnapshots(
-          {
-            installationId: repo.installationId,
-            repoId: repo.repoId,
-            repoFullName: repo.repoFullName,
-            defaultBranch: effectiveBaseBranch(repo),
-          },
-          wanted,
-          { withChecks: false },
-        ),
-        PR_STATE_TIMEOUT_MS,
-      );
-      const states = new Map([...snapshots].map(([n, pr]) => [n, pullRequestStateOf(pr)] as const));
-      const merged = new Map([...(fresh ? cached.states : []), ...states]);
-      PR_STATE_CACHE.set(key, { at: Date.now(), states: merged });
-      return merged;
-    } catch {
-      return cached?.states ?? new Map();
-    }
+    const prefix = `${orgId}:${repo.repoFullName}:`;
+    const cached = await PR_STATE_CACHE.get(
+      `${orgId}:${repo.repoFullName}`,
+      wanted.map((n) => `${prefix}${n}`),
+      async (keys) => {
+        const creds = getGitHubAppCredentials();
+        if (!creds) return new Map();
+        const provider = sharedGithubProviderForOrg(this.prisma, orgId, creds);
+        const snapshots = await withTimeout(
+          provider.getPullRequestSnapshots(
+            {
+              installationId: repo.installationId,
+              repoId: repo.repoId,
+              repoFullName: repo.repoFullName,
+              defaultBranch: effectiveBaseBranch(repo),
+            },
+            keys.map((k) => Number(k.slice(prefix.length))),
+            { withChecks: false },
+          ),
+          PR_STATE_REFRESH_TIMEOUT_MS,
+        );
+        return new Map(
+          [...snapshots].map(([n, pr]) => [`${prefix}${n}`, pullRequestStateOf(pr)] as const),
+        );
+      },
+      PR_STATE_WAIT_MS,
+    );
+    return new Map(
+      [...cached].map(([k, state]) => [Number(k.slice(prefix.length)), state] as const),
+    );
   }
 
   /**

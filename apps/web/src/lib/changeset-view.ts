@@ -86,6 +86,28 @@ export function statusView(row: { displayStatus?: string | null; status?: string
   return { key, ...VIEWS[key] };
 }
 
+/** Changesets "open" on the project overview: anything still in review. */
+export const OPEN_CHANGESET_STATUSES: DisplayStatus[] = [
+  'open',
+  'in_review',
+  'ci_failing',
+  'changes_requested',
+];
+
+/**
+ * How many changesets have one of `keys` as display status: from the list
+ * endpoint's `counts` (over every match, not just the page) when it sends
+ * them, else from the rows at hand.
+ */
+export function countChangesets(
+  res: { counts?: Partial<Record<DisplayStatus, number>> } | null | undefined,
+  items: Parameters<typeof statusView>[0][],
+  keys: DisplayStatus[],
+): number {
+  if (res?.counts) return keys.reduce((n, k) => n + (res.counts?.[k] ?? 0), 0);
+  return items.filter((c) => keys.includes(statusView(c).key)).length;
+}
+
 export const STATUS_TONE_CLASSES: Record<StatusTone, string> = {
   positive: 'bg-positive-soft text-positive-deep border border-positive',
   accent: 'bg-accent-soft text-accent-deep border border-accent',

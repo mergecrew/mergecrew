@@ -9,21 +9,24 @@ import type { DecisionKind } from '@mergecrew/domain';
 export class ChangesetController {
   constructor(private cs: ChangesetService, private comments: ChangesetCommentService) {}
 
+  /**
+   * One page of changesets, newest first: `{ items, total, page, pageSize,
+   * counts }`. `limit` defaults to 50 (max 200), `page` is 1-based, and
+   * `total` / `counts` (per display status) cover every match.
+   */
   @Get('changesets')
   async list(
     @Param('projectSlug') projectSlug: string,
     @Query('status') status?: string,
     @Query('run_id') runId?: string,
     @Query('limit') limit?: string,
+    @Query('page') page?: string,
   ) {
-    const n = limit ? Number(limit) : undefined;
-    return {
-      items: await this.cs.list(projectSlug, {
-        status,
-        runId,
-        limit: n != null && Number.isFinite(n) ? n : undefined,
-      }),
+    const num = (v?: string) => {
+      const n = v ? Number(v) : undefined;
+      return n != null && Number.isFinite(n) ? n : undefined;
     };
+    return this.cs.list(projectSlug, { status, runId, limit: num(limit), page: num(page) });
   }
 
   @Get('changesets/:csId')

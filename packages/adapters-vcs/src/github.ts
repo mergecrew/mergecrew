@@ -544,13 +544,16 @@ export class GitHubProvider implements VcsProvider {
   // ─── PR snapshots for the changeset pages ───────────────────────────────
 
   /**
-   * State, size and (optionally) CI for several PRs, one GraphQL request
-   * per 100 PRs. The single batch PR lookup: the changeset pages use the
-   * full snapshot, list views (#958) only `pullRequestStateOf(snapshot)`.
-   * Missing PRs are left out of the map. CI needs `checks: read`; if the
-   * App doesn't hold it, the token mint fails and we retry without CI,
-   * so `ci` comes back null instead of the whole call failing. Pass
-   * `withChecks: false` to skip CI (a lighter query, read-only token).
+   * State, size and (optionally) CI for several PRs. The single batch PR
+   * lookup: the changeset pages use the full snapshot, list views (#958)
+   * only `pullRequestStateOf(snapshot)`. PRs are split into batches of at
+   * most {@link PR_SNAPSHOT_BATCH} (one GraphQL request each) that run in
+   * parallel and share one token per permission set. Missing PRs are left
+   * out of the map; any batch failing fails the call. CI needs
+   * `checks: read`; if the App doesn't hold it, the token mint fails and
+   * we retry without CI, so `ci` comes back null instead of the whole
+   * call failing. Pass `withChecks: false` to skip CI (a lighter query,
+   * read-only token).
    */
   async getPullRequestSnapshots(
     repo: ConnectedRepoRef,
@@ -561,10 +564,20 @@ export class GitHubProvider implements VcsProvider {
     const out = new Map<number, PullRequestSnapshot>();
     if (numbers.length === 0) return out;
     const { owner, name } = parseRepo(repo.repoFullName);
-    for (let i = 0; i < numbers.length; i += PR_SNAPSHOT_BATCH) {
-      const batch = numbers.slice(i, i + PR_SNAPSHOT_BATCH);
+    // One token per permission set for the whole call. A failed `checks`
+    // mint is shared too, so every batch falls back after one attempt.
+    const kits = new Map<boolean, Promise<Octokit>>();
+    const kitFor = (withChecks: boolean): Promise<Octokit> => {
+      let kit = kits.get(withChecks);
+      if (!kit) {
+        kit = this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+        kits.set(withChecks, kit);
+      }
+      return kit;
+    };
+    const fetchBatch = async (batch: number[]) => {
       const run = async (withChecks: boolean) => {
-        const kit = await this.kit(repo, withChecks ? PERMS.readChecks : PERMS.read);
+        const kit = await kitFor(withChecks);
         const fields = prSnapshotFields(withChecks);
         const aliases = batch.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join('\n');
         return graphqlPartial(kit, `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases} } }`, { owner, name });
@@ -576,7 +589,8 @@ export class GitHubProvider implements VcsProvider {
         const node = repoNode[`pr${n}`];
         if (node) out.set(n, toSnapshot(node, withChecks));
       }
-    }
+    };
+    await mapWithConcurrency(snapshotBatches(numbers), PR_SNAPSHOT_CONCURRENCY, fetchBatch);
     return out;
   }
 
@@ -910,8 +924,40 @@ function scopeFor(
   return { repoId: repo.repoId, repoFullName: repo.repoFullName, permissions };
 }
 
-/** PRs per GraphQL request in getPullRequestSnapshots. */
-const PR_SNAPSHOT_BATCH = 100;
+/**
+ * Most PRs per GraphQL request in getPullRequestSnapshots. Each PR with CI
+ * pulls up to 20 check suites of 30 runs, so smaller requests answer
+ * faster and can run side by side.
+ */
+export const PR_SNAPSHOT_BATCH = 25;
+/** GraphQL requests getPullRequestSnapshots keeps in flight at once. */
+const PR_SNAPSHOT_CONCURRENCY = 4;
+
+/** PR numbers split into the fewest batches of at most PR_SNAPSHOT_BATCH, evenly sized. */
+export function snapshotBatches(numbers: number[]): number[][] {
+  if (numbers.length === 0) return [];
+  const count = Math.ceil(numbers.length / PR_SNAPSHOT_BATCH);
+  const size = Math.ceil(numbers.length / count);
+  const out: number[][] = [];
+  for (let i = 0; i < numbers.length; i += size) out.push(numbers.slice(i, i + size));
+  return out;
+}
+
+/** Runs `fn` over `items`, at most `limit` at a time. Rejects on the first failure. */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++]!;
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 

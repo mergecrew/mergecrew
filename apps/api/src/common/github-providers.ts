@@ -26,3 +26,38 @@ export function githubProviderForOrg(
 ): GitHubProvider {
   return createBoundGitHubProvider({ ...creds, authorizeInstallation: installationAuthorizer(prisma, organizationId) });
 }
+
+const SHARED_PROVIDERS_MAX = 1_000;
+const sharedProviders = new WeakMap<object, Map<string, GitHubProvider>>();
+
+/**
+ * Like {@link githubProviderForOrg}, but one provider per org is kept and
+ * reused, so the GitHub App auth's installation-token cache survives
+ * across requests instead of minting a token on every page load. The
+ * org binding check still runs before every token use.
+ *
+ * For the API's own short-lived reads (PR state on the changeset and run
+ * pages). A cached token can be close to expiry, so never hand one to
+ * another process (the runner): use `githubProviderForOrg` there.
+ */
+export function sharedGithubProviderForOrg(
+  prisma: Pick<PrismaService, 'withTenant'>,
+  organizationId: string,
+  creds: GitHubAppCreds,
+): GitHubProvider {
+  let byOrg = sharedProviders.get(prisma);
+  if (!byOrg) {
+    byOrg = new Map();
+    sharedProviders.set(prisma, byOrg);
+  }
+  // App credentials come from the environment, so they only change on a
+  // restart; the App id and host are enough to tell them apart.
+  const key = `${organizationId}\u0000${creds.appId}\u0000${creds.baseUrl ?? ''}`;
+  let provider = byOrg.get(key);
+  if (!provider) {
+    if (byOrg.size >= SHARED_PROVIDERS_MAX) byOrg.clear();
+    provider = githubProviderForOrg(prisma, organizationId, creds);
+    byOrg.set(key, provider);
+  }
+  return provider;
+}
