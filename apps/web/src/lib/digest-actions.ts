@@ -12,6 +12,15 @@ export interface DigestActionRow {
   droppedAt?: string | Date | null;
 }
 
+/**
+ * Does the project ship through mergecrew's promote flow? With the
+ * promotion strategy unset (`deferred`, or no digest at all) there is no
+ * Ready to promote section, so Promote and Defer have nothing to act on.
+ */
+export function promotionConfigured(strategyKind: string | null | undefined): boolean {
+  return (strategyKind ?? 'deferred') !== 'deferred';
+}
+
 /** Listed under Ready to promote: same filter as the API's promote digest. */
 export function inReadyToPromote(cs: DigestActionRow): boolean {
   return (

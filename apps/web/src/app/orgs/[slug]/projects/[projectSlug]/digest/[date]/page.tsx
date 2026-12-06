@@ -3,7 +3,7 @@ import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Chip, Button, LinkButton, PageHead } from '@/components/ui';
 import { safeVcsUrl } from '@/lib/pr-links';
-import { canRollBack, inReadyToPromote } from '@/lib/digest-actions';
+import { canRollBack, inReadyToPromote, promotionConfigured } from '@/lib/digest-actions';
 import { RollbackButton } from '../../changesets/[csId]/rollback-button';
 
 export default async function DigestPage({
@@ -18,6 +18,14 @@ export default async function DigestPage({
     { session },
   );
   const isAdmin = await hasRole(slug, session, 'admin');
+  // Promote and Defer act on Ready to promote, which exists only when the
+  // project ships through mergecrew's promote flow (same check as the
+  // project page).
+  const promoteDigest = await api<{ strategy: { kind: string } | null }>(
+    `/v1/orgs/${slug}/projects/${projectSlug}/promote-digest`,
+    { session },
+  ).catch(() => null);
+  const promotes = promotionConfigured(promoteDigest?.strategy?.kind);
 
   return (
     <main className="mx-auto max-w-[1080px] px-4 py-5 sm:px-9 sm:py-7">
@@ -36,7 +44,7 @@ export default async function DigestPage({
         }
       />
 
-      {digest.items.length > 0 && (
+      {digest.items.length > 0 && promotes && (
         <p className="mb-3 text-[12.5px] text-muted">
           Promote takes you to Ready to promote on the project page, where Build release ships
           changes. Roll back opens a revert pull request for a shipped change. Defer only records
@@ -53,7 +61,13 @@ export default async function DigestPage({
       <ul className="space-y-3 m-0 list-none p-0">
         {digest.items.map((cs) => (
           <li key={cs.id} id={`changeset-${cs.id}`}>
-            <ChangesetCard cs={cs} orgSlug={slug} projectSlug={projectSlug} isAdmin={isAdmin} />
+            <ChangesetCard
+              cs={cs}
+              orgSlug={slug}
+              projectSlug={projectSlug}
+              isAdmin={isAdmin}
+              promotes={promotes}
+            />
           </li>
         ))}
       </ul>
@@ -66,11 +80,13 @@ function ChangesetCard({
   orgSlug,
   projectSlug,
   isAdmin,
+  promotes,
 }: {
   cs: any;
   orgSlug: string;
   projectSlug: string;
   isAdmin: boolean;
+  promotes: boolean;
 }) {
   return (
     <Card className="p-5">
@@ -105,7 +121,7 @@ function ChangesetCard({
         </div>
         <div className="flex shrink-0 flex-col gap-2">
           {/* Shipping happens only through Build release, so Promote links there. */}
-          {inReadyToPromote(cs) && (
+          {promotes && inReadyToPromote(cs) && (
             <LinkButton
               href={`/orgs/${orgSlug}/projects/${projectSlug}#ready-to-promote`}
               variant="energy"
@@ -118,14 +134,16 @@ function ChangesetCard({
           {isAdmin && canRollBack(cs) && (
             <RollbackButton slug={orgSlug} projectSlug={projectSlug} csId={cs.id} />
           )}
-          <DecisionForm
-            orgSlug={orgSlug}
-            projectSlug={projectSlug}
-            csId={cs.id}
-            kind="defer"
-            label="Defer"
-            title="Records that you'd hold this change. Its status doesn't change and it stays in Ready to promote."
-          />
+          {promotes && (
+            <DecisionForm
+              orgSlug={orgSlug}
+              projectSlug={projectSlug}
+              csId={cs.id}
+              kind="defer"
+              label="Defer"
+              title="Records that you'd hold this change. Its status doesn't change and it stays in Ready to promote."
+            />
+          )}
         </div>
       </div>
     </Card>
