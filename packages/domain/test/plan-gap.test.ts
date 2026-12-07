@@ -3,6 +3,7 @@ import {
   isPlanGapOutput,
   withPlannerPlanGap,
   PLANNER_PLAN_GAP_INSTRUCTION,
+  PLANNER_PINNED_TESTS_INSTRUCTION,
 } from '../src/plan-gap.js';
 
 describe('isPlanGapOutput', () => {
@@ -24,15 +25,20 @@ describe('isPlanGapOutput', () => {
 });
 
 describe('withPlannerPlanGap', () => {
-  it('adds the PLAN_GAP way out to a planner prompt that lacks it', () => {
+  it('adds the PLAN_GAP way out and the pinned-tests rule to a planner prompt', () => {
     expect(withPlannerPlanGap('You are the Planner.')).toBe(
-      `You are the Planner.\n\n${PLANNER_PLAN_GAP_INSTRUCTION}`,
+      `You are the Planner.\n\n${PLANNER_PLAN_GAP_INSTRUCTION}\n\n${PLANNER_PINNED_TESTS_INSTRUCTION}`,
     );
   });
 
-  it('leaves a prompt that already mentions PLAN_GAP alone', () => {
+  it('adds only the pinned-tests rule when the prompt already mentions PLAN_GAP', () => {
     expect(withPlannerPlanGap('Answer PLAN_GAP: when blocked.')).toBe(
-      'Answer PLAN_GAP: when blocked.',
+      `Answer PLAN_GAP: when blocked.\n\n${PLANNER_PINNED_TESTS_INSTRUCTION}`,
     );
+  });
+
+  it('adds nothing twice', () => {
+    const once = withPlannerPlanGap('You are the Planner.');
+    expect(withPlannerPlanGap(once)).toBe(once);
   });
 });
