@@ -22,6 +22,7 @@ import {
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
   BACKLOG_MODE,
+  BRANCH_UPDATE_MAX_ATTEMPTS,
   PLANNING_AGENT_KINDS,
   RUN_BUDGET_EXHAUSTED,
   effectiveOrgConcurrencyCap,
@@ -33,6 +34,14 @@ import {
   isPlanGapOutput,
   planGapText,
   STEP_JOB_RETENTION,
+  branchUpdateHandsBack,
+  branchUpdateOf,
+  branchUpdateOutcomeOf,
+  branchUpdateResultOf,
+  branchUpdateReviewChain,
+  nextBranchUpdateStep,
+  workflowReviewerRefs,
+  type BranchUpdateGaveUpReason,
   STEP_QUEUE_EVENTS_MAX_LEN,
   newRunIdForDate,
   nextSpecialistReviewer,
@@ -83,6 +92,10 @@ import { handlePullRequestWebhook } from './approval-pr-sync.js';
 import { telemetry } from './telemetry.js';
 import { effectiveRunnerKind } from './runner-trust.js';
 import { TERMINAL_STATUSES, runOutcome, workflowOutcome } from './run-outcome.js';
+import { handBackBranchUpdate, type StartBranchUpdate } from './branch-update.js';
+
+/** graphNodeKey of every step of a branch update run (routed by dispatchBranchUpdateNext). */
+const BRANCH_UPDATE_NODE = 'branch_update';
 
 /**
  * The definition for an agent ref, resolved the way the runner does:
@@ -1084,6 +1097,17 @@ export class Orchestrator {
       }),
     );
     if (!step?.graphNodeKey) return false;
+    // A branch update run routes its own steps (Coder → reviewers).
+    if (step.graphNodeKey === BRANCH_UPDATE_NODE) {
+      return this.dispatchBranchUpdateNext(
+        organizationId,
+        projectId,
+        runId,
+        workflowRunId,
+        stepId,
+        step,
+      );
+    }
     // Plan-only run: the plan (or spec) is done; nothing after it runs.
     if (isPlanningKind(step.agentKind) && (await this.isPlanOnly(organizationId, runId))) return false;
     // Backlog mode: the Planner / PM filed issues instead of planning
@@ -1458,7 +1482,14 @@ export class Orchestrator {
         );
         await this.orgCapWaitQueue.add(
           'agent-step',
-          { organizationId, projectId, runId, workflowRunId, agentRef },
+          {
+            organizationId,
+            projectId,
+            runId,
+            workflowRunId,
+            agentRef,
+            ...(opts?.graphNodeKey ? { graphNodeKey: opts.graphNodeKey } : {}),
+          },
           { delay: delayMs, removeOnComplete: 1000, removeOnFail: 1000 },
         );
         return;
@@ -1499,6 +1530,8 @@ export class Orchestrator {
     runId: string;
     workflowRunId: string;
     agentRef: string;
+    /** The graph node the deferred step belongs to, so the chain still routes. */
+    graphNodeKey?: string;
   }): Promise<void> {
     const lc = await withTenant(data.organizationId, (tx) =>
       tx.lifecycle.findFirst({ where: { projectId: data.projectId }, orderBy: { version: 'desc' } }),
@@ -1511,6 +1544,7 @@ export class Orchestrator {
       data.workflowRunId,
       data.agentRef,
       cfg,
+      data.graphNodeKey ? { graphNodeKey: data.graphNodeKey } : undefined,
     );
   }
 
@@ -1726,6 +1760,390 @@ export class Orchestrator {
     }
   }
 
+  // ─── Branch updates ─────────────────────────────────────────────────────
+
+  /**
+   * Start a branch update run for an open pull request that conflicts
+   * with its base (picked by the auto-merge pass, branch-update.ts). A
+   * run of its own, with no task: its Coder merges the base into the PR
+   * branch and pushes only when the checks pass; then the reviewers of
+   * the PR's workflow review the new head. Not started while runs are
+   * paused, the org reached its spend limit, or another update of the
+   * same changeset is going. Returns the run id, or null.
+   */
+  async startBranchUpdate(req: StartBranchUpdate): Promise<string | null> {
+    const { organizationId, projectId } = req;
+    const log = this.deps.logger;
+    const project = await withTenant(organizationId, (tx) =>
+      tx.project.findUnique({
+        where: { id: projectId },
+        select: {
+          graphProfile: true,
+          graphYaml: true,
+          runsPausedAt: true,
+          organization: { select: { runsPausedAt: true } },
+        },
+      }),
+    );
+    if (!project || project.runsPausedAt || project.organization.runsPausedAt) return null;
+    const spendLimit = await withTenant(organizationId, (tx) =>
+      orgSpendLimitStatus(tx, organizationId),
+    );
+    if (spendLimit.reached) {
+      log.info(
+        { projectId, prNumber: req.prNumber },
+        'branch update: not started, org spend limit reached',
+      );
+      return null;
+    }
+    const lc = await withTenant(organizationId, (tx) =>
+      tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
+    );
+    if (!lc) return null;
+    const cfg = lc.parsed as MergecrewConfig;
+    const going = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.count({
+        where: {
+          projectId,
+          status: { in: ['pending', 'running', 'paused_rate_limit', 'paused_gate'] },
+          metadata: { path: ['branchUpdate', 'changesetId'], equals: req.changesetId },
+        },
+      }),
+    );
+    if (going > 0) return null;
+    const source = req.sourceWorkflowRunId
+      ? await withTenant(organizationId, (tx) =>
+          tx.workflowRun.findUnique({
+            where: { id: req.sourceWorkflowRunId! },
+            select: { workflowId: true },
+          }),
+        )
+      : null;
+    const workflows = cfg.lifecycle?.workflows ?? [];
+    const workflowId =
+      source && workflows.some((w) => w.id === source.workflowId)
+        ? source.workflowId
+        : workflows[0]?.id;
+    if (!workflowId) return null;
+    const graph = this.resolveProjectGraph(project, cfg, { runId: '', workflowRunId: '' });
+    const { coder } = this.branchUpdateAgents(cfg, graph, workflowId);
+
+    const now = new Date();
+    const branchUpdate = {
+      changesetId: req.changesetId,
+      sourceRunId: req.sourceRunId,
+      prNumber: req.prNumber,
+      prUrl: req.prUrl,
+      branch: req.branch,
+      baseBranch: req.baseBranch,
+      previousHeadSha: req.previousHeadSha,
+      workflowId,
+      attempt: req.attempt,
+      why: req.why,
+    };
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.create({
+        data: {
+          organizationId,
+          projectId,
+          lifecycleId: lc.id,
+          scheduledAt: now,
+          startedAt: now,
+          status: 'running',
+          metadata: { manual: false, dryRun: false, branchUpdate } as any,
+          taskTitle: `Update pull request #${req.prNumber} with ${req.baseBranch}`,
+          taskGoal: `Merge ${req.baseBranch} into ${req.branch}, resolve the conflicts, run the checks and push when they pass.`,
+        },
+      }),
+    );
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: run.id,
+      type: 'RUN_STARTED',
+      actor: { kind: 'system' },
+      payload: {
+        manual: false,
+        lifecycleVersion: lc.version,
+        branchUpdate: { changesetId: req.changesetId, prNumber: req.prNumber },
+      },
+    });
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: run.id,
+      changesetId: req.changesetId,
+      type: 'BRANCH_UPDATE_STARTED',
+      actor: { kind: 'system' },
+      payload: {
+        prNumber: req.prNumber,
+        prUrl: req.prUrl,
+        branch: req.branch,
+        baseBranch: req.baseBranch,
+        previousHeadSha: req.previousHeadSha,
+        attempt: req.attempt,
+        why: req.why,
+      },
+    });
+    const wfr = await withTenant(organizationId, (tx) =>
+      tx.workflowRun.create({
+        data: { organizationId, dailyRunId: run.id, workflowId, status: 'running', startedAt: now },
+      }),
+    );
+    await this.deps.eventlog.emit({
+      organizationId,
+      projectId,
+      dailyRunId: run.id,
+      workflowRunId: wfr.id,
+      type: 'WORKFLOW_STARTED',
+      actor: { kind: 'system' },
+      payload: { workflowId, branchUpdate: true },
+    });
+    await this.dispatchAgentStep(organizationId, projectId, run.id, wfr.id, coder, cfg, {
+      graphNodeKey: BRANCH_UPDATE_NODE,
+    });
+    return run.id;
+  }
+
+  /**
+   * The agents of a branch update: the project's Coder (the graph's, else
+   * the workflow's, else the stock one) and the reviewers that review a
+   * normal round of the workflow, in order.
+   */
+  private branchUpdateAgents(
+    cfg: MergecrewConfig,
+    graph: GraphDefinition | null,
+    workflowId: string,
+  ): { coder: string; reviewers: string[] } {
+    const kindOf = (ref: string) => agentDefinitionFor(cfg, ref)?.kind;
+    const graphRefs = graph
+      ? Object.values(graph.graph.nodes).flatMap((n) => getNodeAgents(n))
+      : [];
+    const workflowRefs = cfg.lifecycle?.workflows?.find((w) => w.id === workflowId)?.agents ?? [];
+    const coder = [...graphRefs, ...workflowRefs].find((r) => kindOf(r) === CODER_KIND) ?? 'coder';
+    const reviewers = branchUpdateReviewChain({
+      workflowReviewers: workflowReviewerRefs(cfg, workflowId),
+      graphReviewers: graphRefs.filter((r) => kindOf(r) === REVIEWER_KIND),
+      fallback: 'reviewer',
+    });
+    return { coder, reviewers };
+  }
+
+  /**
+   * Next step of a branch update run (nextBranchUpdateStep): a pushed
+   * update goes to the reviewers one by one; changes requested loop back
+   * to the Coder under REVIEW_LOOP_CAP. When the run ends here, why is
+   * saved on the run for endBranchUpdate. Returns true when a step was
+   * queued.
+   */
+  private async dispatchBranchUpdateNext(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    workflowRunId: string,
+    stepId: string,
+    step: { agentKind: string; input: unknown; output: unknown },
+  ): Promise<boolean> {
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+    );
+    const req = branchUpdateOf(run?.metadata);
+    if (!req) return false;
+    const project = await withTenant(organizationId, (tx) =>
+      tx.project.findUnique({
+        where: { id: projectId },
+        select: { graphProfile: true, graphYaml: true },
+      }),
+    );
+    const lc = await withTenant(organizationId, (tx) =>
+      tx.lifecycle.findFirst({ where: { projectId }, orderBy: { version: 'desc' } }),
+    );
+    const cfg = (lc?.parsed ?? {}) as MergecrewConfig;
+    const graph = this.resolveProjectGraph(project, cfg, { runId, workflowRunId });
+    const workflowId = req.workflowId ?? cfg.lifecycle?.workflows?.[0]?.id ?? '';
+    const { coder, reviewers } = this.branchUpdateAgents(cfg, graph, workflowId);
+    const coderRounds = await withTenant(organizationId, (tx) =>
+      tx.agentStep.count({
+        where: {
+          workflowRunId,
+          agentKind: CODER_KIND,
+          status: { in: ['done', 'failed', 'cancelled'] },
+        },
+      }),
+    );
+    const next = nextBranchUpdateStep({
+      step: {
+        kind: step.agentKind,
+        ref: (step.input as { agentRef?: string } | null)?.agentRef ?? '',
+        output: step.output,
+      },
+      coderRef: coder,
+      chain: reviewers,
+      coderRounds,
+      loopCap: Number(process.env.REVIEW_LOOP_CAP ?? 3),
+    });
+    if (next.kind === 'dispatch') {
+      await this.dispatchAgentStep(organizationId, projectId, runId, workflowRunId, next.ref, cfg, {
+        graphNodeKey: BRANCH_UPDATE_NODE,
+      });
+      return true;
+    }
+    if (next.reason === 'plan_gap') {
+      const text = branchUpdateResultOf(step.output)?.text ?? planGapText(step.output) ?? '';
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: runId,
+        workflowRunId,
+        agentStepId: stepId,
+        changesetId: req.changesetId,
+        type: 'PLAN_GAP_REPORTED',
+        actor: { kind: 'system' },
+        payload: {
+          agentKind: step.agentKind,
+          text: text.slice(0, PLAN_GAP_EVENT_TEXT_MAX),
+          branchUpdate: true,
+        },
+      });
+    }
+    const meta = (run?.metadata ?? {}) as Record<string, unknown>;
+    await withTenant(organizationId, (tx) =>
+      tx.dailyRun.update({
+        where: { id: runId },
+        data: {
+          metadata: {
+            ...meta,
+            branchUpdate: {
+              ...(meta.branchUpdate as Record<string, unknown>),
+              endReason: next.reason,
+            },
+          } as any,
+        },
+      }),
+    );
+    return false;
+  }
+
+  /**
+   * A branch update run ended: work out how (pushed, approved, or why it
+   * gave up), save it on the run, emit BRANCH_UPDATE_GAVE_UP when it
+   * didn't reach an approved head, and hand the PR back to its owner on
+   * its issue when mergecrew stops retrying it (branchUpdateHandsBack).
+   * Runs once per run.
+   */
+  private async endBranchUpdate(
+    organizationId: string,
+    projectId: string,
+    runId: string,
+    status: string,
+  ): Promise<void> {
+    try {
+      const run = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({ where: { id: runId }, select: { metadata: true } }),
+      );
+      const req = branchUpdateOf(run?.metadata);
+      if (!req || branchUpdateOutcomeOf(run?.metadata)) return;
+      const meta = (run?.metadata ?? {}) as Record<string, unknown>;
+      const stored = meta.branchUpdate as Record<string, unknown>;
+      const endReason =
+        'endReason' in stored
+          ? ((stored.endReason as BranchUpdateGaveUpReason | null) ?? null)
+          : undefined;
+      const coderSteps = await withTenant(organizationId, (tx) =>
+        tx.agentStep.findMany({
+          where: { workflowRun: { dailyRunId: runId }, agentKind: CODER_KIND },
+          orderBy: { finishedAt: 'asc' },
+          select: { output: true },
+        }),
+      );
+      const results = coderSteps
+        .map((s) => branchUpdateResultOf(s.output))
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      const pushedResults = results.filter((r) => r.pushed);
+      const pushed = pushedResults.length > 0;
+      const last = results[results.length - 1];
+      const reason: BranchUpdateGaveUpReason | null =
+        status !== 'done'
+          ? (endReason ?? 'step_failed')
+          : endReason !== undefined
+            ? endReason
+            : pushed
+              ? null
+              : (last?.reason ?? 'nothing_to_push');
+      const attemptsOnHead = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.count({
+          where: {
+            projectId,
+            AND: [
+              { metadata: { path: ['branchUpdate', 'changesetId'], equals: req.changesetId } },
+              {
+                metadata: {
+                  path: ['branchUpdate', 'previousHeadSha'],
+                  equals: req.previousHeadSha,
+                },
+              },
+            ],
+          },
+        }),
+      );
+      const handedBack = branchUpdateHandsBack(reason, attemptsOnHead, BRANCH_UPDATE_MAX_ATTEMPTS);
+      const outcome = {
+        pushed,
+        headSha: pushedResults[pushedResults.length - 1]?.headSha ?? null,
+        gaveUpReason: reason,
+        handedBack,
+      };
+      await withTenant(organizationId, (tx) =>
+        tx.dailyRun.update({
+          where: { id: runId },
+          data: { metadata: { ...meta, branchUpdate: { ...stored, outcome } } as any },
+        }),
+      );
+      if (!reason) return;
+      await this.deps.eventlog.emit({
+        organizationId,
+        projectId,
+        dailyRunId: runId,
+        changesetId: req.changesetId,
+        type: 'BRANCH_UPDATE_GAVE_UP',
+        actor: { kind: 'system' },
+        payload: {
+          prNumber: req.prNumber,
+          reason,
+          pushed,
+          attempt: req.attempt,
+          attemptsOnHead,
+          maxAttempts: BRANCH_UPDATE_MAX_ATTEMPTS,
+          handedBack,
+        },
+      });
+      this.deps.logger.info(
+        { runId, prNumber: req.prNumber, reason, attemptsOnHead, handedBack },
+        'branch update: gave up',
+      );
+      if (!handedBack) return;
+      await handBackBranchUpdate(
+        {
+          organizationId,
+          projectId,
+          sourceRunId: req.sourceRunId,
+          updateRunId: runId,
+          prNumber: req.prNumber,
+          baseBranch: req.baseBranch,
+          reason,
+          attempts: attemptsOnHead,
+          text: reason === 'plan_gap' ? (last?.text ?? null) : null,
+        },
+        { logger: this.deps.logger },
+      );
+    } catch (err) {
+      this.deps.logger.warn(
+        { runId, err: (err as Error)?.message ?? err },
+        'branch update: could not record how it ended',
+      );
+    }
+  }
+
   // ─── 4. Workflow advance ────────────────────────────────────────────────
 
   private async maybeAdvanceWorkflow(
@@ -1790,11 +2208,13 @@ export class Orchestrator {
     // A cancelled run doesn't start downstream workflows: the dispatcher
     // would skip every step and leave the new workflow run open forever.
     const run = await withTenant(organizationId, (tx) =>
-      tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true, metadata: true } }),
     );
     const wf = cfg.lifecycle?.workflows?.find((w) => w.id === wfr.workflowId);
     const stop =
       run?.status === 'cancelled' ||
+      // A branch update borrows its PR's workflow for the reviewers only.
+      branchUpdateOf(run?.metadata) !== null ||
       outcome.status === 'cancelled' ||
       (await this.planOnlyPlanned(organizationId, runId)) ||
       (await this.wroteBacklog(organizationId, runId));
@@ -1978,6 +2398,12 @@ export class Orchestrator {
       });
       void telemetry.emit(organizationId, 'run.completed', { status });
     }
+    if (branchUpdateOf(run.metadata)) {
+      const ended = await withTenant(organizationId, (tx) =>
+        tx.dailyRun.findUnique({ where: { id: runId }, select: { status: true } }),
+      );
+      await this.endBranchUpdate(organizationId, projectId, runId, ended?.status ?? run.status);
+    }
     // Run-terminal workspace cleanup. The runner's `runner.workspace-cleanup`
     // worker rms /<workspaceRoot>/<runId>/ best-effort. For a run the
     // cancel path already ended this is a second, later enqueue: its
@@ -2059,6 +2485,7 @@ export class Orchestrator {
       payload: { reason: kind, detail: reason },
     });
     this.deps.logger.info({ runId, stepId, reason }, 'run stopped: whole-run budget or org spend limit reached');
+    await this.endBranchUpdate(organizationId, projectId, runId, 'failed');
     await this.workspaceCleanupQueue
       .add('cleanup', { runId }, { removeOnComplete: 1000, removeOnFail: 1000 })
       .catch((err) =>

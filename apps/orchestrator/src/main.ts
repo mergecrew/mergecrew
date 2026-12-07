@@ -79,7 +79,12 @@ const issuesWorker = new Worker(
     if (job.name === 'reconcile') return runReconcileJob(job.data, { logger, redis: conn });
     if (job.name === APPROVAL_PR_SYNC_JOB) return runApprovalPrSyncJob(job.data, { logger });
     if (job.name === AUTO_MERGE_JOB) {
-      return runAutoMergeJob(job.data, { logger, emit: (e) => eventlog.emit(e) });
+      return runAutoMergeJob(job.data, {
+        logger,
+        emit: (e) => eventlog.emit(e),
+        // Open PRs that conflict with their base get a branch update run.
+        startBranchUpdate: (req) => orchestrator.startBranchUpdate(req),
+      });
     }
     if (job.name === 'run-comments') {
       return syncRunIssueComments(job.data, { logger, cancelRun: (a) => orchestrator.cancelRunForReason(a) });

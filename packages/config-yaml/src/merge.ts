@@ -13,7 +13,7 @@ import { defaultConfig } from './default.js';
  *   - agents: union by ref-key, project entry replaces base entry
  *   - skills: union by skill-name, project entry replaces base entry
  *   - human_gates: project value replaces base value when present
- *   - runner, build, budgetProfiles: project-only blocks, carried over
+ *   - runner, build, budgetProfiles, autoMerge: project-only blocks, carried over
  *     as-is. The default lifecycle's own budgetProfiles (the $10 run cap
  *     new projects start with) are never added to a project's config.
  *
@@ -39,5 +39,6 @@ export function mergeWithDefault(project: MergecrewConfig): MergecrewConfig {
     ...(project.runner ? { runner: project.runner } : {}),
     ...(project.build ? { build: project.build } : {}),
     ...(project.budgetProfiles ? { budgetProfiles: project.budgetProfiles } : {}),
+    ...(project.autoMerge ? { autoMerge: project.autoMerge } : {}),
   };
 }

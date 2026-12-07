@@ -471,6 +471,37 @@ describe('buildRunStory', () => {
     expect(story).toMatchObject({ statusLabel: 'Stopped early', tone: 'negative' });
   });
 
+  it('tells how a branch update went', () => {
+    const input = reviewedRun();
+    input.changesets = [];
+    const started = {
+      type: 'BRANCH_UPDATE_STARTED',
+      occurredAt: '',
+      payload: { prNumber: 12, prUrl: 'https://github.com/acme/shop/pull/12', baseBranch: 'main' },
+    };
+    input.events = [
+      started,
+      { type: 'BRANCH_UPDATE_PUSHED', occurredAt: '', payload: { prNumber: 12 } },
+    ];
+    const story = buildRunStory(input, now);
+    expect(story.outcome).toBe(
+      'Merged main into pull request #12 and the reviewer approved the update.',
+    );
+    expect(story.prs.map((p) => p.label)).toEqual(['PR #12']);
+
+    input.events = [
+      started,
+      {
+        type: 'BRANCH_UPDATE_GAVE_UP',
+        occurredAt: '',
+        payload: { reason: 'plan_gap', handedBack: true },
+      },
+    ];
+    expect(buildRunStory(input, now).outcome).toBe(
+      'Could not update pull request #12 with main: the Coder could not resolve the conflicts without guessing. The owner was asked to update it.',
+    );
+  });
+
   it('never links to unsafe PR or issue URLs', () => {
     const input = reviewedRun();
     input.changesets = [

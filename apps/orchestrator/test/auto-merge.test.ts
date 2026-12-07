@@ -17,6 +17,8 @@ import {
   type AutoMergeTarget,
   type AutoMergeVcs,
 } from '../src/auto-merge.js';
+import type { StartBranchUpdate } from '../src/branch-update.js';
+import type { BranchUpdateAttempt } from '@mergecrew/domain';
 
 const logger = pino({ level: 'silent' });
 const JOB = { organizationId: 'org-1', projectId: 'proj-1' };
@@ -278,5 +280,189 @@ describe('runAutoMergeJob', () => {
     expect(await runAutoMergeJob(JOB, deps(store([candidate(1)]), null).deps)).toBeNull();
     expect(await runAutoMergeJob({}, deps(store([candidate(1)]), gh.vcs).deps)).toBeNull();
     expect(gh.merges).toEqual([]);
+  });
+});
+
+describe('runAutoMergeJob: branch updates', () => {
+  const BOT = 'mergecrew@org-1.mergecrew.dev';
+  const conflicting = (n: number, over: Partial<PullRequestSnapshot> = {}) =>
+    snapshot(n, { mergeable: 'conflicting', headAuthorEmail: BOT, ...over }, null);
+
+  function updateStore(
+    candidates: AutoMergeCandidate[],
+    attempts: Record<string, BranchUpdateAttempt[]> = {},
+    t: AutoMergeTarget = target,
+  ): AutoMergeStore {
+    return {
+      ...store(candidates, t),
+      async listBranchUpdates(_t, ids) {
+        return new Map(ids.filter((id) => attempts[id]).map((id) => [id, attempts[id]!]));
+      },
+    };
+  }
+
+  function withStarts(s: AutoMergeStore, vcs: AutoMergeVcs) {
+    const started: StartBranchUpdate[] = [];
+    const d = deps(s, vcs);
+    return {
+      started,
+      deps: {
+        ...d.deps,
+        startBranchUpdate: async (req: StartBranchUpdate) => {
+          started.push(req);
+          return `update-${req.prNumber}`;
+        },
+      },
+    };
+  }
+
+  it('starts a branch update for an approved PR that conflicts with its base', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(5)] });
+    const d = withStarts(updateStore([candidate(5, { workflowRunId: 'wfr-5' })]), gh.vcs);
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(gh.merges).toEqual([]);
+    expect(r?.updates).toEqual([{ changesetId: 'cs-5', prNumber: 5, runId: 'update-5' }]);
+    expect(d.started).toEqual([
+      {
+        organizationId: 'org-1',
+        projectId: 'proj-1',
+        changesetId: 'cs-5',
+        sourceRunId: 'run-5',
+        sourceWorkflowRunId: 'wfr-5',
+        prNumber: 5,
+        prUrl: 'https://github.com/acme/widgets/pull/5',
+        branch: 'mergecrew/run-5',
+        baseBranch: 'main',
+        previousHeadSha: 'sha-5',
+        attempt: 1,
+        why: 'conflicting',
+      },
+    ]);
+  });
+
+  it('leaves clean PRs alone and still merges them', async () => {
+    const gh = fakeVcs({
+      snapshots: [snapshot(6, { mergeable: 'mergeable', headAuthorEmail: BOT })],
+    });
+    const d = withStarts(updateStore([candidate(6)]), gh.vcs);
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(r?.merged?.prNumber).toBe(6);
+    expect(d.started).toEqual([]);
+  });
+
+  it('skips a branch a person pushed to', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(7, { headAuthorEmail: 'dev@example.com' })] });
+    const d = withStarts(updateStore([candidate(7)]), gh.vcs);
+    await runAutoMergeJob(JOB, d.deps);
+    expect(d.started).toEqual([]);
+  });
+
+  it('gives up after the attempts on the same head, one update at a time', async () => {
+    const failed: BranchUpdateAttempt = {
+      previousHeadSha: 'sha-8',
+      status: 'failed',
+      handedBack: false,
+    };
+    const gh = fakeVcs({ snapshots: [conflicting(8), conflicting(9)] });
+    const d = withStarts(
+      updateStore([candidate(8), candidate(9)], {
+        'cs-8': [failed, failed, failed],
+        'cs-9': [{ previousHeadSha: 'old', status: 'running', handedBack: false }],
+      }),
+      gh.vcs,
+    );
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(d.started).toEqual([]);
+    expect(r?.updates).toEqual([]);
+  });
+
+  it('retries a head with attempts left, numbering the attempt', async () => {
+    const failed: BranchUpdateAttempt = {
+      previousHeadSha: 'sha-8',
+      status: 'failed',
+      handedBack: false,
+    };
+    const gh = fakeVcs({ snapshots: [conflicting(8)] });
+    const d = withStarts(updateStore([candidate(8)], { 'cs-8': [failed] }), gh.vcs);
+    await runAutoMergeJob(JOB, d.deps);
+    expect(d.started.map((s) => s.attempt)).toEqual([2]);
+  });
+
+  it('starts at most one update per pass, oldest PR first', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(1), conflicting(2)] });
+    const d = withStarts(updateStore([candidate(1), candidate(2)]), gh.vcs);
+    await runAutoMergeJob(JOB, d.deps);
+    expect(d.started.map((s) => s.prNumber)).toEqual([1]);
+  });
+
+  it('does not update unreviewed PRs or ones from unfinished runs', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(1), conflicting(2)] });
+    const d = withStarts(
+      updateStore([candidate(1, { reviewApproved: false }), candidate(2, { runDone: false })]),
+      gh.vcs,
+    );
+    await runAutoMergeJob(JOB, d.deps);
+    expect(d.started).toEqual([]);
+  });
+
+  it('in `behind` mode reads the merge state of PRs that are otherwise clean', async () => {
+    const gh = fakeVcs({
+      snapshots: [snapshot(3, { mergeable: 'mergeable', headAuthorEmail: BOT }, 'pending')],
+    });
+    const states: number[] = [];
+    gh.vcs.getPullRequestMergeState = async (_repo, n) => {
+      states.push(n);
+      return 'behind';
+    };
+    const d = withStarts(
+      updateStore([candidate(3)], {}, { ...target, updateBranches: 'behind' }),
+      gh.vcs,
+    );
+    await runAutoMergeJob(JOB, d.deps);
+    expect(states).toEqual([3]);
+    expect(d.started.map((s) => s.why)).toEqual(['behind']);
+
+    // The default mode never asks.
+    states.length = 0;
+    const d2 = withStarts(updateStore([candidate(3)]), gh.vcs);
+    await runAutoMergeJob(JOB, d2.deps);
+    expect(states).toEqual([]);
+    expect(d2.started).toEqual([]);
+  });
+
+  it('does nothing in `off` mode', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(5)] });
+    const d = withStarts(
+      updateStore([candidate(5)], {}, { ...target, updateBranches: 'off' }),
+      gh.vcs,
+    );
+    await runAutoMergeJob(JOB, d.deps);
+    expect(d.started).toEqual([]);
+  });
+
+  it('still refuses to merge an updated head the reviewers have not approved', async () => {
+    // The update pushed sha-new; the approval is for the old head.
+    const gh = fakeVcs({
+      snapshots: [
+        snapshot(4, { headSha: 'sha-new', mergeable: 'mergeable', headAuthorEmail: BOT }),
+      ],
+    });
+    const d = withStarts(updateStore([candidate(4, { reviewedSha: 'sha-old' })]), gh.vcs);
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(r?.merged).toBeNull();
+    expect(gh.merges).toEqual([]);
+    expect(d.started).toEqual([]);
+  });
+
+  it('a failing start does not fail the pass', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(5)] });
+    const d = deps(updateStore([candidate(5)]), gh.vcs);
+    const r = await runAutoMergeJob(JOB, {
+      ...d.deps,
+      startBranchUpdate: async () => {
+        throw new Error('db down');
+      },
+    });
+    expect(r).toMatchObject({ checked: 1, merged: null });
   });
 });

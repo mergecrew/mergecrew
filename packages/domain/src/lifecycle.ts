@@ -357,6 +357,14 @@ const MergecrewConfigShape = z.object({
   runner: RunnerConfig.optional(),
   build: BuildConfig.optional(),
   budgetProfiles: z.record(z.string(), BudgetProfile).optional(),
+  // Projects where mergecrew merges its own pull requests: when it
+  // updates an open PR with its base branch (see branch-update.ts).
+  autoMerge: z
+    .object({
+      updateBranches: z.enum(['conflicting', 'behind', 'off']).optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 /**

@@ -94,6 +94,26 @@ describe('getPullRequestSnapshots', () => {
     expect(out.get(6)).toMatchObject({ state: 'merged', mergedAt: '2026-01-02T00:00:00Z' });
   });
 
+  it('reads whether the PR merges cleanly and who authored its head', async () => {
+    const head = (email: string) => ({ nodes: [{ commit: { oid: 'sha7', author: { email } } }] });
+    kit.graphql.mockResolvedValue({
+      repository: {
+        pr7: prNode(7, { mergeable: 'CONFLICTING', commits: head('mergecrew@org.mergecrew.dev') }),
+        pr8: prNode(8, { mergeable: 'MERGEABLE' }),
+        pr9: prNode(9, { mergeable: 'UNKNOWN' }),
+      },
+    });
+    const out = await gh().getPullRequestSnapshots(repo, [7, 8, 9]);
+    expect(kit.graphql.mock.calls[0]![0]).toContain('mergeable');
+    expect(kit.graphql.mock.calls[0]![0]).toContain('author { email }');
+    expect(out.get(7)).toMatchObject({
+      mergeable: 'conflicting',
+      headAuthorEmail: 'mergecrew@org.mergecrew.dev',
+    });
+    expect(out.get(8)).toMatchObject({ mergeable: 'mergeable', headAuthorEmail: null });
+    expect(out.get(9)!.mergeable).toBe('unknown');
+  });
+
   it('keeps the PRs it found when one number does not exist', async () => {
     kit.graphql.mockRejectedValue(Object.assign(new Error('NOT_FOUND'), { data: { repository: { pr5: prNode(5), pr99: null } } }));
     const out = await gh().getPullRequestSnapshots(repo, [5, 99]);

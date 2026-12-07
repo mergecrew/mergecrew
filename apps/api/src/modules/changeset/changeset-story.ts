@@ -236,6 +236,7 @@ export type StoryEventKind =
   | 'ready_for_review'
   | 'deployed'
   | 'loop_exhausted'
+  | 'branch_update'
   | 'ci'
   | 'merged'
   | 'closed'
@@ -394,6 +395,36 @@ export function buildTimeline(input: {
           at,
           title: `Review loop stopped after ${Number(p.coderRounds ?? p.cap ?? 0) || 'several'} rounds`,
           detail: 'The reviewer still wanted changes, so the pull request was left for a person to finish.',
+        });
+        break;
+      case 'BRANCH_UPDATE_STARTED':
+        out.push({
+          kind: 'branch_update',
+          at,
+          title: `Updating the branch with ${typeof p.baseBranch === 'string' ? p.baseBranch : 'its base'}`,
+          detail:
+            'The pull request conflicted with its base branch, so mergecrew merges the base into it and runs the checks.',
+        });
+        break;
+      case 'BRANCH_UPDATE_PUSHED':
+        out.push({
+          kind: 'branch_update',
+          at,
+          title: 'Branch updated',
+          detail:
+            Array.isArray(p.conflicted) && p.conflicted.length > 0
+              ? `Resolved conflicts in ${p.conflicted.length} file${p.conflicted.length === 1 ? '' : 's'}; the reviewers review the update.`
+              : 'Merged cleanly; the reviewers review the update.',
+        });
+        break;
+      case 'BRANCH_UPDATE_GAVE_UP':
+        out.push({
+          kind: 'loop_exhausted',
+          at,
+          title: 'Branch update stopped',
+          detail: p.handedBack
+            ? 'mergecrew stopped updating this pull request and asked the owner to do it.'
+            : 'mergecrew tries again on a later pass.',
         });
         break;
       case 'CHANGESET_PROMOTED':

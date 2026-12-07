@@ -938,3 +938,231 @@ export async function gitAddedLines(workspace: string, base: string, head: strin
     .map((l) => l.slice(1))
     .join('\n');
 }
+
+// ─── branch updates (merge the base into a PR branch) ──────────────────────
+
+/** `refs/remotes/origin/<branch>` for a validated branch name. */
+function remoteTrackingRef(branch: string): string {
+  const name = branch.replace(/^origin\//, '');
+  assertValidBranchName(name);
+  return `refs/remotes/origin/${name}`;
+}
+
+const SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/** Commit id of `origin/<branch>` (after a fetch), or null when it doesn't exist. */
+export async function gitRemoteTrackingSha(
+  workspace: string,
+  branch: string,
+): Promise<string | null> {
+  const ref = remoteTrackingRef(branch);
+  try {
+    // `ref` is built from a validated branch name.
+    const r = await runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+      cwd: workspace,
+    });
+    const sha = r.stdout.trim();
+    return SHA_RE.test(sha) ? sha : null;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return null;
+  }
+}
+
+/** Commit id of HEAD, or null on an empty repository. */
+export async function gitHeadSha(workspace: string): Promise<string | null> {
+  try {
+    const r = await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+      cwd: workspace,
+    });
+    const sha = r.stdout.trim();
+    return SHA_RE.test(sha) ? sha : null;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return null;
+  }
+}
+
+/**
+ * Put HEAD on local branch `branch` at `origin/<branch>` (reset when the
+ * local branch exists). Only `mergecrew/…` branches.
+ */
+export async function gitCheckoutRemoteBranch(workspace: string, branch: string): Promise<void> {
+  assertPushableBranch(branch);
+  await runGit(['checkout', '--no-track', '-B', branch, remoteTrackingRef(branch)], {
+    cwd: workspace,
+  });
+}
+
+/** True when `origin/<base>` is already contained in HEAD. */
+export async function gitHeadContainsRemote(workspace: string, base: string): Promise<boolean> {
+  const ref = remoteTrackingRef(base);
+  try {
+    await runGit(['merge-base', '--is-ancestor', ref, 'HEAD'], { cwd: workspace });
+    return true;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return false;
+  }
+}
+
+/** True while a merge is in progress (MERGE_HEAD exists). */
+export async function gitMergeInProgress(workspace: string): Promise<boolean> {
+  try {
+    await runGit(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { cwd: workspace });
+    return true;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return false;
+  }
+}
+
+/** Paths git couldn't merge and that aren't resolved (staged) yet. */
+export async function gitUnmergedPaths(workspace: string): Promise<string[]> {
+  const r = await runGit(['diff', '--name-only', '-z', '--diff-filter=U', '--no-ext-diff'], {
+    cwd: workspace,
+  });
+  return r.stdout.split('\0').filter((p) => p.length > 0);
+}
+
+/**
+ * Staged paths whose content differs from `origin/<base>`. Concluding a
+ * merge stages everything the base changed (relative to HEAD); the paths
+ * left here are the pull request's own changes and the resolutions.
+ */
+export async function gitStagedPathsDifferingFrom(
+  workspace: string,
+  base: string,
+): Promise<string[]> {
+  const r = await runGit(
+    [
+      'diff',
+      '--cached',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--end-of-options',
+      remoteTrackingRef(base),
+      '--',
+    ],
+    { cwd: workspace },
+  );
+  return r.stdout.split('\0').filter((p) => p.length > 0);
+}
+
+export interface MergeRemoteResult {
+  /** The merge commit was made (no conflicts). */
+  committed: boolean;
+  /** Paths left with conflict markers; the merge stays in progress. */
+  conflicted: string[];
+}
+
+/**
+ * Merge `origin/<base>` into the current branch with a merge commit
+ * (never a fast-forward, never a rebase). Clean: the merge is committed
+ * as the given author. Conflicts: the merge stays in progress with
+ * diff3-style markers (both sides and their common ancestor) for someone
+ * to resolve and commit. Any other failure aborts the merge and throws.
+ */
+export async function gitMergeRemoteBranch(
+  workspace: string,
+  base: string,
+  opts: { message: string; authorName: string; authorEmail: string },
+): Promise<MergeRemoteResult> {
+  const ref = remoteTrackingRef(base);
+  const env = {
+    GIT_AUTHOR_NAME: opts.authorName,
+    GIT_AUTHOR_EMAIL: opts.authorEmail,
+    GIT_COMMITTER_NAME: opts.authorName,
+    GIT_COMMITTER_EMAIL: opts.authorEmail,
+  };
+  try {
+    await runGit(
+      [
+        '-c',
+        'merge.conflictStyle=diff3',
+        'merge',
+        '--no-ff',
+        '--no-edit',
+        '--no-verify',
+        '--no-gpg-sign',
+        '-m',
+        opts.message,
+        '--end-of-options',
+        ref,
+      ],
+      { cwd: workspace, env },
+    );
+    return { committed: true, conflicted: [] };
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    const conflicted = await gitUnmergedPaths(workspace).catch(() => [] as string[]);
+    if (conflicted.length === 0) {
+      // Not a conflict (a dirty tree, an unrelated history): undo it.
+      await runGit(['merge', '--abort'], { cwd: workspace }).catch(() => {});
+      throw err;
+    }
+    return { committed: false, conflicted };
+  }
+}
+
+/**
+ * What a branch update changed beyond a plain merge since `sinceSha` (the
+ * head reviewers approved): the combined diff of each merge commit (only
+ * lines that differ from both parents, i.e. the conflict resolutions) and
+ * the diff of the commits after the last merge. At most `maxChars`.
+ */
+export async function gitBranchUpdateDiff(
+  workspace: string,
+  sinceSha: string,
+  maxChars = 60_000,
+): Promise<string> {
+  if (!/^[0-9a-f]{7,64}$/i.test(sinceSha)) throw new GitRefError('invalid sha');
+  const merges = await runGit(
+    ['rev-list', '--merges', '--first-parent', '--end-of-options', `${sinceSha}..HEAD`],
+    {
+      cwd: workspace,
+    },
+  );
+  const mergeShas = merges.stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => SHA_RE.test(l));
+  const parts: string[] = [];
+  // rev-list lists newest first; show them oldest first.
+  for (const sha of [...mergeShas].reverse()) {
+    const r = await runGit(
+      [
+        'show',
+        '--cc',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--format=merge %H%n%s%n',
+        '--end-of-options',
+        sha,
+      ],
+      { cwd: workspace },
+    );
+    parts.push(r.stdout.trim());
+  }
+  const after = mergeShas[0] ?? sinceSha;
+  const rest = await runGit(
+    [
+      'diff',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--end-of-options',
+      `${after}..HEAD`,
+      '--',
+    ],
+    { cwd: workspace },
+  );
+  if (rest.stdout.trim())
+    parts.push(`commits after the merge (${after.slice(0, 7)}..HEAD):\n${rest.stdout.trim()}`);
+  const text = parts.join('\n\n');
+  return text.length > maxChars ? `${text.slice(0, maxChars)}\n…(diff trimmed)` : text;
+}

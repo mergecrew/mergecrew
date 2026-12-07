@@ -102,6 +102,12 @@ function briefFor(e: Ev): string {
       return `opened PR${p.prNumber ? ` #${p.prNumber}` : ''}${p.branch ? ` from ${p.branch}` : ''}`;
     case 'CHANGESET_MERGED':
       return `merged PR${p.prNumber ? ` #${p.prNumber}` : ''}`;
+    case 'BRANCH_UPDATE_STARTED':
+      return `updating PR${p.prNumber ? ` #${p.prNumber}` : ''} with ${p.baseBranch ?? 'its base'}${p.attempt ? ` (attempt ${p.attempt})` : ''}`;
+    case 'BRANCH_UPDATE_PUSHED':
+      return `pushed the updated PR${p.prNumber ? ` #${p.prNumber}` : ''}`;
+    case 'BRANCH_UPDATE_GAVE_UP':
+      return `stopped updating PR${p.prNumber ? ` #${p.prNumber}` : ''} — ${p.reason ?? 'gave up'}${p.handedBack ? ' (handed back to the owner)' : ''}`;
     case 'CHANGESET_AUTO_PROMOTED':
       return `auto-promoted via rule "${p.ruleName}" (PR #${p.prNumber})`;
     default:

@@ -191,6 +191,37 @@ describe('buildTimeline', () => {
     expect(timeline[3]!.title).toBe('Review loop stopped after 3 rounds');
   });
 
+  it('shows branch updates: started, pushed, and a hand-back', () => {
+    const timeline = buildTimeline({
+      steps: [],
+      events: [
+        {
+          type: 'BRANCH_UPDATE_STARTED',
+          occurredAt: '2026-01-02T10:00:00Z',
+          payload: { prNumber: 12, baseBranch: 'main' },
+        },
+        {
+          type: 'BRANCH_UPDATE_PUSHED',
+          occurredAt: '2026-01-02T10:05:00Z',
+          payload: { conflicted: ['pins.txt'] },
+        },
+        {
+          type: 'BRANCH_UPDATE_GAVE_UP',
+          occurredAt: '2026-01-02T11:00:00Z',
+          payload: { reason: 'plan_gap', handedBack: true },
+        },
+      ],
+      pr: null,
+    });
+    expect(timeline.map((e) => [e.kind, e.title])).toEqual([
+      ['branch_update', 'Updating the branch with main'],
+      ['branch_update', 'Branch updated'],
+      ['loop_exhausted', 'Branch update stopped'],
+    ]);
+    expect(timeline[1]!.detail).toContain('Resolved conflicts in 1 file');
+    expect(timeline[2]!.detail).toContain('asked the owner');
+  });
+
   it('says when mergecrew merged the pull request itself', () => {
     const pr = {
       state: 'merged' as const,

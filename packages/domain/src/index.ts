@@ -39,3 +39,4 @@ export * from './run-readiness.js';
 export * from './agent-tool-policy.js';
 export * from './agent-output-formats.js';
 export * from './path-rules.js';
+export * from './branch-update.js';
