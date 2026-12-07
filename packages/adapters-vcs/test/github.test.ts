@@ -34,6 +34,7 @@ const kitMock = {
   repos: {
     get: vi.fn(),
     getContent: vi.fn(),
+    compareCommitsWithBasehead: vi.fn(),
   },
   git: {
     getTree: vi.fn(),
@@ -254,6 +255,59 @@ describe('GitHubProvider — conformance (PR operations)', () => {
     kitMock.repos.get.mockResolvedValueOnce({ data: { default_branch: 'main' } });
     const b = await provider.getDefaultBranch(repo);
     expect(b).toBe('main');
+  });
+});
+
+describe('GitHubProvider — compareWithBranch (is a PR head behind its base)', () => {
+  it('reads how far behind the base the head is, and the base tip, in one small call', async () => {
+    kitMock.repos.compareCommitsWithBasehead.mockResolvedValueOnce({
+      data: {
+        status: 'diverged',
+        ahead_by: 1,
+        behind_by: 2,
+        base_commit: { sha: 'base-tip' },
+        merge_base_commit: { sha: 'merge-base' },
+        commits: [],
+        files: [],
+      },
+    });
+    expect(await provider.compareWithBranch(repo, 'main', 'head-sha')).toEqual({
+      behindBy: 2,
+      aheadBy: 1,
+      baseSha: 'base-tip',
+      mergeBaseSha: 'merge-base',
+    });
+    expect(kitMock.repos.compareCommitsWithBasehead).toHaveBeenCalledWith(
+      expect.objectContaining({ basehead: 'main...head-sha', per_page: 1 }),
+    );
+  });
+
+  it('a head that has the whole base is 0 behind', async () => {
+    kitMock.repos.compareCommitsWithBasehead.mockResolvedValueOnce({
+      data: {
+        ahead_by: 3,
+        behind_by: 0,
+        base_commit: { sha: 'base-tip' },
+        merge_base_commit: { sha: 'base-tip' },
+      },
+    });
+    expect(await provider.compareWithBranch(repo, 'main', 'head-sha')).toMatchObject({
+      behindBy: 0,
+    });
+  });
+
+  it('returns null when a side is gone or the answer is incomplete, and throws other errors', async () => {
+    kitMock.repos.compareCommitsWithBasehead.mockRejectedValueOnce(
+      Object.assign(new Error('nf'), { status: 404 }),
+    );
+    expect(await provider.compareWithBranch(repo, 'main', 'gone')).toBeNull();
+    kitMock.repos.compareCommitsWithBasehead.mockResolvedValueOnce({ data: { behind_by: 1 } });
+    expect(await provider.compareWithBranch(repo, 'main', 'head-sha')).toBeNull();
+    expect(await provider.compareWithBranch(repo, 'main', '')).toBeNull();
+    kitMock.repos.compareCommitsWithBasehead.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { status: 500 }),
+    );
+    await expect(provider.compareWithBranch(repo, 'main', 'head-sha')).rejects.toThrow('x');
   });
 });
 

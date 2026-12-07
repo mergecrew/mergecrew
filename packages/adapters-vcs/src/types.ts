@@ -190,6 +190,17 @@ export interface PullRequestSnapshot {
   headAuthorEmail?: string | null;
 }
 
+/** A commit compared with a branch (see GitHubProvider.compareWithBranch). */
+export interface BranchComparison {
+  /** Commits on the branch the commit doesn't have. */
+  behindBy: number;
+  /** Commits the commit has that the branch doesn't. */
+  aheadBy: number;
+  /** The branch's tip. */
+  baseSha: string;
+  mergeBaseSha: string | null;
+}
+
 export interface PullRequestCommit {
   sha: string;
   headline: string;

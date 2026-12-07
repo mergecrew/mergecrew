@@ -444,6 +444,140 @@ describe('runAutoMergeJob: branch updates', () => {
     expect(d2.started).toEqual([]);
   });
 
+  describe('CI failed after the base moved', () => {
+    // No textual conflict, but CI on the merge with the base failed.
+    const failingPr = (n: number, over: Partial<PullRequestSnapshot> = {}) => ({
+      ...snapshot(n, { mergeable: 'mergeable', headAuthorEmail: BOT, ...over }),
+      ci: {
+        state: 'failing' as const,
+        checks: [
+          {
+            name: 'test',
+            workflowName: 'ci',
+            status: 'completed' as const,
+            conclusion: 'failure',
+            url: null,
+            startedAt: null,
+            completedAt: null,
+          },
+          {
+            name: 'lint',
+            workflowName: 'ci',
+            status: 'completed' as const,
+            conclusion: 'success',
+            url: null,
+            startedAt: null,
+            completedAt: null,
+          },
+        ],
+      },
+    });
+
+    function withCompare(vcs: AutoMergeVcs, behindBy: number, baseSha = 'base-2') {
+      const calls: Array<{ branch: string; head: string }> = [];
+      vcs.compareWithBranch = async (_repo, branch, head) => {
+        calls.push({ branch, head });
+        return { behindBy, aheadBy: 1, baseSha, mergeBaseSha: 'base-1' };
+      };
+      return calls;
+    }
+
+    it('updates an approved PR whose CI failed while it is behind its base', async () => {
+      const gh = fakeVcs({ snapshots: [failingPr(5)] });
+      const calls = withCompare(gh.vcs, 2);
+      const d = withStarts(updateStore([candidate(5)]), gh.vcs);
+      const r = await runAutoMergeJob(JOB, d.deps);
+      expect(gh.merges).toEqual([]);
+      expect(calls).toEqual([{ branch: 'main', head: 'sha-5' }]);
+      expect(r?.updates).toEqual([{ changesetId: 'cs-5', prNumber: 5, runId: 'update-5' }]);
+      expect(d.started).toEqual([
+        expect.objectContaining({
+          prNumber: 5,
+          previousHeadSha: 'sha-5',
+          baseBranch: 'main',
+          attempt: 1,
+          why: 'behind_failing',
+          baseSha: 'base-2',
+          failingChecks: ['ci / test'],
+        }),
+      ]);
+    });
+
+    it('leaves a failing PR that is not behind its base alone', async () => {
+      const gh = fakeVcs({ snapshots: [failingPr(5)] });
+      withCompare(gh.vcs, 0);
+      const d = withStarts(updateStore([candidate(5)]), gh.vcs);
+      await runAutoMergeJob(JOB, d.deps);
+      expect(d.started).toEqual([]);
+    });
+
+    it('never compares a green PR, and leaves it alone', async () => {
+      const gh = fakeVcs({
+        snapshots: [snapshot(5, { mergeable: 'mergeable', headAuthorEmail: BOT }, 'pending')],
+      });
+      const calls = withCompare(gh.vcs, 3);
+      const d = withStarts(updateStore([candidate(5)]), gh.vcs);
+      await runAutoMergeJob(JOB, d.deps);
+      expect(calls).toEqual([]);
+      expect(d.started).toEqual([]);
+    });
+
+    it('does not retry the same (head, base), and skips the compare when nothing would start', async () => {
+      const tried: BranchUpdateAttempt = {
+        previousHeadSha: 'sha-5',
+        baseSha: 'base-2',
+        status: 'done',
+        handedBack: false,
+      };
+      const gh = fakeVcs({ snapshots: [failingPr(5)] });
+      withCompare(gh.vcs, 2, 'base-2');
+      const d = withStarts(updateStore([candidate(5)], { 'cs-5': [tried] }), gh.vcs);
+      await runAutoMergeJob(JOB, d.deps);
+      expect(d.started).toEqual([]);
+
+      // The base moved again: one more try on the new pair.
+      withCompare(gh.vcs, 3, 'base-3');
+      const d2 = withStarts(updateStore([candidate(5)], { 'cs-5': [tried] }), gh.vcs);
+      await runAutoMergeJob(JOB, d2.deps);
+      expect(d2.started).toEqual([
+        expect.objectContaining({ why: 'behind_failing', baseSha: 'base-3', attempt: 2 }),
+      ]);
+
+      // Handed back: not even a compare call.
+      const gh3 = fakeVcs({ snapshots: [failingPr(5)] });
+      const calls = withCompare(gh3.vcs, 2);
+      const d3 = withStarts(
+        updateStore([candidate(5)], { 'cs-5': [{ ...tried, handedBack: true }] }),
+        gh3.vcs,
+      );
+      await runAutoMergeJob(JOB, d3.deps);
+      expect(calls).toEqual([]);
+      expect(d3.started).toEqual([]);
+    });
+
+    it('treats a failed compare call as not behind', async () => {
+      const gh = fakeVcs({ snapshots: [failingPr(5)] });
+      gh.vcs.compareWithBranch = async () => {
+        throw new Error('boom');
+      };
+      const d = withStarts(updateStore([candidate(5)]), gh.vcs);
+      await runAutoMergeJob(JOB, d.deps);
+      expect(d.started).toEqual([]);
+    });
+
+    it('does nothing in `off` mode', async () => {
+      const gh = fakeVcs({ snapshots: [failingPr(5)] });
+      const calls = withCompare(gh.vcs, 2);
+      const d = withStarts(
+        updateStore([candidate(5)], {}, { ...target, updateBranches: 'off' }),
+        gh.vcs,
+      );
+      await runAutoMergeJob(JOB, d.deps);
+      expect(calls).toEqual([]);
+      expect(d.started).toEqual([]);
+    });
+  });
+
   it('does nothing in `off` mode', async () => {
     const gh = fakeVcs({ snapshots: [conflicting(5)] });
     const d = withStarts(

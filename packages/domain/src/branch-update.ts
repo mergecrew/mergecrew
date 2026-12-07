@@ -6,13 +6,16 @@ import { isPlanGapOutput, planGapText } from './plan-gap.js';
  *
  * When another pull request merges first and touches the same lines, an
  * open mergecrew PR becomes conflicting: GitHub runs no CI on it and
- * auto-merge never fires. The auto-merge pass spots it and starts a
- * branch update run for its changeset: a Coder step with a fixed
- * instruction merges the base branch into the PR branch, resolves the
- * conflicts (re-recording pinned values from a real run of the combined
- * code), runs the checks and pushes only when they pass. The new head
- * then goes through the same reviewers as a normal round, so auto-merge
- * can merge it.
+ * auto-merge never fires. When the other PR merges cleanly but changes
+ * something this PR's tests pin, the PR stays mergeable but its CI (run
+ * on the merge with the base) fails, and it sits red. The auto-merge
+ * pass spots both and starts a branch update run for the changeset: a
+ * Coder step with a fixed instruction merges the base branch into the
+ * PR branch, resolves the conflicts or fixes what the base change broke
+ * (re-recording pinned values from a real run of the combined code),
+ * runs the checks and pushes only when they pass. The new head then
+ * goes through the same reviewers as a normal round, so auto-merge can
+ * merge it.
  *
  * Pure: the orchestrator and the runner gather the inputs.
  */
@@ -21,10 +24,20 @@ import { isPlanGapOutput, planGapText } from './plan-gap.js';
 export const BRANCH_UPDATE_MAX_ATTEMPTS = 3;
 
 /**
+ * Why a branch update started: the PR conflicts with its base; its CI
+ * failed and its head is behind the base (`behind_failing`); or it is
+ * merely behind a base it must be up to date with (`behind` mode).
+ */
+export type BranchUpdateWhy = 'conflicting' | 'behind_failing' | 'behind';
+
+/**
  * When the auto-merge pass updates a PR (mergecrew.yaml
- * `autoMerge.updateBranches`): only when it conflicts with its base
- * (default), also when it is merely behind a base the repository
- * requires branches to be up to date with, or never.
+ * `autoMerge.updateBranches`):
+ * - `conflicting` (default): it conflicts with its base, or its CI failed
+ *   while its head is behind the base (the base moved and broke it);
+ * - `behind`: also when it is merely behind a base the repository
+ *   requires branches to be up to date with;
+ * - `off`: never.
  */
 export const BRANCH_UPDATE_MODES = ['conflicting', 'behind', 'off'] as const;
 export type BranchUpdateMode = (typeof BRANCH_UPDATE_MODES)[number];
@@ -59,7 +72,11 @@ export interface BranchUpdateRequest {
   /** 1-based attempt on `previousHeadSha`. */
   attempt: number;
   /** Why the update started. */
-  why: 'conflicting' | 'behind';
+  why: BranchUpdateWhy;
+  /** The base branch's tip when the update started (null in older runs). */
+  baseSha?: string | null;
+  /** Names of the CI checks that failed (`behind_failing` only). */
+  failingChecks?: string[];
 }
 
 /** How a branch update run ended, stored next to the request when it ends. */
@@ -126,7 +143,14 @@ export function branchUpdateOf(metadata: unknown): BranchUpdateRequest | null {
     previousHeadSha,
     workflowId: str(raw.workflowId),
     attempt,
-    why: raw.why === 'behind' ? 'behind' : 'conflicting',
+    why: raw.why === 'behind' || raw.why === 'behind_failing' ? raw.why : 'conflicting',
+    baseSha: str(raw.baseSha),
+    failingChecks: Array.isArray(raw.failingChecks)
+      ? raw.failingChecks
+          .filter((n): n is string => typeof n === 'string')
+          .slice(0, 20)
+          .map((n) => n.slice(0, 200))
+      : [],
   };
 }
 
@@ -168,15 +192,18 @@ export type BranchUpdateSkipReason =
   | 'person_pushed'
   | 'in_flight'
   | 'handed_back'
-  | 'attempts_exhausted';
+  | 'attempts_exhausted'
+  | 'tried_on_base';
 
 export type BranchUpdateDecision =
-  | { update: true; why: 'conflicting' | 'behind'; attempt: number }
+  | { update: true; why: BranchUpdateWhy; attempt: number }
   | { update: false; reason: BranchUpdateSkipReason };
 
 /** An earlier branch update run of the same changeset. */
 export interface BranchUpdateAttempt {
   previousHeadSha: string;
+  /** The base tip the attempt started from (null in older runs). */
+  baseSha?: string | null;
   /** The run's status (pending / running / paused_* / done / failed / cancelled). */
   status: string;
   handedBack: boolean;
@@ -196,6 +223,15 @@ export interface BranchUpdateInput {
     mergeable: 'mergeable' | 'conflicting' | 'unknown' | null;
     /** The branch is behind a base it must be up to date with (null: not checked). */
     behind?: boolean | null;
+    /** Rolled-up CI state of the head (null: unknown). */
+    ci?: 'passing' | 'failing' | 'pending' | 'none' | null;
+    /**
+     * The base has commits the head lacks (compare `behind_by` > 0),
+     * whatever branch protection says. Null: not checked.
+     */
+    behindBase?: boolean | null;
+    /** The base branch's tip when `behindBase` was checked. */
+    baseSha?: string | null;
     /** Author email of the head commit (null: unknown). */
     headAuthorEmail: string | null;
   };
@@ -216,6 +252,12 @@ export interface BranchUpdateInput {
  * mergecrew's own approved PRs from finished runs, never a branch a
  * person pushed to, one update at a time, and at most `maxAttempts` on
  * the same head (a PLAN_GAP or a failed review hands it back sooner).
+ *
+ * A PR whose CI failed is updated only when its head is behind its base:
+ * the base moved and the combined code broke. Failing CI on a head that
+ * has the whole base is a genuine failure and is left alone. Such an
+ * update runs once per (head, base) pair: after an attempt, the next one
+ * waits for the base to move again.
  */
 export function branchUpdateDecision(input: BranchUpdateInput): BranchUpdateDecision {
   const skip = (reason: BranchUpdateSkipReason): BranchUpdateDecision => ({
@@ -237,8 +279,15 @@ export function branchUpdateDecision(input: BranchUpdateInput): BranchUpdateDeci
   if (!input.reviewApproved) return skip('not_reviewed');
   if (!pr.headSha) return skip('no_head');
   const conflicting = pr.mergeable === 'conflicting';
+  const behindFailing =
+    !conflicting && pr.ci === 'failing' && pr.behindBase === true && !!pr.baseSha;
   const behind = input.mode === 'behind' && pr.behind === true;
-  if (!conflicting && !behind) return skip('up_to_date');
+  if (!conflicting && !behindFailing && !behind) return skip('up_to_date');
+  const why: BranchUpdateWhy = conflicting
+    ? 'conflicting'
+    : behindFailing
+      ? 'behind_failing'
+      : 'behind';
   // A person pushed to the branch: it's theirs now.
   if (!isMergecrewCommitAuthor(pr.headAuthorEmail)) return skip('person_pushed');
   if (input.attempts.some((a) => !ENDED.has(a.status))) return skip('in_flight');
@@ -246,7 +295,10 @@ export function branchUpdateDecision(input: BranchUpdateInput): BranchUpdateDeci
   if (onHead.some((a) => a.handedBack)) return skip('handed_back');
   const max = input.maxAttempts ?? BRANCH_UPDATE_MAX_ATTEMPTS;
   if (onHead.length >= max) return skip('attempts_exhausted');
-  return { update: true, why: conflicting ? 'conflicting' : 'behind', attempt: onHead.length + 1 };
+  if (why === 'behind_failing' && onHead.some((a) => a.baseSha === pr.baseSha)) {
+    return skip('tried_on_base');
+  }
+  return { update: true, why, attempt: onHead.length + 1 };
 }
 
 // ─── The update step ────────────────────────────────────────────────────
@@ -397,16 +449,20 @@ export function nextBranchUpdateStep(opts: {
 /**
  * Whether mergecrew stops retrying the head and tells the owner: the
  * Coder said it can't be done (PLAN_GAP), the reviewers didn't approve
- * the pushed update, or the attempts on this head ran out.
+ * the pushed update, or the attempts on this head ran out. An update
+ * for failing CI (`behind_failing`) isn't retried on the same base, so
+ * it hands back on its first failure.
  */
 export function branchUpdateHandsBack(
   reason: BranchUpdateGaveUpReason | null,
   attemptsOnHead: number,
   maxAttempts = BRANCH_UPDATE_MAX_ATTEMPTS,
+  why: BranchUpdateWhy = 'conflicting',
 ): boolean {
   if (reason === null) return false;
   if (reason === 'plan_gap' || reason === 'review_not_approved') return true;
   // Someone else moved the head: the next pass judges the new head.
   if (reason === 'head_moved') return false;
+  if (why === 'behind_failing') return true;
   return attemptsOnHead >= maxAttempts;
 }

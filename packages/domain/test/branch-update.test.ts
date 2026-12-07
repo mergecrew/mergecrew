@@ -77,6 +77,127 @@ describe('branchUpdateDecision', () => {
     expect(branchUpdateDecision(input({ mode: 'off' }))).toEqual({ update: false, reason: 'off' });
   });
 
+  describe('CI failed after the base moved', () => {
+    // Mergeable (no textual conflict) but CI on the merge with the base failed.
+    const failing = {
+      mergeable: 'mergeable' as const,
+      ci: 'failing' as const,
+      behindBase: true,
+      baseSha: 'base-2',
+    };
+
+    it('updates an approved PR whose CI failed and whose head is behind its base', () => {
+      expect(branchUpdateDecision(input({}, failing))).toEqual({
+        update: true,
+        why: 'behind_failing',
+        attempt: 1,
+      });
+    });
+
+    it('leaves a failing PR that has the whole base alone: that failure is its own', () => {
+      expect(branchUpdateDecision(input({}, { ...failing, behindBase: false }))).toEqual({
+        update: false,
+        reason: 'up_to_date',
+      });
+    });
+
+    it('does nothing until the base was compared (behindBase unknown)', () => {
+      expect(
+        branchUpdateDecision(input({}, { ...failing, behindBase: null, baseSha: null })),
+      ).toEqual({ update: false, reason: 'up_to_date' });
+      // Behind but the base tip wasn't read: no (head, base) pair to record.
+      expect(branchUpdateDecision(input({}, { ...failing, baseSha: null }))).toMatchObject({
+        update: false,
+      });
+    });
+
+    it('leaves a green or pending PR that is behind alone, unless in `behind` mode', () => {
+      for (const ci of ['passing', 'pending', 'none', null] as const) {
+        expect(branchUpdateDecision(input({}, { ...failing, ci }))).toEqual({
+          update: false,
+          reason: 'up_to_date',
+        });
+      }
+      expect(
+        branchUpdateDecision(
+          input({ mode: 'behind' }, { ...failing, ci: 'passing', behind: true }),
+        ),
+      ).toEqual({ update: true, why: 'behind', attempt: 1 });
+      // `behind` mode also covers failing-and-behind.
+      expect(branchUpdateDecision(input({ mode: 'behind' }, failing))).toMatchObject({
+        update: true,
+        why: 'behind_failing',
+      });
+    });
+
+    it('is off with the rest', () => {
+      expect(branchUpdateDecision(input({ mode: 'off' }, failing))).toEqual({
+        update: false,
+        reason: 'off',
+      });
+    });
+
+    it('a conflicting PR is updated as conflicting, whatever its CI says', () => {
+      expect(
+        branchUpdateDecision(input({}, { ...failing, mergeable: 'conflicting' })),
+      ).toMatchObject({ update: true, why: 'conflicting' });
+    });
+
+    it('tries once per (head, base): the next attempt waits for the base to move', () => {
+      const tried = {
+        previousHeadSha: 'aaa111',
+        baseSha: 'base-2',
+        status: 'done',
+        handedBack: false,
+      };
+      expect(branchUpdateDecision(input({ attempts: [tried] }, failing))).toEqual({
+        update: false,
+        reason: 'tried_on_base',
+      });
+      // The base moved again: a new pair.
+      expect(
+        branchUpdateDecision(input({ attempts: [tried] }, { ...failing, baseSha: 'base-3' })),
+      ).toEqual({ update: true, why: 'behind_failing', attempt: 2 });
+      // Same base, another head (the update was pushed): a new pair too.
+      expect(
+        branchUpdateDecision(input({ attempts: [{ ...tried, previousHeadSha: 'old' }] }, failing)),
+      ).toMatchObject({ update: true, attempt: 1 });
+    });
+
+    it('keeps the other guards: attempts cap, in flight, handed back, person pushed', () => {
+      const failed = (baseSha: string) => ({
+        previousHeadSha: 'aaa111',
+        baseSha,
+        status: 'failed',
+        handedBack: false,
+      });
+      expect(
+        branchUpdateDecision(
+          input({ attempts: [failed('b1'), failed('b2'), failed('b3')] }, failing),
+        ),
+      ).toEqual({ update: false, reason: 'attempts_exhausted' });
+      expect(
+        branchUpdateDecision(
+          input({ attempts: [{ ...failed('b1'), status: 'running' }] }, failing),
+        ),
+      ).toEqual({ update: false, reason: 'in_flight' });
+      expect(
+        branchUpdateDecision(input({ attempts: [{ ...failed('b1'), handedBack: true }] }, failing)),
+      ).toEqual({ update: false, reason: 'handed_back' });
+      expect(
+        branchUpdateDecision(input({}, { ...failing, headAuthorEmail: 'dev@example.com' })),
+      ).toEqual({ update: false, reason: 'person_pushed' });
+      expect(branchUpdateDecision(input({ reviewApproved: false }, failing))).toEqual({
+        update: false,
+        reason: 'not_reviewed',
+      });
+      expect(branchUpdateDecision(input({}, { ...failing, headBranch: 'feature/x' }))).toEqual({
+        update: false,
+        reason: 'not_mergecrew_branch',
+      });
+    });
+  });
+
   it('skips a branch a person pushed to', () => {
     expect(branchUpdateDecision(input({}, { headAuthorEmail: 'dev@example.com' }))).toEqual({
       update: false,
@@ -299,6 +420,15 @@ describe('branchUpdateHandsBack', () => {
     expect(branchUpdateHandsBack('checks_failed', BRANCH_UPDATE_MAX_ATTEMPTS)).toBe(true);
     expect(branchUpdateHandsBack('head_moved', 9)).toBe(false);
   });
+
+  it('hands a failing-CI update back on its first failure: it is not retried on the same base', () => {
+    const max = BRANCH_UPDATE_MAX_ATTEMPTS;
+    expect(branchUpdateHandsBack('checks_failed', 1, max, 'behind_failing')).toBe(true);
+    expect(branchUpdateHandsBack('step_failed', 1, max, 'behind_failing')).toBe(true);
+    expect(branchUpdateHandsBack('head_moved', 1, max, 'behind_failing')).toBe(false);
+    expect(branchUpdateHandsBack(null, 1, max, 'behind_failing')).toBe(false);
+    expect(branchUpdateHandsBack('checks_failed', 1, max, 'conflicting')).toBe(false);
+  });
 });
 
 describe('stored shapes', () => {
@@ -316,7 +446,28 @@ describe('stored shapes', () => {
   };
 
   it('reads the request from run metadata and refuses anything off', () => {
-    expect(branchUpdateOf({ branchUpdate: request })).toEqual(request);
+    expect(branchUpdateOf({ branchUpdate: request })).toEqual({
+      ...request,
+      baseSha: null,
+      failingChecks: [],
+    });
+    expect(
+      branchUpdateOf({
+        branchUpdate: {
+          ...request,
+          why: 'behind_failing',
+          baseSha: 'bbb222',
+          failingChecks: ['ci / test', 7, 'x'.repeat(300)],
+        },
+      }),
+    ).toMatchObject({
+      why: 'behind_failing',
+      baseSha: 'bbb222',
+      failingChecks: ['ci / test', 'x'.repeat(200)],
+    });
+    expect(branchUpdateOf({ branchUpdate: { ...request, why: 'whatever' } })?.why).toBe(
+      'conflicting',
+    );
     expect(branchUpdateOf({})).toBeNull();
     expect(branchUpdateOf({ branchUpdate: { ...request, branch: 'main' } })).toBeNull();
     expect(branchUpdateOf({ branchUpdate: { ...request, prNumber: '12' } })).toBeNull();

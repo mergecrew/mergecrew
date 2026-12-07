@@ -18,6 +18,7 @@ import {
   type GitHttpAuth,
 } from './safe-git.js';
 import type {
+  BranchComparison,
   CiCheck,
   CiState,
   CiSummary,
@@ -435,6 +436,42 @@ export class GitHubProvider implements VcsProvider {
     try {
       const r = await kit.pulls.get({ owner, repo: name, pull_number: prNumber });
       return typeof r.data.mergeable_state === 'string' ? r.data.mergeable_state : null;
+    } catch (err: any) {
+      if (err?.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * How a commit (a PR head) stands against a branch (its base), from the
+   * compare API: `behindBy` counts the branch's commits the head lacks,
+   * `baseSha` is the branch's tip. Null when either side is gone.
+   */
+  async compareWithBranch(
+    repo: ConnectedRepoRef,
+    branch: string,
+    headSha: string,
+  ): Promise<BranchComparison | null> {
+    if (!branch || !headSha) return null;
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    try {
+      // One commit per page: only the counts and the tips are read.
+      const r = await kit.repos.compareCommitsWithBasehead({
+        owner,
+        repo: name,
+        basehead: `${branch}...${headSha}`,
+        per_page: 1,
+      });
+      const baseSha = r.data.base_commit?.sha;
+      if (typeof baseSha !== 'string' || typeof r.data.behind_by !== 'number') return null;
+      return {
+        behindBy: r.data.behind_by,
+        aheadBy: typeof r.data.ahead_by === 'number' ? r.data.ahead_by : 0,
+        baseSha,
+        mergeBaseSha:
+          typeof r.data.merge_base_commit?.sha === 'string' ? r.data.merge_base_commit.sha : null,
+      };
     } catch (err: any) {
       if (err?.status === 404) return null;
       throw err;
@@ -981,6 +1018,16 @@ function checkStatus(s: unknown): CiCheck['status'] {
 }
 
 const FAILING_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
+
+/** Names of the checks whose latest run failed, in the summary's order. */
+export function failingCheckNames(ci: CiSummary | null | undefined): string[] {
+  if (!ci) return [];
+  return ci.checks
+    .filter(
+      (c) => c.status === 'completed' && !!c.conclusion && FAILING_CONCLUSIONS.has(c.conclusion),
+    )
+    .map((c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name));
+}
 
 /**
  * Collapse check runs into one CI state. Re-runs share a name, so only

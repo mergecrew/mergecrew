@@ -305,6 +305,43 @@ env.describe('branch update runs', () => {
     expect(await orchestrator.startBranchUpdate(request(s, { attempt: 2 }))).toBeTruthy();
   });
 
+  it('records the base of a failing-CI update and hands it back on its first failure', async () => {
+    const s = await seed('failing');
+    seeds.push(s);
+    recorded.length = 0;
+    const runId = await orchestrator.startBranchUpdate(
+      request(s, { why: 'behind_failing', baseSha: 'c'.repeat(40), failingChecks: ['ci / test'] }),
+    );
+    const run = await prisma.dailyRun.findUniqueOrThrow({ where: { id: runId! } });
+    expect((run.metadata as any).branchUpdate).toMatchObject({
+      why: 'behind_failing',
+      baseSha: 'c'.repeat(40),
+      failingChecks: ['ci / test'],
+    });
+    expect(run.taskGoal).toContain('fix what the base change broke');
+    expect(recorded.find((e) => e.type === 'BRANCH_UPDATE_STARTED')?.payload).toMatchObject({
+      why: 'behind_failing',
+      baseSha: 'c'.repeat(40),
+    });
+
+    const coder = await pendingStep(runId!);
+    await complete(s, runId!, coder!, {
+      branchUpdate: { pushed: false, reason: 'checks_failed', previousHeadSha: 'a'.repeat(40) },
+    });
+    const after = await prisma.dailyRun.findUniqueOrThrow({ where: { id: runId! } });
+    expect((after.metadata as any).branchUpdate.outcome).toMatchObject({
+      pushed: false,
+      gaveUpReason: 'checks_failed',
+      handedBack: true,
+    });
+    expect(recorded.find((e) => e.type === 'BRANCH_UPDATE_GAVE_UP')?.payload).toMatchObject({
+      reason: 'checks_failed',
+      attemptsOnHead: 1,
+      handedBack: true,
+      why: 'behind_failing',
+    });
+  });
+
   it('loops back to the Coder when a reviewer asks for changes', async () => {
     const s = await seed('loop');
     seeds.push(s);

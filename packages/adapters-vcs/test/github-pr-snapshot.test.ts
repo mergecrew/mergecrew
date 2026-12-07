@@ -20,6 +20,7 @@ vi.mock('@octokit/rest', () => ({ Octokit: vi.fn().mockImplementation(function (
 
 import {
   GitHubProvider,
+  failingCheckNames,
   pullRequestStateOf,
   snapshotBatches,
   summarizeChecks,
@@ -294,5 +295,32 @@ describe('summarizeChecks', () => {
     expect(summarizeChecks([run({ name: 'a', conclusion: 'failure' }), run({ name: 'b', status: 'in_progress', conclusion: null })]).state).toBe('failing');
     expect(summarizeChecks([run({ name: 'a' }), run({ name: 'b', status: 'queued', conclusion: null })]).state).toBe('pending');
     expect(summarizeChecks([run({ name: 'a' }), run({ name: 'b', conclusion: 'skipped' })]).state).toBe('passing');
+  });
+});
+
+describe('failingCheckNames', () => {
+  const check = (over: Partial<CiCheck>): CiCheck => ({
+    name: 'test',
+    workflowName: 'ci',
+    status: 'completed',
+    conclusion: 'success',
+    url: null,
+    startedAt: null,
+    completedAt: null,
+    ...over,
+  });
+
+  it('names the checks whose latest run failed', () => {
+    const ci = summarizeChecks([
+      check({ name: 'test', conclusion: 'failure', startedAt: '2026-01-01T00:00:00Z' }),
+      check({ name: 'lint', conclusion: 'success' }),
+      check({ name: 'e2e', workflowName: null, conclusion: 'timed_out' }),
+      check({ name: 'build', status: 'in_progress', conclusion: null }),
+      // Re-run of a failure that passed: not failing.
+      check({ name: 'flaky', conclusion: 'failure', startedAt: '2026-01-01T00:00:00Z' }),
+      check({ name: 'flaky', conclusion: 'success', startedAt: '2026-01-01T00:05:00Z' }),
+    ]);
+    expect(failingCheckNames(ci).sort()).toEqual(['ci / test', 'e2e']);
+    expect(failingCheckNames(null)).toEqual([]);
   });
 });

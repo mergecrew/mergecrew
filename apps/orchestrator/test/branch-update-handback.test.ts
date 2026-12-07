@@ -135,5 +135,20 @@ describe('branchUpdateHandBackBody', () => {
     expect(body('checks_failed')).toContain('the checks still failed after the merge (3 attempts)');
     expect(body('review_not_approved', 1)).toContain("the reviewers didn't approve the merge");
     expect(body('step_failed')).toContain('it gave up after 3 attempts');
+    expect(body('step_failed')).toContain('Pull request #3 conflicts with `main`');
+  });
+
+  it('says the checks failed after the base moved for a failing-CI update', () => {
+    const text = branchUpdateHandBackBody({
+      updateRunId: 'r',
+      why: 'behind_failing',
+      prNumber: 3,
+      baseBranch: 'main',
+      reason: 'checks_failed',
+      attempts: 1,
+      runUrl: null,
+    });
+    expect(text).toContain('The checks of pull request #3 failed after `main` moved on');
+    expect(text).not.toContain('conflicts with');
   });
 });
