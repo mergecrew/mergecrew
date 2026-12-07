@@ -36,6 +36,8 @@ export const DEMO_CAREFUL_LIFECYCLE_PARSED = {
         'repo.read_file',
         'repo.write_file',
         'repo.edit_file',
+        'repo.delete_file',
+        'repo.move_file',
         'repo.list_paths',
         'repo.search',
         'repo.git.commit',

@@ -225,6 +225,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - build.run_typecheck
@@ -268,6 +270,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - build.run_typecheck
@@ -475,6 +479,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - llm.draft_release_notes
       - repo.git.commit
       - tracker.create_issue

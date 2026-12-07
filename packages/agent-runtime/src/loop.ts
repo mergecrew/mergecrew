@@ -1,13 +1,16 @@
 import {
   AGENT_OUTPUT_FORMATS,
+  CODER_SCRATCH_FILES_INSTRUCTION,
   DEFAULT_MAX_STEPS_PER_RUN,
   DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   RESTRICTED_AGENT_KIND_TOOLS,
   RESTRICTED_KIND_NETWORK_PROBES,
+  REVIEWER_DIFF_SCOPE_INSTRUCTION,
   TOOL_CALL_LIMIT_FAILURE_REASON,
   agentKindMayUseSkill,
   isRestrictedAgentKind,
   withAgentOutputFormat,
+  withKindStandingRules,
   withPlannerPlanGap,
   type AgentDefinition,
   type ModelCapability,
@@ -1199,7 +1202,10 @@ export function sanitizeToolName(name: string): string {
  * written, except that kinds whose final message the runner parses
  * (VERDICT block, BugTriage JSON report) get their format instruction
  * appended when the prompt doesn't already ask for it (#1000), so a
- * custom prompt can't silently break parsing.
+ * custom prompt can't silently break parsing. Every prompt (built-in or
+ * custom) also gets its kind's standing rules: PLAN_GAP and pinned tests
+ * for planners, deleting scratch files for code-writing kinds, judging
+ * only the diff for reviewers.
  */
 export function resolveSystemPrompt(agent: Pick<AgentDefinition, 'kind' | 'systemPrompt'>): string {
   const prompt =
@@ -1207,7 +1213,9 @@ export function resolveSystemPrompt(agent: Pick<AgentDefinition, 'kind' | 'syste
       ? defaultSystemPrompt(agent.kind)
       : withAgentOutputFormat(agent.kind, agent.systemPrompt);
   // A Planner may stop with PLAN_GAP before any Coder money is spent.
-  return agent.kind === PLANNER_AGENT_KIND ? withPlannerPlanGap(prompt) : prompt;
+  if (agent.kind === PLANNER_AGENT_KIND) return withPlannerPlanGap(prompt);
+  // Coders delete their scratch files; reviewers judge the diff, not the repo.
+  return withKindStandingRules(agent.kind, prompt);
 }
 
 export function defaultSystemPrompt(kind: string): string {
@@ -1517,6 +1525,8 @@ export const CODER_SYSTEM_PROMPT = [
   '- If the plan is wrong or incomplete, STOP and respond with a single message starting with `PLAN_GAP:` explaining what\'s missing. The reviewer will decide whether to re-plan.',
   '- Otherwise: implement the changes using the provided tools, run the validation steps the plan lists, and commit when complete.',
   '',
+  CODER_SCRATCH_FILES_INSTRUCTION,
+  '',
   'You ground every decision in the repository state. You never invent files or APIs.',
   FOLLOW_UPS_AS_ISSUES,
   '',
@@ -1712,6 +1722,8 @@ export const REVIEWER_SYSTEM_PROMPT = [
   '- The diff touches files the plan said NOT to touch.',
   '- The change introduces an obvious bug (off-by-one, wrong return type, dropped error handling).',
   '- The change is much larger than the plan suggested.',
+  '',
+  REVIEWER_DIFF_SCOPE_INSTRUCTION,
   '',
   AGENT_OUTPUT_FORMATS.Reviewer.instruction,
   '',

@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
+import { findStockSkill } from '@mergecrew/skills';
 import { MAX_CONTINUATIONS, unfinishedStopOf } from '@mergecrew/domain';
 import {
   afterUnfinishedSave,
@@ -95,6 +96,32 @@ describe('commitUnfinishedWork', () => {
     expect(git('log', '-1', '--format=%s|%an|%ae')).toBe(
       'WIP: unfinished (turn limit reached)|Mergecrew Bot|mergecrew@org-1.mergecrew.dev',
     );
+    expect(git('status', '--porcelain')).toBe('');
+  });
+
+  it('saves deletions and renames made with repo.delete_file / repo.move_file', async () => {
+    const { ws, git } = await workspace();
+    await fs.mkdir(path.join(ws, 'src'));
+    await fs.writeFile(path.join(ws, 'src', 'a.ts'), 'export const a = 1;\n');
+    await fs.writeFile(path.join(ws, 'tmpprobe.test.ts'), "it.skip('scratch', () => {});\n");
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@x.y', 'commit', '-q', '-m', 'probe');
+    const skill = (name: string) => findStockSkill(name)!;
+    const ctx = { workspacePath: ws } as never;
+    await skill('repo.delete_file').execute({ path: 'tmpprobe.test.ts' }, ctx);
+    await skill('repo.move_file').execute({ from: 'src/a.ts', to: 'src/b.ts' }, ctx);
+
+    const r = await commitUnfinishedWork({
+      workspacePath: ws,
+      runBranch: 'mergecrew/run-mv',
+      organizationId: 'org-1',
+      message: 'WIP',
+    });
+    expect(r!.paths.sort()).toEqual(['src/a.ts', 'src/b.ts', 'tmpprobe.test.ts']);
+    const status = git('show', '--name-status', '--find-renames', '--format=', 'HEAD')
+      .split('\n')
+      .sort();
+    expect(status).toEqual(['D\ttmpprobe.test.ts', 'R100\tsrc/a.ts\tsrc/b.ts']);
     expect(git('status', '--porcelain')).toBe('');
   });
 

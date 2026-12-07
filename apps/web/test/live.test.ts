@@ -74,6 +74,11 @@ describe('describeTool', () => {
     );
     expect(describeTool('repo.read_file', 'read src/a.ts lines 1-40 of 90')).toBe('reading src/a.ts');
     expect(describeTool('repo.write_file', 'wrote src/a.test.ts')).toBe('writing src/a.test.ts');
+    expect(describeTool('repo.delete_file', 'deleted src/tmpprobe.test.ts')).toBe(
+      'deleting src/tmpprobe.test.ts',
+    );
+    expect(describeTool('repo.delete_file', 'deleted 3 files')).toBe('deleting files');
+    expect(describeTool('repo.move_file', 'moved src/a.ts to src/b.ts')).toBe('moving src/a.ts');
     expect(describeTool('web.search', '')).toBe('searching the web');
     expect(describeTool('web.fetch_url', '200 https://www.example.com/a/b')).toBe('reading a page on example.com');
     expect(describeTool('web.search', '3 results')).toBe('searching the web');

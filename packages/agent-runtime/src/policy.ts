@@ -249,6 +249,19 @@ function pathsFromInput(skillName: string, input: unknown): string[] {
   if (skillName === 'repo.write_file' || skillName === 'repo.edit_file') {
     return typeof i.path === 'string' ? [normalizeRel(i.path)] : [];
   }
+  // Deleting or moving a file changes it like a write: every path it
+  // touches (both ends of a move) goes through the same rules.
+  if (skillName === 'repo.delete_file') {
+    const all = [i.path, ...(Array.isArray(i.paths) ? i.paths : [])];
+    return all
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0)
+      .map(normalizeRel);
+  }
+  if (skillName === 'repo.move_file') {
+    return [i.from, i.to]
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0)
+      .map(normalizeRel);
+  }
   if (skillName === 'repo.read_file' || skillName === 'repo.list_paths' || skillName === 'repo.search') {
     return [];
   }

@@ -56,7 +56,7 @@ An **agent** is a model with a role, a prompt, a set of tools (called skills), a
 - Planners, reviewers, discovery and PM agents only read the repo. In [backlog mode](#tasks-the-backlog) a planner or PM can also list and file issues.
 - QA can also install dependencies and run the test suite.
 - Post-deploy reporters (observation, design reviewer, bug triage) read and can file issues.
-- Coders and engineers can edit files, run checks and commit.
+- Coders and engineers can edit files, run checks and commit. Their file skills are `repo.write_file`, `repo.edit_file`, `repo.delete_file` (files only, never folders) and `repo.move_file` (rename or move one file, never over an existing one). Deleting or moving a file follows the same path rules as writing it: a denied or do-not-touch path is refused on either side of a move.
 - A doc writer can only change documentation files.
 
 These limits apply even if a lifecycle lists more tools for an agent. The editor warns you when that happens.
@@ -115,6 +115,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - repo.git.commit

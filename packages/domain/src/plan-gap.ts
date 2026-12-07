@@ -42,6 +42,50 @@ export function withPlannerPlanGap(prompt: string): string {
 }
 
 /**
+ * Coders sometimes write throwaway probe tests to read real values (for
+ * instance to re-pin a test). Left in the workspace they get committed.
+ */
+export const CODER_SCRATCH_FILES_HEADING = 'Scratch files:';
+export const CODER_SCRATCH_FILES_INSTRUCTION = [
+  CODER_SCRATCH_FILES_HEADING,
+  'Scratch or probe files you create to inspect values (a throwaway test, a printout) must be deleted with repo.delete_file before you commit. Never commit one, not even emptied or skipped.',
+].join('\n');
+
+/** Agent kinds that write code and get `CODER_SCRATCH_FILES_INSTRUCTION`. */
+export const SCRATCH_FILE_RULE_KINDS: readonly string[] = [
+  'Coder',
+  'BackendEngineer',
+  'FrontendEngineer',
+];
+
+/**
+ * A Reviewer judges the pull request's own changes. Asking for changes
+ * to a file the pull request doesn't touch (already on the base branch)
+ * stalls the review loop: the Coder's fix wouldn't belong in this PR.
+ */
+export const REVIEWER_DIFF_SCOPE_HEADING = 'Judge the diff, not the repo:';
+export const REVIEWER_DIFF_SCOPE_INSTRUCTION = [
+  REVIEWER_DIFF_SCOPE_HEADING,
+  "Judge the pull request's diff against its base. A problem in a file the pull request doesn't touch is a note in your reasoning, not a reason to request changes; you may suggest a follow-up issue for it.",
+].join('\n');
+
+/**
+ * `prompt` with the standing rules for its agent kind appended (each
+ * unless the prompt already has it): the scratch-file rule for code
+ * writing kinds, the diff-scope rule for reviewers. Other kinds get
+ * `prompt` unchanged.
+ */
+export function withKindStandingRules(kind: string, prompt: string): string {
+  if (SCRATCH_FILE_RULE_KINDS.includes(kind) && !prompt.includes(CODER_SCRATCH_FILES_HEADING)) {
+    return `${prompt.trimEnd()}\n\n${CODER_SCRATCH_FILES_INSTRUCTION}`;
+  }
+  if (kind === 'Reviewer' && !prompt.includes(REVIEWER_DIFF_SCOPE_HEADING)) {
+    return `${prompt.trimEnd()}\n\n${REVIEWER_DIFF_SCOPE_INSTRUCTION}`;
+  }
+  return prompt;
+}
+
+/**
  * True when a step's output is a `PLAN_GAP:` answer: a Coder's final text,
  * or a Planner's plan (`{ planMarkdown }`) that is one.
  */

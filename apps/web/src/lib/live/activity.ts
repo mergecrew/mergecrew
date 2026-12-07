@@ -34,6 +34,12 @@ export function describeTool(name: string | undefined, brief?: string, isError?:
   } else if (n === 'repo.write_file') {
     const p = firstMatch(/^wrote (\S+)/, brief);
     text = p ? `writing ${p}` : 'writing a file';
+  } else if (n === 'repo.delete_file') {
+    const p = firstMatch(/^deleted (\S+)$/, brief);
+    text = p ? `deleting ${p}` : 'deleting files';
+  } else if (n === 'repo.move_file') {
+    const p = firstMatch(/^moved (\S+) to/, brief);
+    text = p ? `moving ${p}` : 'moving a file';
   } else if (n === 'repo.search') {
     text = 'searching the code';
   } else if (n === 'repo.list_paths') {

@@ -8,9 +8,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   AGENT_OUTPUT_FORMATS,
+  CODER_SCRATCH_FILES_INSTRUCTION,
   MergecrewConfig,
   PLANNER_PLAN_GAP_INSTRUCTION,
   PLANNER_PINNED_TESTS_INSTRUCTION,
+  REVIEWER_DIFF_SCOPE_INSTRUCTION,
   STOCK_LIFECYCLE_TEMPLATES,
   findStockLifecycleTemplate,
   type AgentDefinition,
@@ -18,6 +20,7 @@ import {
 } from '@mergecrew/domain';
 import {
   BUG_TRIAGE_SYSTEM_PROMPT,
+  CODER_SYSTEM_PROMPT,
   DESIGN_REVIEWER_SYSTEM_PROMPT,
   DOC_WRITER_SYSTEM_PROMPT,
   OBSERVATION_SYSTEM_PROMPT,
@@ -164,7 +167,10 @@ describe('custom systemPrompt overrides', () => {
       '- <specific change>',
       '```',
     ].join('\n');
-    expect(resolveSystemPrompt(agent('Reviewer', custom))).toBe(custom);
+    // Only the Reviewer's standing diff-scope rule is added.
+    expect(resolveSystemPrompt(agent('Reviewer', custom))).toBe(
+      `${custom}\n\n${REVIEWER_DIFF_SCOPE_INSTRUCTION}`,
+    );
   });
 
   it('a prompt that names only some verdict values still gets the format', () => {
@@ -172,10 +178,8 @@ describe('custom systemPrompt overrides', () => {
     expect(resolveSystemPrompt(agent('QA', custom))).toContain(AGENT_OUTPUT_FORMATS.QA.instruction);
   });
 
-  it('kinds whose output is not parsed are left alone', () => {
+  it('kinds whose output is not parsed and that have no standing rule are left alone', () => {
     for (const kind of [
-      'Coder',
-      'BackendEngineer',
       'SRE',
       'PM',
       'Discovery',
@@ -197,5 +201,41 @@ describe('custom systemPrompt overrides', () => {
   it('agents without a systemPrompt get the built-in prompt', () => {
     expect(resolveSystemPrompt(agent('QA'))).toBe(QA_SYSTEM_PROMPT);
     expect(resolveSystemPrompt(agent('Reviewer'))).toBe(REVIEWER_SYSTEM_PROMPT);
+    expect(resolveSystemPrompt(agent('Coder'))).toBe(CODER_SYSTEM_PROMPT);
+  });
+});
+
+describe('standing rules: scratch files and the review scope', () => {
+  const agent = (kind: string, systemPrompt?: string) =>
+    ({ kind, systemPrompt }) as Pick<AgentDefinition, 'kind' | 'systemPrompt'>;
+
+  it('the built-in Coder prompt says to delete scratch files with repo.delete_file before committing', () => {
+    expect(CODER_SCRATCH_FILES_INSTRUCTION).toMatch(/repo\.delete_file before you commit/);
+    expect(resolveSystemPrompt(agent('Coder'))).toContain(CODER_SCRATCH_FILES_INSTRUCTION);
+  });
+
+  it('custom prompts of code-writing kinds get the scratch-file rule once', () => {
+    for (const kind of ['Coder', 'BackendEngineer', 'FrontendEngineer']) {
+      const resolved = resolveSystemPrompt(agent(kind, 'Custom prompt.'));
+      expect(resolved).toBe(`Custom prompt.\n\n${CODER_SCRATCH_FILES_INSTRUCTION}`);
+      expect(resolveSystemPrompt(agent(kind, resolved))).toBe(resolved);
+    }
+  });
+
+  it('the Reviewer judges the diff against its base; untouched files are notes, not change requests', () => {
+    expect(REVIEWER_DIFF_SCOPE_INSTRUCTION).toMatch(/diff against its base/);
+    expect(REVIEWER_DIFF_SCOPE_INSTRUCTION).toMatch(/not a reason to request changes/);
+    expect(resolveSystemPrompt(agent('Reviewer'))).toContain(REVIEWER_DIFF_SCOPE_INSTRUCTION);
+    const custom = resolveSystemPrompt(agent('Reviewer', 'Custom prompt.'));
+    expect(custom).toContain(REVIEWER_DIFF_SCOPE_INSTRUCTION);
+    expect(resolveSystemPrompt(agent('Reviewer', custom))).toBe(custom);
+  });
+
+  it('other kinds get neither rule', () => {
+    for (const kind of ['Planner', 'QA', 'DesignReviewer', 'SRE']) {
+      const resolved = resolveSystemPrompt(agent(kind));
+      expect(resolved).not.toContain(CODER_SCRATCH_FILES_INSTRUCTION);
+      expect(resolved).not.toContain(REVIEWER_DIFF_SCOPE_INSTRUCTION);
+    }
   });
 });
