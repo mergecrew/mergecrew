@@ -12,6 +12,7 @@ import { downgradeUntrustedBuiltinProfiles } from './runner-trust.js';
 import { ISSUES_QUEUE, runReconcileJob } from './github-issue-sync.js';
 import { syncRunIssueComments } from './issue-run-comments.js';
 import { AUTO_MERGE_JOB, runAutoMergeJob } from './auto-merge.js';
+import { APPROVAL_PR_SYNC_JOB, runApprovalPrSyncJob } from './approval-pr-sync.js';
 import { STEP_QUEUE_EVENTS_MAX_LEN } from '@mergecrew/domain';
 
 const logger = pino({
@@ -68,13 +69,15 @@ const webhookWorker = new Worker(
 // claim label and comments (enqueued by the eventlog fanout). A run
 // whose issue turns out to be closed or taken when it claims it is
 // cancelled through the orchestrator. Also worker-cron's `auto-merge`
-// pass for projects where mergecrew merges its own pull requests.
+// pass for projects where mergecrew merges its own pull requests, and
+// the `approval-pr-sync` pass that resolves approvals whose PR finished.
 // Concurrency 1 keeps the GitHub traffic gentle and serializes a run's
 // comment updates; webhooks are handled on webhook.inbound.
 const issuesWorker = new Worker(
   ISSUES_QUEUE,
   async (job: Job) => {
     if (job.name === 'reconcile') return runReconcileJob(job.data, { logger, redis: conn });
+    if (job.name === APPROVAL_PR_SYNC_JOB) return runApprovalPrSyncJob(job.data, { logger });
     if (job.name === AUTO_MERGE_JOB) {
       return runAutoMergeJob(job.data, { logger, emit: (e) => eventlog.emit(e) });
     }

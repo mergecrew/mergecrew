@@ -23,6 +23,12 @@ import {
 import { formatUsd, runTitleOrFallback, type RunListSummary } from '@/lib/runs-list';
 import { projectStatusTile, runNowDisabledReason, type RunReadiness } from '@/lib/run-readiness';
 import { promotionConfigured as isPromotionConfigured } from '@/lib/digest-actions';
+import {
+  approvalInboxHref,
+  approvalLabel,
+  approvalPrLink,
+  type ApprovalLike,
+} from '@/lib/approvals';
 
 type Project = {
   id: string;
@@ -54,9 +60,7 @@ type Run = {
   outcome?: { text: string } | null;
 };
 
-type ApprovalRequest = {
-  id: string;
-  kind?: string | null;
+type ApprovalRequest = ApprovalLike & {
   createdAt: string;
 };
 
@@ -419,24 +423,53 @@ export default async function ProjectOverview({
             </div>
             <Card>
               <ul className="m-0 list-none p-0">
-                {approvals.map((a, i) => (
-                  <li
-                    key={a.id}
-                    className={i < approvals.length - 1 ? 'border-b border-hair-2' : ''}
-                  >
-                    <div className="flex items-center justify-between gap-3 px-4 py-3">
-                      <div>
-                        <div className="text-[14px] font-medium">{a.kind ?? 'Approval'}</div>
-                        <div className="font-mono text-[11.5px] text-muted">
-                          {relativeTime(a.createdAt)}
+                {approvals.map((a, i) => {
+                  const pr = approvalPrLink(a);
+                  const title = a.changeset?.title?.trim();
+                  return (
+                    <li
+                      key={a.id}
+                      className={i < approvals.length - 1 ? 'border-b border-hair-2' : ''}
+                    >
+                      <div className="flex items-center justify-between gap-3 px-4 py-3">
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-medium">
+                            {approvalLabel(a.reason, a.details)}
+                          </div>
+                          {title && (
+                            <div className="truncate text-[13px] text-ink-2" title={title}>
+                              {title}
+                            </div>
+                          )}
+                          <div className="font-mono text-[11.5px] text-muted">
+                            {pr && (
+                              <>
+                                <a
+                                  href={pr.href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-accent underline-offset-[3px] hover:underline"
+                                >
+                                  {pr.label} ↗
+                                </a>
+                                {' · '}
+                              </>
+                            )}
+                            {relativeTime(a.createdAt)}
+                          </div>
                         </div>
+                        <LinkButton
+                          href={approvalInboxHref(slug, a.id)}
+                          variant="accent"
+                          size="sm"
+                          className="shrink-0"
+                        >
+                          Review
+                        </LinkButton>
                       </div>
-                      <LinkButton href={`/orgs/${slug}/inbox`} variant="accent" size="sm">
-                        Review
-                      </LinkButton>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             </Card>
           </section>

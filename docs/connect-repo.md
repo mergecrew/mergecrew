@@ -48,6 +48,7 @@ Events to subscribe to:
 
 - **Issues**, so labelling an issue queues it as a task right away. Without it, a periodic pass picks issues up later.
 - **Repository**, so a transferred repo stops being used.
+- **Pull request**, so an approval request on a pull request someone merges or closes on GitHub is resolved right away. Without it, a periodic pass resolves it later.
 
 GitHub always sends installation events. Mergecrew uses them to drop a binding when the App is uninstalled, pause it when it's suspended, and disconnect a repo removed from the installation.
 

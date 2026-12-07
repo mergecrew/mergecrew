@@ -5,6 +5,12 @@ import { TenantContextService } from '../../common/tenant-context.service.js';
 import { QueueService } from '../../common/queue.service.js';
 import { EventlogService } from '../../common/eventlog.service.js';
 
+/**
+ * What an approval row shows about the changeset it holds: its title and
+ * pull request. Same tenant scope as the approval itself.
+ */
+const CHANGESET_SUMMARY = { id: true, title: true, prNumber: true, prUrl: true } as const;
+
 @Injectable()
 export class ApprovalService {
   constructor(
@@ -20,7 +26,7 @@ export class ApprovalService {
       tx.approvalRequest.findMany({
         where: { organizationId: t.organizationId, resolvedAt: null },
         orderBy: { createdAt: 'asc' },
-        include: { project: { select: { slug: true } } },
+        include: { project: { select: { slug: true } }, changeset: { select: CHANGESET_SUMMARY } },
       }),
     );
     // Flatten the project slug into the response so the inbox UI can
@@ -39,6 +45,7 @@ export class ApprovalService {
       tx.approvalRequest.findMany({
         where: { projectId: project.id, organizationId: t.organizationId, resolvedAt: null },
         orderBy: { createdAt: 'asc' },
+        include: { changeset: { select: CHANGESET_SUMMARY } },
       }),
     );
   }
