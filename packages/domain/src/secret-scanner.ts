@@ -139,7 +139,11 @@ export function scanText(text: string, location = 'text', opts: ScanOpts = {}): 
 }
 
 /** Recursively scan every string (and object key) inside `value`. */
-export function scanValue(value: unknown, location = 'input', opts: ScanOpts = {}): SecretFinding[] {
+export function scanValue(
+  value: unknown,
+  location = 'input',
+  opts: ScanOpts = {},
+): SecretFinding[] {
   const out: SecretFinding[] = [];
   const seen = new Set<unknown>();
   const visit = (v: unknown, loc: string, depth: number) => {
