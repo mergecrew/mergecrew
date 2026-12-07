@@ -78,6 +78,8 @@ const GENERIC_CAREFUL_PARSED: MergecrewConfigInput = {
         'repo.read_file',
         'repo.write_file',
         'repo.edit_file',
+        'repo.delete_file',
+        'repo.move_file',
         'repo.list_paths',
         'repo.search',
         'repo.git.commit',
@@ -116,6 +118,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - repo.git.commit
@@ -166,6 +170,8 @@ const NEXTJS_VERCEL_PARSED: MergecrewConfigInput = {
         'repo.read_file',
         'repo.write_file',
         'repo.edit_file',
+        'repo.delete_file',
+        'repo.move_file',
         'repo.list_paths',
         'repo.search',
         'repo.git.commit',
@@ -209,6 +215,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - repo.git.commit
@@ -259,6 +267,8 @@ const PYTHON_RENDER_PARSED: MergecrewConfigInput = {
         'repo.read_file',
         'repo.write_file',
         'repo.edit_file',
+        'repo.delete_file',
+        'repo.move_file',
         'repo.list_paths',
         'repo.search',
         'repo.git.commit',
@@ -302,6 +312,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - repo.git.commit
@@ -352,6 +364,8 @@ const GO_FLY_PARSED: MergecrewConfigInput = {
         'repo.read_file',
         'repo.write_file',
         'repo.edit_file',
+        'repo.delete_file',
+        'repo.move_file',
         'repo.list_paths',
         'repo.search',
         'repo.git.commit',
@@ -395,6 +409,8 @@ agents:
       - repo.read_file
       - repo.write_file
       - repo.edit_file
+      - repo.delete_file
+      - repo.move_file
       - repo.list_paths
       - repo.search
       - repo.git.commit

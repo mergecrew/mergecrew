@@ -131,6 +131,56 @@ describe('repo.edit_file goes through the same path policy as repo.write_file', 
   });
 });
 
+describe('repo.delete_file and repo.move_file go through the same path policy as repo.write_file', () => {
+  const policy = new PolicyEngine({ ...base, agentDoNotTouch: ['docs/BACKLOG.md'] });
+
+  it('allows ordinary paths', async () => {
+    expect(await policy.checkCall('repo.delete_file', { path: 'src/tmpprobe.test.ts' })).toEqual({
+      ok: true,
+    });
+    expect(await policy.checkCall('repo.move_file', { from: 'src/a.ts', to: 'src/b.ts' })).toEqual({
+      ok: true,
+    });
+  });
+
+  it('checks every path of a multi-file delete', async () => {
+    expect(
+      await policy.checkCall('repo.delete_file', { paths: ['src/a.ts', 'docs/BACKLOG.md'] }),
+    ).toMatchObject({
+      ok: false,
+      refuse: true,
+    });
+    expect(
+      await policy.checkCall('repo.delete_file', { path: 'src/a.ts', paths: ['.env'] }),
+    ).toMatchObject({
+      ok: false,
+      hard: true,
+    });
+  });
+
+  it('checks both ends of a move', async () => {
+    expect(await policy.checkCall('repo.move_file', { from: '.env', to: 'env.txt' })).toMatchObject(
+      { ok: false, hard: true },
+    );
+    expect(
+      await policy.checkCall('repo.move_file', { from: 'notes.md', to: 'docs/BACKLOG.md' }),
+    ).toMatchObject({
+      ok: false,
+      refuse: true,
+    });
+    expect(
+      await policy.checkCall('repo.move_file', { from: 'src/a.ts', to: 'src/../../a.ts' }),
+    ).toMatchObject({
+      ok: false,
+      hard: true,
+    });
+  });
+
+  it('gates CI paths like a write', () => {
+    expect(policy.check('repo.delete_file', { path: '.github/workflows/ci.yml' }).ok).toBe(false);
+  });
+});
+
 describe('agent writable paths (DocWriter writes docs only)', () => {
   const docs = ['docs/**', 'doc/**', '**/docs/**', '**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc'];
   const policy = new PolicyEngine({ ...base, agentWritablePaths: docs });

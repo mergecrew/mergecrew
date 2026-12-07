@@ -333,6 +333,119 @@ export async function safeWriteWorkspaceFile(
 }
 
 /**
+ * The final component of a workspace path, reached through its verified
+ * parent directory: `target` is the path to hand to lstat / unlink /
+ * rename (through the pinned directory fd on Linux), `close` releases
+ * that fd. The parent must exist (ENOENT otherwise).
+ */
+async function openEntry(
+  root: string,
+  rel: string,
+  opts: { createParents?: boolean; verb: string },
+): Promise<{ target: string; dirReal: string; close: () => Promise<void> }> {
+  const abs = resolveTextual(root, rel);
+  assertNotGitMetadata(path.relative(root, abs), rel);
+  if (abs === root)
+    throw new WorkspacePathError(`cannot ${opts.verb} the workspace root: ${rel}`, 'not_file');
+  if (opts.createParents) await ensureDirInside(root, path.dirname(abs), rel);
+  const { dir, real: dirReal } = await openVerifiedDir(root, path.dirname(abs), rel);
+  const base = path.basename(abs);
+  const expected = path.join(dirReal, base);
+  assertNotGitMetadata(path.relative(root, expected), rel);
+  return {
+    target: dir ? `/proc/self/fd/${dir.fd}/${base}` : expected,
+    dirReal,
+    close: async () => {
+      await dir?.close().catch(() => {});
+    },
+  };
+}
+
+/** Portable fallback (no pinned fds): the parent must still be where it was verified. */
+async function assertDirUnchanged(dirReal: string, original: string): Promise<void> {
+  if (HAS_PROC_FD) return;
+  const again = await fs.realpath(dirReal).catch(() => null);
+  if (again !== dirReal)
+    throw new WorkspacePathError(`path changed during operation: ${original}`, 'race');
+}
+
+/**
+ * Delete one file inside the workspace. A symlink is removed itself
+ * (never its target). Folders are refused (`is_dir`), as is git metadata;
+ * a missing file throws ENOENT. With `checkOnly` every check runs and
+ * nothing is removed, so a caller deleting several files can verify all
+ * of them first.
+ */
+export async function safeDeleteWorkspaceFile(
+  workspacePath: string,
+  rel: string,
+  opts: { checkOnly?: boolean } = {},
+): Promise<void> {
+  const root = await workspaceRealRoot(workspacePath);
+  const entry = await openEntry(root, rel, { verb: 'delete' });
+  try {
+    const st = await fs.lstat(entry.target);
+    if (st.isDirectory()) {
+      throw new WorkspacePathError(`is a folder, not a file: ${rel}`, 'is_dir');
+    }
+    if (!st.isFile() && !st.isSymbolicLink()) {
+      throw new WorkspacePathError(`not a regular file: ${rel}`, 'not_file');
+    }
+    if (opts.checkOnly) return;
+    await assertDirUnchanged(entry.dirReal, rel);
+    await fs.unlink(entry.target);
+  } finally {
+    await entry.close();
+  }
+}
+
+/**
+ * Move (rename) one regular file inside the workspace, creating the
+ * destination's parent folders as needed. Refuses folders, symlinks,
+ * git metadata on either side and an existing destination (except the
+ * same file under a different letter case on a case-insensitive disk).
+ * A missing source throws ENOENT.
+ */
+export async function safeMoveWorkspaceFile(
+  workspacePath: string,
+  fromRel: string,
+  toRel: string,
+): Promise<void> {
+  const root = await workspaceRealRoot(workspacePath);
+  if (resolveTextual(root, fromRel) === resolveTextual(root, toRel)) {
+    throw new WorkspacePathError(
+      `source and destination are the same path: ${fromRel}`,
+      'same_path',
+    );
+  }
+  const src = await openEntry(root, fromRel, { verb: 'move' });
+  try {
+    const st = await fs.lstat(src.target);
+    if (st.isDirectory())
+      throw new WorkspacePathError(`is a folder, not a file: ${fromRel}`, 'is_dir');
+    if (st.isSymbolicLink())
+      throw new WorkspacePathError(`refusing to move a symlink: ${fromRel}`, 'symlink');
+    if (!st.isFile()) throw new WorkspacePathError(`not a regular file: ${fromRel}`, 'not_file');
+    const dst = await openEntry(root, toRel, { verb: 'move to', createParents: true });
+    try {
+      const existing = await fs
+        .lstat(dst.target)
+        .catch((e: any) => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
+      if (existing && !(existing.ino === st.ino && existing.dev === st.dev)) {
+        throw new WorkspacePathError(`destination already exists: ${toRel}`, 'exists');
+      }
+      await assertDirUnchanged(src.dirReal, fromRel);
+      await assertDirUnchanged(dst.dirReal, toRel);
+      await fs.rename(src.target, dst.target);
+    } finally {
+      await dst.close();
+    }
+  } finally {
+    await src.close();
+  }
+}
+
+/**
  * Resolve a workspace-relative directory for listing. Returns its
  * realpath; refuses escapes and git metadata. The directory must exist.
  */

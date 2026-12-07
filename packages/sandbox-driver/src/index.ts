@@ -74,6 +74,8 @@ export {
   SAFE_FS_PINNED_FDS,
   isGitMetadataPath,
   resolveTextual,
+  safeDeleteWorkspaceFile,
+  safeMoveWorkspaceFile,
   safeReadWorkspaceFile,
   safeResolveWorkspaceDir,
   safeWriteWorkspaceFile,

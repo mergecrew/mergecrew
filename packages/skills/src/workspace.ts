@@ -4,6 +4,8 @@ import { ValidationError } from '@mergecrew/domain';
 import {
   WorkspacePathError,
   isGitMetadataPath as coreIsGitMetadataPath,
+  safeDeleteWorkspaceFile,
+  safeMoveWorkspaceFile,
   safeReadWorkspaceFile,
   safeResolveWorkspaceDir,
   safeWriteWorkspaceFile,
@@ -136,6 +138,27 @@ export async function writeWorkspaceFile(
   data: string | Buffer,
 ): Promise<void> {
   return safeWriteWorkspaceFile(workspacePath, rel, data).catch(toValidation);
+}
+
+/**
+ * Delete a workspace file (symlink-safe, git metadata denied, folders
+ * refused). `checkOnly` runs every check without deleting.
+ */
+export async function deleteWorkspaceFile(
+  workspacePath: string,
+  rel: string,
+  opts: { checkOnly?: boolean } = {},
+): Promise<void> {
+  return safeDeleteWorkspaceFile(workspacePath, rel, opts).catch(toValidation);
+}
+
+/** Move a workspace file (symlink-safe, git metadata denied, no overwrite). */
+export async function moveWorkspaceFile(
+  workspacePath: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  return safeMoveWorkspaceFile(workspacePath, from, to).catch(toValidation);
 }
 
 /**

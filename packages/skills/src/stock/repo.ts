@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { ValidationError, withClosingKeywords } from '@mergecrew/domain';
 import {
   RUN_BRANCH_PREFIX,
@@ -7,9 +8,11 @@ import {
 } from '@mergecrew/adapters-vcs';
 import type { AnySkill, SkillExecutionContext } from '../types.js';
 import {
+  deleteWorkspaceFile,
   describeMissingPath,
   isGitMetadataPath,
   isMissingPathError,
+  moveWorkspaceFile,
   normalizeWorkspaceRel,
   readWorkspaceFile,
   walkWorkspace,
@@ -223,6 +226,125 @@ const repoWriteFile: AnySkill = {
       output: { path: input.path, bytes: Buffer.byteLength(content, 'utf8') },
       brief: `wrote ${input.path}`,
     };
+  },
+};
+
+/** Most files one `repo.delete_file` call removes. */
+const DELETE_MAX_PATHS = 100;
+
+/**
+ * Turn a delete / move failure on `rel` into the error the agent sees:
+ * a missing path names the nearest existing folder (like repo.read_file),
+ * a folder says that only files can be deleted or moved.
+ */
+async function describeFileOpError(
+  ctx: SkillExecutionContext,
+  skill: string,
+  rel: string,
+  err: unknown,
+): Promise<never> {
+  if (isMissingPathError(err)) {
+    const hint = await describeMissingPath(ctx.workspacePath!, rel, { skipDirs: SKIP_DIRS });
+    throw new ValidationError(`${skill}: ${hint} Check the path with repo.list_paths.`, {
+      code: 'not_found',
+    });
+  }
+  if ((err as { details?: { code?: unknown } })?.details?.code === 'is_dir') {
+    throw new ValidationError(
+      `${skill}: ${normalizeWorkspaceRel(rel)} is a folder. Only files can be deleted or moved: list it with repo.list_paths and handle its files one by one.`,
+      { code: 'is_dir' },
+    );
+  }
+  if (err instanceof ValidationError) {
+    throw new ValidationError(
+      `${skill}: ${err.message}`,
+      (err as { details?: Record<string, unknown> }).details,
+    );
+  }
+  throw err;
+}
+
+const repoDeleteFile: AnySkill = {
+  name: 'repo.delete_file',
+  description:
+    'Delete files from the repository working tree: `path` for one file, or `paths` for several (up to 100). Files only, not folders. Every path is checked first; if any is missing or refused, nothing is deleted and the error says which. Use it to remove scratch or probe files you created before you commit, or files the task makes obsolete. repo.git.commit records the deletion.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      paths: { type: 'array', items: { type: 'string' }, maxItems: DELETE_MAX_PATHS },
+    },
+    additionalProperties: false,
+  },
+  sideEffectClass: 'write_workspace',
+  capabilities: ['fs.write'],
+  async execute(input: any, ctx) {
+    if (!ctx.workspacePath) throw new ValidationError('repo.delete_file: workspacePath required');
+    const requested = [
+      ...(typeof input.path === 'string' ? [input.path] : []),
+      ...(Array.isArray(input.paths) ? input.paths : []),
+    ];
+    if (requested.length === 0 || requested.some((p) => typeof p !== 'string' || p.length === 0)) {
+      throw new ValidationError('repo.delete_file: give `path` or `paths` (non-empty strings)');
+    }
+    if (requested.length > DELETE_MAX_PATHS) {
+      throw new ValidationError(`repo.delete_file: at most ${DELETE_MAX_PATHS} paths per call`);
+    }
+    // `./a` and `a` are one file; absolute and `..` paths stay as given (and are refused).
+    const paths = [
+      ...new Set(requested.map((p: string) => path.posix.normalize(p.replace(/\\/g, '/')))),
+    ];
+    // Check every path before deleting any, so a bad path changes nothing.
+    for (const p of paths) {
+      await deleteWorkspaceFile(ctx.workspacePath, p, { checkOnly: true }).catch((err) =>
+        describeFileOpError(ctx, 'repo.delete_file', p, err),
+      );
+    }
+    for (const p of paths) {
+      await deleteWorkspaceFile(ctx.workspacePath, p).catch((err) =>
+        describeFileOpError(ctx, 'repo.delete_file', p, err),
+      );
+    }
+    return {
+      output: { deleted: paths },
+      brief: paths.length === 1 ? `deleted ${paths[0]}` : `deleted ${paths.length} files`,
+    };
+  },
+};
+
+const repoMoveFile: AnySkill = {
+  name: 'repo.move_file',
+  description:
+    'Move or rename a file in the repository working tree (`from` and `to` relative to the repository root), creating the destination folders as needed. Files only, not folders; refuses to overwrite an existing file. The content is unchanged; update imports and references with repo.edit_file. repo.git.commit records the rename.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      from: { type: 'string' },
+      to: { type: 'string' },
+    },
+    required: ['from', 'to'],
+    additionalProperties: false,
+  },
+  sideEffectClass: 'write_workspace',
+  capabilities: ['fs.write'],
+  async execute(input: any, ctx) {
+    if (!ctx.workspacePath) throw new ValidationError('repo.move_file: workspacePath required');
+    const { from, to } = input;
+    if (
+      typeof from !== 'string' ||
+      from.length === 0 ||
+      typeof to !== 'string' ||
+      to.length === 0
+    ) {
+      throw new ValidationError('repo.move_file: `from` and `to` must be non-empty strings');
+    }
+    // The destination's folders are created, so a missing path is the source.
+    await moveWorkspaceFile(ctx.workspacePath, from, to).catch((err) =>
+      describeFileOpError(ctx, 'repo.move_file', from, err),
+    );
+    const src = normalizeWorkspaceRel(from);
+    const dst = normalizeWorkspaceRel(to);
+    return { output: { from: src, to: dst }, brief: `moved ${src} to ${dst}` };
   },
 };
 
@@ -518,6 +640,8 @@ export const repoSkills: AnySkill[] = [
   repoReadFile,
   repoWriteFile,
   repoEditFile,
+  repoDeleteFile,
+  repoMoveFile,
   repoListPaths,
   repoSearch,
   repoCommit,

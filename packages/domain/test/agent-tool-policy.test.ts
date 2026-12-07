@@ -9,12 +9,16 @@ import {
   AGENT_KIND_WRITABLE_PATHS,
   DEFAULT_MAX_STEPS_PER_RUN,
   DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+  STOCK_SKILL_SIDE_EFFECTS,
   agentKindMayUseSkill,
   agentKindWritablePaths,
   lifecycleSkillWarnings,
 } from '../src/agent-tool-policy.js';
 import { MergecrewConfig } from '../src/lifecycle.js';
 import { DEFAULT_MERGECREW_YAML } from '../src/default-mergecrew-yaml.js';
+import { STOCK_LIFECYCLE_TEMPLATES } from '../src/lifecycle-templates.js';
+import { STOCK_CODER_AGENT } from '../src/stock-agents.js';
+import { agentWritesCode } from '../src/unfinished-work.js';
 
 const cfg = (agents: Record<string, unknown>, skills: Record<string, unknown> = {}) =>
   MergecrewConfig.parse({ version: 1, lifecycle: { workflows: [] }, agents, skills });
@@ -115,5 +119,51 @@ describe('writable paths and loop limits', () => {
     expect(a.maxStepsPerRun).toBe(DEFAULT_MAX_STEPS_PER_RUN);
     expect(a.maxToolCallsPerStep).toBe(DEFAULT_MAX_TOOL_CALLS_PER_STEP);
     expect(DEFAULT_MAX_TOOL_CALLS_PER_STEP).toBeGreaterThan(8);
+  });
+});
+
+describe('repo.delete_file and repo.move_file', () => {
+  const skills = ['repo.delete_file', 'repo.move_file'];
+
+  it('are write skills: code-writing kinds get them, read-only kinds never do', () => {
+    for (const name of skills) {
+      const sideEffectClass = STOCK_SKILL_SIDE_EFFECTS[name]!;
+      expect(sideEffectClass).toBe('write_workspace');
+      for (const kind of ['Coder', 'BackendEngineer', 'FrontendEngineer', 'DocWriter']) {
+        expect(agentKindMayUseSkill(kind, { name, sideEffectClass })).toBe(true);
+      }
+      for (const kind of [
+        'Planner',
+        'Reviewer',
+        'Discovery',
+        'PM',
+        'QA',
+        'DesignReviewer',
+        'Observation',
+        'BugTriage',
+      ]) {
+        expect(agentKindMayUseSkill(kind, { name, sideEffectClass })).toBe(false);
+      }
+    }
+  });
+
+  it('are bound wherever repo.edit_file is, in the stock Coder and every stock template', () => {
+    for (const name of skills) expect(STOCK_CODER_AGENT.skills).toContain(name);
+    for (const t of STOCK_LIFECYCLE_TEMPLATES) {
+      for (const [ref, agent] of Object.entries(t.parsed.agents ?? {})) {
+        const bound = (agent.skills ?? []).map((s) => (typeof s === 'string' ? s : s.name));
+        for (const name of skills) {
+          if (bound.includes('repo.edit_file')) expect(bound, `${t.id}.${ref}`).toContain(name);
+          else expect(bound, `${t.id}.${ref}`).not.toContain(name);
+        }
+      }
+      expect(lifecycleSkillWarnings(t.parsed as never), t.id).toEqual([]);
+    }
+  });
+
+  it('count as code-writing skills (unfinished work is saved)', () => {
+    expect(agentWritesCode('Coder', ['repo.read_file', 'repo.delete_file'])).toBe(true);
+    expect(agentWritesCode('Coder', ['repo.move_file'])).toBe(true);
+    expect(agentWritesCode('Reviewer', ['repo.delete_file'])).toBe(false);
   });
 });

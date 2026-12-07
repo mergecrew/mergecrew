@@ -35,6 +35,8 @@ export const UNFINISHED_PR_TITLE_PREFIX = 'Unfinished: ';
 export const CODE_WRITING_SKILLS: readonly string[] = [
   'repo.write_file',
   'repo.edit_file',
+  'repo.delete_file',
+  'repo.move_file',
   'repo.git.commit',
 ];
 

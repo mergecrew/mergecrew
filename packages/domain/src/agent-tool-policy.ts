@@ -53,6 +53,8 @@ export const STOCK_SKILL_SIDE_EFFECTS: Readonly<Record<string, SideEffectClass>>
   'repo.read_file': 'read',
   'repo.edit_file': 'write_workspace',
   'repo.write_file': 'write_workspace',
+  'repo.delete_file': 'write_workspace',
+  'repo.move_file': 'write_workspace',
   'repo.list_paths': 'read',
   'repo.search': 'read',
   'repo.git.commit': 'write_external',
