@@ -66,7 +66,9 @@ export async function handleFanout(
       .add(
         'run-comments',
         { organizationId: job.organizationId, runId: result.event.dailyRunId },
-        { jobId: `run-comments:${job.eventId}`, removeOnComplete: 1000, removeOnFail: 1000 },
+        // BullMQ refuses a custom id with a ':' unless it has exactly three
+        // parts (its repeat-job format), so no colon here.
+        { jobId: `run-comments-${job.eventId}`, removeOnComplete: 1000, removeOnFail: 1000 },
       )
       .catch((err) =>
         logger.warn({ err: (err as Error)?.message ?? String(err), eventId: job.eventId }, 'issue comment enqueue failed'),
