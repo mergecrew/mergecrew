@@ -18,7 +18,7 @@ export interface ApprovalLike {
 
 export function severityFromReason(reason: string): ApprovalSeverity {
   if (reason === 'risk_score_high' || reason === 'blast_radius') return 'high';
-  if (reason === 'review_required') return 'med';
+  if (reason === 'review_required' || reason === 'unfinished') return 'med';
   return 'low';
 }
 
@@ -26,6 +26,7 @@ export function severityGlyph(reason: string): string {
   if (reason === 'risk_score_high') return 'R';
   if (reason === 'blast_radius') return 'B';
   if (reason === 'review_required') return 'V';
+  if (reason === 'unfinished') return 'U';
   return reason.slice(0, 1).toUpperCase();
 }
 
@@ -89,6 +90,13 @@ export function approvalLabel(reason: string, details?: Record<string, unknown> 
       : 'Change over the size limit';
   }
   if (reason === 'review_required') return 'Review required';
+  if (reason === 'unfinished') {
+    // A code-writing step ran out of turns; its draft PR holds the work so far.
+    const saves = num(d.saves);
+    return saves != null && saves > 1
+      ? `Unfinished work: ran out of turns in ${fmt(saves)} runs`
+      : 'Unfinished work: ran out of turns';
+  }
   const gate = GATE_NAMES[reason];
   if (gate) return `Gate: ${gate}`;
   return humanize(reason);

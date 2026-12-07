@@ -332,6 +332,14 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   // Final replies with no text (see handleEmptyFinalReply).
   let emptyInARow = 0;
 
+  // Turn-limit warnings (see dueTurnLimitWarning): only for steps that can
+  // commit, so the work so far is committed before the turns run out.
+  const warnsAtTurnLimit = tools.some((t) => t.name === COMMIT_SKILL);
+  const turnWarningsSent = new Set<TurnLimitWarning>();
+  // The warning added before this turn's model call; agentNode puts it
+  // in the conversation ahead of whatever the turn returns.
+  let pendingWarning: HumanMessage | null = null;
+
   // Unpriced models seen this step, so the warning is emitted once each.
   const unpricedReported = new Set<string>();
   const reportUnpricedModel = async (
@@ -361,6 +369,14 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   };
 
   const agentNode = async (state: State): Promise<Partial<State>> => {
+    const r = await agentTurn(state);
+    if (!pendingWarning) return r;
+    const warning = pendingWarning;
+    pendingWarning = null;
+    return { ...r, messages: [warning, ...(r.messages ?? [])] };
+  };
+
+  const agentTurn = async (state: State): Promise<Partial<State>> => {
     if (abortSignal.aborted) {
       return { outcome: { kind: 'cancelled' } };
     }
@@ -371,6 +387,19 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     if (stopReason) {
       return { outcome: { kind: 'budget_exhausted', reason: stopReason } };
     }
+    // Near the turn limit: ask the model to commit what it has and stop.
+    // Not right after a paused server-tool turn, which must resume as is.
+    const lastMessage = state.messages[state.messages.length - 1];
+    const due =
+      warnsAtTurnLimit && lastMessage?.getType() !== 'ai'
+        ? dueTurnLimitWarning(state.iteration, maxIters, turnWarningsSent)
+        : null;
+    if (due) {
+      turnWarningsSent.add(due);
+      if (due === 'final') turnWarningsSent.add('early');
+      pendingWarning = new HumanMessage(turnLimitWarningText(due, maxIters - state.iteration));
+    }
+    const conversation = pendingWarning ? [...state.messages, pendingWarning] : state.messages;
 
     const need = ctx.capabilityFromAgent();
     let resolved;
@@ -419,7 +448,7 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
 
     // Client-side trimming changes only what is sent: state.messages (and
     // so the transcript) keeps every tool output in full.
-    const sent = serverTrim ? state.messages : await contextFor(state.messages);
+    const sent = serverTrim ? conversation : await contextFor(conversation);
     const startedAt = Date.now();
     let aiMessage: AIMessage;
     try {
@@ -461,7 +490,7 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     // reads summed over their inner calls, so estimate from text then.
     lastPrompt =
       promptTokens(usage) > 0 && webSearchRequests(aiMessage) === 0
-        ? { tokens: promptTokens(usage) + usage.outputTokens, messages: state.messages.length + 1 }
+        ? { tokens: promptTokens(usage) + usage.outputTokens, messages: conversation.length + 1 }
         : null;
     // Never $0 for an unknown model: an unpriced model is charged at the
     // provider's highest list rate, so USD budgets and caps still trip.
@@ -916,6 +945,61 @@ export const MAX_TRUNCATED_REPLIES_IN_A_ROW = 2;
 export const TRUNCATED_TOOL_CALL_ERROR =
   'not run: your reply hit the output token limit, so this call\'s input may be incomplete. ' +
   'Send the call again; split a large file write into smaller edits.';
+
+/** The skill a step commits its work with; steps bound to it get turn-limit warnings. */
+export const COMMIT_SKILL = 'repo.git.commit';
+
+/** Share of the turn budget after which a committing step is warned (85%). */
+export const TURN_LIMIT_WARNING_FRACTION = 0.85;
+
+/** Turns left when the last warning is sent. */
+export const TURN_LIMIT_FINAL_TURNS = 3;
+
+export type TurnLimitWarning = 'early' | 'final';
+
+/**
+ * Turns used (model calls made) at which each warning is due, for a step
+ * allowed `maxIters` turns. The early one is dropped when it wouldn't
+ * come before the final one (small budgets); a warning that would come
+ * before the first turn is dropped too.
+ */
+export function turnLimitWarningPoints(maxIters: number): {
+  early: number | null;
+  final: number | null;
+} {
+  const final = maxIters - TURN_LIMIT_FINAL_TURNS;
+  const early = Math.ceil(maxIters * TURN_LIMIT_WARNING_FRACTION);
+  return {
+    early: early >= 1 && early < final ? early : null,
+    final: final >= 1 ? final : null,
+  };
+}
+
+/**
+ * The warning due before the next model call, after `iteration` turns of
+ * `maxIters`, given the warnings already sent; null when none is. A
+ * warning that couldn't be sent at its turn is sent at the next one, and
+ * the final warning replaces an early one still due.
+ */
+export function dueTurnLimitWarning(
+  iteration: number,
+  maxIters: number,
+  sent: ReadonlySet<TurnLimitWarning>,
+): TurnLimitWarning | null {
+  const p = turnLimitWarningPoints(maxIters);
+  if (p.final !== null && iteration >= p.final && !sent.has('final')) return 'final';
+  if (p.early !== null && iteration >= p.early && !sent.has('early') && !sent.has('final'))
+    return 'early';
+  return null;
+}
+
+/** The message a committing step gets near its turn limit. */
+export function turnLimitWarningText(kind: TurnLimitWarning, turnsLeft: number): string {
+  const left = `${turnsLeft} turn${turnsLeft === 1 ? '' : 's'} left`;
+  return kind === 'early'
+    ? `You are near your turn limit (${left}). Commit what you have now with repo.git.commit and a clear message, even if the work is unfinished. Then finish only what fits in the turns left, and in your final answer list what is still left to do.`
+    : `Last turns (${left}). Commit your work now with repo.git.commit and a clear message, even if it is unfinished, then stop and reply with your final answer listing what is still left to do.`;
+}
 
 /** Text-less final replies answered with ASK_FOR_FINAL_ANSWER before the step ends anyway. */
 export const MAX_EMPTY_FINAL_REPLIES_IN_A_ROW = 2;

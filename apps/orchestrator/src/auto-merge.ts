@@ -8,6 +8,7 @@ import type {
   PullRequestSnapshot,
 } from '@mergecrew/adapters-vcs';
 import {
+  UNFINISHED_APPROVAL_REASON,
   autoMergeDecision,
   branchUpdateModeOf,
   type AutoMergeInput,
@@ -67,7 +68,8 @@ export interface AutoMergeCandidate {
    * it. The approval only counts while the PR's head is that commit.
    */
   reviewedSha?: string | null;
-  approvals: AutoMergeInput['approvals'];
+  /** `reason` is set by the database store (absent in older test fakes). */
+  approvals: Array<AutoMergeInput['approvals'][number] & { reason?: string }>;
 }
 
 /** Database reads; Prisma in production, in-memory in tests. */
@@ -197,7 +199,7 @@ export const prismaAutoMergeStore: AutoMergeStore = {
           workflowRunId: true,
           riskScore: true,
           dailyRun: { select: { status: true } },
-          approvalRequests: { select: { resolvedAt: true, resolution: true } },
+          approvalRequests: { select: { resolvedAt: true, resolution: true, reason: true } },
         },
       }),
     );
@@ -382,7 +384,15 @@ async function autoMergeProject(
         projectId,
         repo: target.repo,
         mode: target.updateBranches ?? 'conflicting',
-        candidates: candidates.filter((c) => c.changesetId !== out.merged?.changesetId),
+        // Unfinished work (a run ran out of turns) isn't updated: the
+        // next run continuing the task brings the branch up to date.
+        candidates: candidates.filter(
+          (c) =>
+            c.changesetId !== out.merged?.changesetId &&
+            !c.approvals.some(
+              (a) => a.resolvedAt == null && a.reason === UNFINISHED_APPROVAL_REASON,
+            ),
+        ),
         snapshots,
         deps: {
           logger: log,

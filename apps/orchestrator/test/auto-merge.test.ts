@@ -340,6 +340,20 @@ describe('runAutoMergeJob: branch updates', () => {
     ]);
   });
 
+  it('never updates unfinished work held for a later run to continue', async () => {
+    const gh = fakeVcs({ snapshots: [conflicting(5)] });
+    const d = withStarts(
+      updateStore([
+        candidate(5, { approvals: [{ resolvedAt: null, resolution: null, reason: 'unfinished' }] }),
+      ]),
+      gh.vcs,
+    );
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(gh.merges).toEqual([]);
+    expect(d.started).toEqual([]);
+    expect(r?.updates ?? []).toEqual([]);
+  });
+
   it('leaves clean PRs alone and still merges them', async () => {
     const gh = fakeVcs({
       snapshots: [snapshot(6, { mergeable: 'mergeable', headAuthorEmail: BOT })],

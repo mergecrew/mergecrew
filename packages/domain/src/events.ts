@@ -144,6 +144,16 @@ export const TimelineEventType = z.enum([
   // the run's issue comment quotes it when the run ends, and the issue
   // goes back to the owner.
   'PLAN_GAP_REPORTED',
+  // A code-writing step ran out of turns (or budget) with uncommitted
+  // work: the runner committed it as a WIP commit and opened (or updated)
+  // a draft "Unfinished: …" pull request held by an `unfinished` approval.
+  // Payload: `{ agentKind, stop, sha, branch, saves, next, prNumber? }`;
+  // `next` is `continue` (task queued again), `hand_back` or `none`.
+  'UNFINISHED_WORK_SAVED',
+  // A run took over unfinished work a previous run saved for its task:
+  // it checked out the same branch and continues the same changeset.
+  // Payload: `{ intentId, branch, fromRunId, attempt, prNumber }`.
+  'CONTINUATION_STARTED',
   // Branch updates (branch-update.ts): an open mergecrew pull request
   // conflicted with (or fell behind) its base, so a branch update run
   // merges the base into it. On the update run and its changeset.
