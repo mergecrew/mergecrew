@@ -44,6 +44,15 @@ describe('approvalLabel', () => {
     expect(approvalLabel('review_required', {})).toBe('Review required');
   });
 
+  it('names unfinished work held for approval', () => {
+    expect(approvalLabel('unfinished', { saves: 1 })).toBe('Unfinished work: ran out of turns');
+    expect(approvalLabel('unfinished', { saves: 2 })).toBe(
+      'Unfinished work: ran out of turns in 2 runs',
+    );
+    expect(severityFromReason('unfinished')).toBe('med');
+    expect(severityGlyph('unfinished')).toBe('U');
+  });
+
   it('falls back to the reason in words', () => {
     expect(approvalLabel('some_new_reason', {})).toBe('Some new reason');
     expect(approvalLabel('', {})).toBe('Approval');

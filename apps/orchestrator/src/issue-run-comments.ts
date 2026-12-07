@@ -42,6 +42,11 @@ import { TERMINAL_STATUSES } from './run-outcome.js';
  *     the approval label comes off, so the issue isn't queued again
  *     until a maintainer answers and re-applies it. These GitHub calls
  *     are best effort: an error is logged and the rest still runs.
+ *   - failed after its Coder ran out of turns once more than the
+ *     continuations allow (the work so far is in a draft pull request):
+ *     handed back the same way, with a comment that suggests splitting
+ *     the task. A run whose unfinished work was queued to continue gives
+ *     the task up (like a plan-only run): only its label comes off.
  *
  * A dry run leaves the issue alone: the re-check still runs (it only
  * reads the issue, and a taken or closed issue still cancels the run),
@@ -63,6 +68,12 @@ const OUTCOME_STATES = new Set(['failed', 'cancelled', 'plan_gap']);
 export interface RunPlanGap {
   agentKind: string;
   text: string;
+  /**
+   * The hand-back is for unfinished work: the agent ran out of turns in
+   * more runs than the continuations allow (`saves` runs in all). The
+   * run failed and its draft pull request holds the work so far.
+   */
+  unfinished?: { saves: number; prNumber: number | null } | null;
 }
 
 /** Events that can change a run's issue comment or claim label. */
@@ -70,9 +81,15 @@ export const RUN_COMMENT_EVENTS = new Set(['TASK_CLAIMED', 'RUN_COMPLETED', 'RUN
 
 /**
  * What the comment should say for a run in this status. `planGap`: the
- * run stopped with PLAN_GAP and opened no pull request.
+ * run stopped with PLAN_GAP and opened no pull request, or (`unfinished`)
+ * it failed with its work saved unfinished and the task handed back.
  */
-export function desiredCommentState(runStatus: string, planGap = false): RunCommentState {
+export function desiredCommentState(
+  runStatus: string,
+  planGap = false,
+  unfinished = false,
+): RunCommentState {
+  if (planGap && unfinished && (runStatus === 'failed' || runStatus === 'done')) return 'plan_gap';
   if (runStatus === 'failed') return 'failed';
   if (runStatus === 'cancelled') return 'cancelled';
   if (runStatus === 'done' && planGap) return 'plan_gap';
@@ -197,6 +214,17 @@ export function runCommentBody(opts: {
 }): string {
   const run = opts.runUrl ? `[mergecrew run](${opts.runUrl})` : 'mergecrew run';
   const again = `To queue it for another run, remove the \`${opts.approvalLabel}\` label and add it again.`;
+  if (opts.state === 'plan_gap' && opts.planGap?.unfinished) {
+    const who = agentName(opts.planGap.agentKind);
+    const { saves, prNumber } = opts.planGap.unfinished;
+    const pr = prNumber != null ? `draft pull request #${prNumber}` : 'a draft pull request';
+    return [
+      `<!-- mergecrew:run:${opts.runId} -->`,
+      `The ${run} that picked up this issue stopped: the ${who} ran out of turns ${saves} runs in a row before finishing. The work so far is saved in ${pr}, which Mergecrew never merges on its own.`,
+      '',
+      `**What to do:** the task is likely too big for one run. Split it into smaller issues (or narrow this one down), then add the \`${opts.approvalLabel}\` label again to queue it. You can also finish the draft by hand.`,
+    ].join('\n');
+  }
   if (opts.state === 'plan_gap') {
     const who = agentName(opts.planGap?.agentKind ?? '');
     const stopped = `The ${run} that picked up this issue stopped: the ${who} found the task can't be done as written, so nothing was changed and no pull request was opened.`;
@@ -312,7 +340,13 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
           select: { payload: true },
         }),
       );
-      const gapPayload = (gap?.payload ?? null) as { agentKind?: unknown; text?: unknown } | null;
+      const gapPayload = (gap?.payload ?? null) as {
+        agentKind?: unknown;
+        text?: unknown;
+        unfinished?: unknown;
+        saves?: unknown;
+        prNumber?: unknown;
+      } | null;
       return {
         status: run.status,
         projectId: run.projectId,
@@ -324,6 +358,14 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
           ? {
               agentKind: typeof gapPayload?.agentKind === 'string' ? gapPayload.agentKind : '',
               text: typeof gapPayload?.text === 'string' ? gapPayload.text : '',
+              unfinished:
+                gapPayload?.unfinished === true
+                  ? {
+                      saves: typeof gapPayload.saves === 'number' ? gapPayload.saves : 0,
+                      prNumber:
+                        typeof gapPayload.prNumber === 'number' ? gapPayload.prNumber : null,
+                    }
+                  : null,
             }
           : null,
       };
@@ -429,9 +471,10 @@ export async function syncRunIssueComments(
 
   const label = target.settings.inProgressLabel;
   // A PLAN_GAP only counts when the run ended without a pull request
-  // (another chain of the run may still have opened one).
-  const planGap = run.planGap && !run.openedPr ? run.planGap : null;
-  const desired = desiredCommentState(run.status, planGap !== null);
+  // (another chain of the run may still have opened one), except an
+  // unfinished-work hand-back, whose draft pull request holds the work.
+  const planGap = run.planGap && (!run.openedPr || run.planGap.unfinished) ? run.planGap : null;
+  const desired = desiredCommentState(run.status, planGap !== null, !!planGap?.unfinished);
   // Same outbound guard as agent text posted to pull requests: a PLAN_GAP
   // that looks like it holds secret material is not quoted on the issue.
   const secretKinds =
@@ -494,7 +537,13 @@ export async function syncRunIssueComments(
       if (!pickedHere) continue;
       if (!(await getClient())) return out;
       const now = await client!.getIssueRaw(issue.number);
-      const held = await store.labelHeldByProject(run.projectId, task.sourceKey!, task.id);
+      // Held here too: an earlier run of this same task (unfinished work
+      // queued to continue) put the label on and hasn't taken it off yet.
+      const held =
+        (task.issueLabelRunId !== null &&
+          task.issueLabelRunId !== runId &&
+          HELD_LABEL_STATES.has(task.issueLabelState ?? '')) ||
+        (await store.labelHeldByProject(run.projectId, task.sourceKey!, task.id));
       const conflict = claimConflict(now, label, held);
       if (conflict) {
         // Taken or closed: leave the issue untouched and stop the run

@@ -39,7 +39,11 @@ function fixture(
   opts: {
     issue?: Partial<RawGitHubIssue> | null;
     dryRun?: boolean;
-    planGap?: { agentKind: string; text: string } | null;
+    planGap?: {
+      agentKind: string;
+      text: string;
+      unfinished?: { saves: number; prNumber: number | null } | null;
+    } | null;
   } = {},
 ) {
   const run = {
@@ -332,6 +336,32 @@ describe('PLAN_GAP hand-back', () => {
     expect(labelOps(f)).toEqual(['remove:mergecrew:in-progress', 'add:ask-me', 'remove:go']);
   });
 
+  it('a run whose Coder ran out of turns past the continuations hands the issue back, suggesting a split', async () => {
+    const f = fixture([claimed()], 'failed', {
+      planGap: {
+        agentKind: 'Coder',
+        text: 'PLAN_GAP: the Coder ran out of turns 3 runs in a row without finishing this task.',
+        unfinished: { saves: 3, prNumber: 7 },
+      },
+    });
+    // The draft pull request with the work so far doesn't stop the hand-back.
+    f.run.openedPr = true;
+    const r = await sync(f);
+    expect(r[0]).toMatchObject({ plan: 'edit', label: 'remove' });
+    expect(labelOps(f)).toEqual([
+      'remove:mergecrew:in-progress',
+      'add:mergecrew:needs-owner',
+      'remove:mergecrew:ready',
+    ]);
+    const edit = f.calls.find((c) => c.op === 'edit')!;
+    expect(edit.body).toContain('the Coder ran out of turns 3 runs in a row');
+    expect(edit.body).toContain('draft pull request #7');
+    expect(edit.body).toMatch(
+      /Split it into smaller issues.*add the `mergecrew:ready` label again/,
+    );
+    expect(f.tasks[0]).toMatchObject({ issueCommentState: 'plan_gap', issueLabelState: 'removed' });
+  });
+
   it('a run that still opened a pull request is reported as usual, not as a PLAN_GAP', async () => {
     const f = fixture([claimed()], 'done', {
       planGap: { agentKind: 'Coder', text: 'PLAN_GAP: x' },
@@ -494,6 +524,24 @@ describe('claim re-check', () => {
     expect(ours.ops()).toEqual(['get', 'add', 'post']);
   });
 
+  it("the label an earlier run of the same task put on (unfinished work queued to continue) doesn't count as taken", async () => {
+    const f = fixture(
+      [
+        task({
+          issueLabelState: 'added',
+          issueLabelRunId: 'run-0',
+          issueCommentId: '90',
+          issueCommentState: 'started',
+        }),
+      ],
+      'running',
+      { issue: { labels: [{ name: 'mergecrew:in-progress' }] } },
+    );
+    await sync(f);
+    expect(f.cancels).toEqual([]);
+    expect(f.tasks[0]).toMatchObject({ issueLabelState: 'added', issueLabelRunId: 'run-1' });
+  });
+
   it('a closed or deleted issue cancels the run with its own reason', async () => {
     const closed = fixture([task()], 'running', { issue: { state: 'closed' } });
     await sync(closed);
@@ -558,6 +606,12 @@ describe('comment helpers', () => {
     expect(claimConflict({ ...open, labels: ['Busy'] }, 'busy', false)).toBe('issue_claimed');
     expect(claimConflict({ ...open, labels: ['Busy'] }, 'busy', true)).toBeNull();
     expect(claimConflict(open, 'busy', false)).toBeNull();
+  });
+
+  it('a failed run is a PLAN_GAP only for an unfinished-work hand-back', () => {
+    expect(desiredCommentState('failed', true, true)).toBe('plan_gap');
+    expect(desiredCommentState('failed', true, false)).toBe('failed');
+    expect(desiredCommentState('failed', false, false)).toBe('failed');
   });
 
   it('maps run status to what the comment says', () => {

@@ -487,6 +487,16 @@ export class GitHubProvider implements VcsProvider {
     await kit.pulls.update({ owner, repo: name, pull_number: prNumber, state: 'closed' });
   }
 
+  async updatePullRequestTitle(
+    repo: ConnectedRepoRef,
+    prNumber: number,
+    title: string,
+  ): Promise<void> {
+    const kit = await this.kit(repo, PERMS.prWrite);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    await kit.pulls.update({ owner, repo: name, pull_number: prNumber, title });
+  }
+
   /** The open PR whose head is `branch` on this same repository (not a fork), or null. */
   async findOpenPullRequestForBranch(
     repo: ConnectedRepoRef,

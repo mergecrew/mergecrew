@@ -341,6 +341,8 @@ export interface VcsProvider {
   mergePullRequest(repo: ConnectedRepoRef, prNumber: number, opts: MergeOpts): Promise<MergeResult>;
   revertPullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<{ revertPrNumber: number }>;
   closePullRequest(repo: ConnectedRepoRef, prNumber: number): Promise<void>;
+  /** Change an open pull request's title. GitHub only today. */
+  updatePullRequestTitle?(repo: ConnectedRepoRef, prNumber: number, title: string): Promise<void>;
 
   listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]>;
   /**

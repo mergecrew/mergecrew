@@ -45,6 +45,12 @@ import {
   NO_AUTO_PROMOTE_CATEGORIES,
   matchPathRule,
   ValidationError,
+  agentWritesCode,
+  finishedPrTitle,
+  summarizeDiff,
+  unfinishedCommitMessage,
+  unfinishedPrTitle,
+  unfinishedStopOf,
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
   type BlastRadiusLimits,
@@ -146,6 +152,17 @@ import {
   type ClaimedIntent,
 } from './intent-claim.js';
 import { NO_PLAN_MODE, noPlanCoderInput, withNoPlanNote } from './no-plan.js';
+import {
+  afterUnfinishedSave,
+  commitUnfinishedWork,
+  holdUnfinishedChangeset,
+  lastAgentNotes,
+  loadRunContinuation,
+  resolveUnfinishedHold,
+  resumeContinuation,
+  withContinuation,
+  type UnfinishedSave,
+} from './unfinished-work.js';
 import {
   branchUpdateCoderInput,
   branchUpdateDiffFor,
@@ -1321,6 +1338,15 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     };
   }
 
+  // A step that can carry on unfinished work from an earlier run: the
+  // planning kinds that claim tasks, and code-writing kinds.
+  const takesContinuation =
+    !stubMode &&
+    !branchUpdate &&
+    executor !== 'agent' &&
+    (agentDef.kind === PLANNER_AGENT_KIND ||
+      agentDef.kind === PM_AGENT_KIND ||
+      agentWritesCode(agentDef.kind, agentDef.skills));
   const initialInput = branchUpdate
     ? await synthesizeBranchUpdateInput({
         organizationId,
@@ -1340,9 +1366,9 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           agentRef,
           agentDef,
           cfg,
-          (intent) =>
+          async (intent) => {
             // Issue-backed task: the orchestrator comments on the issue once.
-            announceIssueClaim({
+            await announceIssueClaim({
               intent,
               organizationId,
               projectId,
@@ -1351,7 +1377,38 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
               stepId,
               eventlog,
               logger,
-            }),
+            });
+            // An earlier run saved unfinished work for this task: continue on
+            // its branch and changeset instead of starting over.
+            if (takesContinuation && !dryRun && vcs) {
+              await resumeContinuation({
+                organizationId,
+                projectId,
+                runId,
+                workflowRunId,
+                stepId,
+                intentId: intent.id,
+                workspacePath,
+                fetchBranch: async (branch) => {
+                  const repo = await fetchConnectedRepo();
+                  if (!repo) throw new Error('no connected repository');
+                  await vcs!.fetchUpdate(workspacePath, branch, {
+                    installationId: repo.installationId,
+                    repoId: repo.repoId ?? undefined,
+                    repoFullName: repo.repoFullName,
+                    defaultBranch: repo.defaultBranch,
+                  });
+                },
+                eventlog,
+                logger,
+              }).catch((err: unknown) => {
+                logger.warn(
+                  { runId, intentId: intent.id, err: (err as Error)?.message ?? err },
+                  'continuation: lookup failed; starting from scratch',
+                );
+              });
+            }
+          },
           { hasRunInstruction: !!runOpts.instruction },
         ),
         runOpts.instruction,
@@ -1361,6 +1418,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   } else if (branchUpdate && agentDef.kind === REVIEWER_AGENT_KIND) {
     agentDef.systemPrompt = withBranchUpdateReviewerNote(resolveSystemPrompt(agentDef));
   }
+  // The run continues unfinished work: tell the agent how far it got.
+  const continuedInput = takesContinuation
+    ? withContinuation(initialInput, await loadRunContinuation(organizationId, runId))
+    : initialInput;
   // Discovery-mode planner (#492): swap the system prompt so the
   // planner explores instead of asking "what task?". Detected from the
   // input shape rather than re-querying the DB. The mutation is
@@ -1417,7 +1478,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       tools: agentDef.skills.length > 0 || (grantedSkills?.length ?? 0) > 0,
       longContext: 200_000,
     }),
-    initialInput,
+    initialInput: continuedInput,
     ...(grantedSkills ? { grantedSkills } : {}),
     // The org's monthly spend limit (#888), re-read before every model
     // call: other runs in the org spend against it too. Reached: the
@@ -1599,12 +1660,56 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     throw err;
   });
 
+  // A code-writing step ran out of turns (or budget) before it finished.
+  // Nothing it did is lost: uncommitted work becomes a WIP commit, and the
+  // run's changeset goes out below as a draft "Unfinished" PR held by an
+  // `unfinished` approval (never auto-merged); the task is queued again
+  // so the next run continues on the same branch (unfinished-work.ts).
+  const unfinishedStop = unfinishedStopOf(outcome);
+  const unfinished =
+    // A branch-update run has no task to continue: its own path handles a stop.
+    unfinishedStop &&
+    !branchUpdate &&
+    agentWritesCode(agentDef.kind, agentDef.skills) &&
+    executor !== 'agent' &&
+    !stubMode
+      ? await saveUnfinishedStepWork({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          stepId,
+          agentKind: agentDef.kind,
+          stop: unfinishedStop,
+          transcript: outcome.transcript,
+          workspacePath,
+          isDryRun: dryRun,
+          eventlog,
+          logger,
+          commitGuard: (paths: string[]) => {
+            const blocked = policy.hardBlockedPaths(paths);
+            if (blocked.length > 0) {
+              throw new ValidationError(
+                `commit refused: hard-blocked paths staged: ${blocked.slice(0, 5).join(', ')}`,
+              );
+            }
+          },
+        }).catch((err: unknown) => {
+          logger.warn(
+            { stepId, err: (err as Error)?.message ?? err },
+            'unfinished: saving the step work failed',
+          );
+          return null;
+        })
+      : null;
+
   // The org's monthly spend limit was reached mid-step (#888). The
   // reason already carries the `org_spend_limit_reached` prefix the
   // orchestrator fails the run on; close what the run opened, as for
-  // the whole-run cap.
+  // the whole-run cap. Unfinished work saved above stays open as a
+  // held draft instead.
   const orgLimitStop = outcome.kind === 'budget_exhausted' && isOrgSpendLimitStop(outcome.reason);
-  if (orgLimitStop) {
+  if (orgLimitStop && !unfinished) {
     await closeRunChangesetsForBudget({
       organizationId,
       projectId,
@@ -1628,16 +1733,19 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       outcome.reason === 'usd' ? runCapBinding.usd : outcome.reason === 'tokens' ? runCapBinding.tokens : false;
     if (bound || runBudgetReached(runCap, spent)) {
       outcome.reason = runBudgetStopReason(runCapLabel, runCap, spent);
-      await closeRunChangesetsForBudget({
-        organizationId,
-        projectId,
-        runId,
-        workflowRunId,
-        vcs,
-        reason: outcome.reason,
-        eventlog,
-        logger,
-      });
+      // Unfinished work saved above stays open as a held draft.
+      if (!unfinished) {
+        await closeRunChangesetsForBudget({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          vcs,
+          reason: outcome.reason,
+          eventlog,
+          logger,
+        });
+      }
     }
   }
 
@@ -2185,8 +2293,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     !branchUpdate &&
     !dryRun &&
     vcs &&
-    outcome.kind !== 'failed' &&
-    outcome.kind !== 'budget_exhausted'
+    ((outcome.kind !== 'failed' && outcome.kind !== 'budget_exhausted') || unfinished)
   ) {
     // When the lifecycle includes a Reviewer agent (#420, V2.al), the
     // runner opens the PR as draft and only flips to ready-for-review
@@ -2206,7 +2313,31 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       eventlog,
       logger,
       hasReviewerInLifecycle,
+      unfinished: unfinished?.save ?? null,
+      // A code-writing step that finished takes the "unfinished" hold
+      // off work it continued from an earlier run.
+      finishesUnfinished:
+        outcome.kind === 'completed' && agentWritesCode(agentDef.kind, agentDef.skills),
     });
+  }
+  if (unfinished && unfinishedStop) {
+    await afterUnfinishedSave({
+      organizationId,
+      projectId,
+      runId,
+      workflowRunId,
+      stepId,
+      agentKind: agentDef.kind,
+      stop: unfinishedStop,
+      commit: unfinished.commit,
+      eventlog,
+      logger,
+    }).catch((err: unknown) =>
+      logger.warn(
+        { stepId, err: (err as Error)?.message ?? err },
+        'unfinished: queueing the continuation failed',
+      ),
+    );
   }
 
   // After PRs are open: trigger the dev-target deploy for each changeset
@@ -2450,6 +2581,98 @@ async function ensureChangesetForCommit(opts: {
 }
 
 /**
+ * A code-writing step stopped before it finished (turn limit, tool-call
+ * limit, budget). Commit what it left uncommitted (WIP commit on the run
+ * branch, same author and safe-git as agent commits, hard-blocked paths
+ * refused) and describe the run's changeset for the continuation record.
+ * Returns null when the run changed nothing at all.
+ */
+async function saveUnfinishedStepWork(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  workflowRunId: string;
+  stepId: string;
+  agentKind: string;
+  stop: NonNullable<ReturnType<typeof unfinishedStopOf>>;
+  transcript: unknown[] | undefined;
+  workspacePath: string;
+  isDryRun: boolean;
+  eventlog: Eventlog;
+  logger: Logger;
+  commitGuard: (paths: string[]) => void;
+}): Promise<{ save: UnfinishedSave; commit: { sha: string; branch: string } | null } | null> {
+  const { organizationId, projectId, runId, workflowRunId, workspacePath, logger } = opts;
+  const message = unfinishedCommitMessage(opts.stop);
+  let commit: { sha: string; branch: string } | null = null;
+  try {
+    commit = await commitUnfinishedWork({
+      workspacePath,
+      runBranch: runBranchName(runId),
+      organizationId,
+      message,
+      guardStagedPaths: opts.commitGuard,
+    });
+  } catch (err) {
+    logger.warn(
+      { runId, stepId: opts.stepId, err: (err as Error)?.message ?? err },
+      'unfinished: could not commit the uncommitted work',
+    );
+  }
+  if (commit) {
+    await ensureChangesetForCommit({
+      organizationId,
+      projectId,
+      runId,
+      workflowRunId,
+      input: { message },
+      output: { sha: commit.sha, branch: commit.branch, message },
+      eventlog: opts.eventlog,
+      isDryRun: opts.isDryRun,
+    });
+    // A changeset the WIP commit created is named after the run's task.
+    const run = await withTenant(organizationId, (tx) =>
+      tx.dailyRun.findUnique({ where: { id: runId }, select: { taskTitle: true } }),
+    );
+    await withTenant(organizationId, (tx) =>
+      tx.changeset.updateMany({
+        where: { dailyRunId: runId, branch: commit!.branch, title: message },
+        data: { title: run?.taskTitle?.trim() || 'Work in progress' },
+      }),
+    );
+  }
+  const cs = await withTenant(organizationId, (tx) =>
+    tx.changeset.findFirst({
+      where: {
+        dailyRunId: runId,
+        status: {
+          in: ['proposed', 'building', 'testing', 'tests_failed', 'pr_open', 'dev_deployed'],
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { branch: true },
+    }),
+  );
+  if (!cs) return null;
+  const repo = await withTenant(organizationId, (tx) =>
+    tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
+  );
+  const stats = repo
+    ? await getLocalBranchStats(workspacePath, cs.branch, effectiveBaseBranch(repo))
+    : [];
+  return {
+    commit,
+    save: {
+      stop: opts.stop,
+      agentKind: opts.agentKind,
+      stepId: opts.stepId,
+      summary: summarizeDiff(stats),
+      notes: lastAgentNotes(opts.transcript),
+    },
+  };
+}
+
+/**
  * Hold a changeset that is over the blast-radius size caps: its PR stays
  * open (as a draft) and an approval request (`blast_radius`) keeps
  * auto-merge off it until a person approves. One open request per
@@ -2586,8 +2809,21 @@ async function openPendingChangesetPrs(opts: {
    * runner flips it to ready-for-review after the reviewer agent approves.
    */
   hasReviewerInLifecycle?: boolean;
+  /**
+   * The step ran out before it finished (see saveUnfinishedStepWork):
+   * every changeset goes out as a draft titled "Unfinished: …", held by
+   * an `unfinished` approval request, and is never auto-promoted.
+   */
+  unfinished?: UnfinishedSave | null;
+  /**
+   * A code-writing step finished: a changeset it continued from an
+   * earlier run's unfinished work loses the hold and the title prefix
+   * (and leaves draft when nothing else keeps it there).
+   */
+  finishesUnfinished?: boolean;
 }): Promise<void> {
   const { organizationId, projectId, runId, workflowRunId, vcs, workspacePath, eventlog, logger, hasReviewerInLifecycle } = opts;
+  const unfinished = opts.unfinished ?? null;
 
   const repo = await withTenant(organizationId, (tx) =>
     tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
@@ -2704,13 +2940,14 @@ async function openPendingChangesetPrs(opts: {
       const body = buildPrBody(cs, closesIssues, {
         backlogFiles: hasTracker ? backlogFileEdits(stats.map((f) => f.path)) : [],
       });
+      const prTitle = unfinished ? unfinishedPrTitle(cs.title) : cs.title;
       // Outbound secret scan before anything leaves: PR title / body,
       // branch name and every added line of the diff. Fails closed.
       const leaks = await scanChangesetBeforePush({
         workspacePath,
         branch: cs.branch,
         baseBranch,
-        title: cs.title,
+        title: prTitle,
         body,
       });
       if (leaks.length > 0) {
@@ -2757,6 +2994,61 @@ async function openPendingChangesetPrs(opts: {
           logger,
         });
       }
+      if (unfinished && cs.prNumber != null) {
+        await holdUnfinishedChangeset({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          cs,
+          prNumber: cs.prNumber,
+          prUrl: cs.prUrl,
+          save: unfinished,
+          eventlog,
+          logger,
+        });
+        // An open PR can't be turned back into a draft; the title and the
+        // hold say it is unfinished.
+        await vcs
+          .updatePullRequestTitle?.(repoRef, cs.prNumber, prTitle)
+          .catch((err: unknown) =>
+            logger.info(
+              { changesetId: cs.id, err: (err as Error)?.message ?? err },
+              'unfinished: PR title not updated',
+            ),
+          );
+      } else if (opts.finishesUnfinished && cs.prNumber != null) {
+        const finished = await resolveUnfinishedHold({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          changesetId: cs.id,
+          eventlog,
+        });
+        if (finished) {
+          await vcs
+            .updatePullRequestTitle?.(repoRef, cs.prNumber, finishedPrTitle(cs.title))
+            .catch((err: unknown) =>
+              logger.info(
+                { changesetId: cs.id, err: (err as Error)?.message ?? err },
+                'unfinished: PR title not updated',
+              ),
+            );
+          // Drafts only for the usual reasons now: a Reviewer flips it
+          // after approving, failing tests and oversize keep it.
+          if (!hasReviewerInLifecycle && !oversize && cs.status !== 'tests_failed') {
+            await vcs
+              .markReadyForReview(repoRef, cs.prNumber)
+              .catch((err: unknown) =>
+                logger.info(
+                  { changesetId: cs.id, err: (err as Error)?.message ?? err },
+                  'unfinished: markReadyForReview failed',
+                ),
+              );
+          }
+        }
+      }
       if (cs.prNumber != null) {
         // PR already open: the push above brought it up to date (a no-op
         // when nothing new was committed). Keep its risk score current.
@@ -2780,14 +3072,15 @@ async function openPendingChangesetPrs(opts: {
       const pr = await vcs.openPullRequest(repoRef, {
         head: cs.branch,
         base: baseBranch,
-        title: cs.title,
+        title: prTitle,
         body,
         // Draft when tests failed (original behavior) OR when the
         // lifecycle has a Reviewer agent (#420, V2.al). In the latter
         // case, the runner flips the PR to ready-for-review after the
         // reviewer approves; a human sees an honest "agent reviewed,
         // approved" signal instead of a non-reviewed PR sitting open.
-        draft: cs.status === 'tests_failed' || !!hasReviewerInLifecycle || !!oversize,
+        draft:
+          cs.status === 'tests_failed' || !!hasReviewerInLifecycle || !!oversize || !!unfinished,
       });
       // #193: compute a risk chip from PR file stats + test summary so
       // reviewers see at a glance how much attention the change needs.
@@ -2836,6 +3129,20 @@ async function openPendingChangesetPrs(opts: {
           prNumber: pr.number,
           prUrl: pr.url,
           verdict: oversize,
+          eventlog,
+          logger,
+        });
+      }
+      if (unfinished) {
+        await holdUnfinishedChangeset({
+          organizationId,
+          projectId,
+          runId,
+          workflowRunId,
+          cs,
+          prNumber: pr.number,
+          prUrl: pr.url,
+          save: unfinished,
           eventlog,
           logger,
         });
@@ -2909,7 +3216,7 @@ async function openPendingChangesetPrs(opts: {
       // Skipped when the risk-score gate has surfaced this changeset, and
       // always when it changes Mergecrew's own repo config (mergecrew.yaml):
       // that waits for a human whatever the score.
-      if (needsApproval) continue;
+      if (needsApproval || unfinished) continue;
       if (stats.some((s) => matchPathRule(s.path, { categories: NO_AUTO_PROMOTE_CATEGORIES }))) {
         logger.info(
           { changesetId: cs.id },
