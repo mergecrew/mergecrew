@@ -222,6 +222,21 @@ describe('buildTimeline', () => {
     expect(timeline[2]!.detail).toContain('asked the owner');
   });
 
+  it('says why a branch update started when CI failed after the base moved', () => {
+    const timeline = buildTimeline({
+      steps: [],
+      events: [
+        {
+          type: 'BRANCH_UPDATE_STARTED',
+          occurredAt: '2026-01-02T10:00:00Z',
+          payload: { prNumber: 12, baseBranch: 'main', why: 'behind_failing' },
+        },
+      ],
+      pr: null,
+    });
+    expect(timeline[0]!.detail).toContain('checks failed on the combined code');
+  });
+
   it('says when mergecrew merged the pull request itself', () => {
     const pr = {
       state: 'merged' as const,

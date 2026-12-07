@@ -359,6 +359,25 @@ describe('branch update prompts and input', () => {
       conflicted: [],
     });
     expect(String(clean.instruction)).toContain('merged `main` cleanly');
+    expect(clean).not.toHaveProperty('ciFailedOnCombinedCode');
+  });
+
+  it('tells the Coder CI failed on the combined code when the base moved and broke it', () => {
+    const input = branchUpdateCoderInput({
+      runId: 'run-2',
+      agentRef: 'coder',
+      request: request({ why: 'behind_failing', baseSha: 'base-2', failingChecks: ['ci / test'] }),
+      changeset: null,
+      conflicted: [],
+    });
+    const text = String(input.instruction);
+    expect(text).toContain('CI failed on the combined code');
+    expect(text).toContain('fix what the base change broke');
+    expect(text).toContain('re-pin pinned values from a real run');
+    expect(text).toContain("keeping both sides' intent");
+    expect(text).not.toContain('conflicts with it');
+    expect(input).toMatchObject({ ciFailedOnCombinedCode: true, failingChecks: ['ci / test'] });
+    expect(CODER_BRANCH_UPDATE_NOTE).toContain('ciFailedOnCombinedCode');
   });
 
   it('gives reviewers the update diff against the approved head', () => {

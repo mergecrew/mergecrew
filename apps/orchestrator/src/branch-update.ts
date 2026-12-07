@@ -1,6 +1,11 @@
 import type { Logger } from 'pino';
 import { withTenant } from '@mergecrew/db';
-import type { ConnectedRepoRef, PullRequestSnapshot } from '@mergecrew/adapters-vcs';
+import {
+  failingCheckNames,
+  type BranchComparison,
+  type ConnectedRepoRef,
+  type PullRequestSnapshot,
+} from '@mergecrew/adapters-vcs';
 import {
   branchUpdateDecision,
   branchUpdateOf,
@@ -10,6 +15,7 @@ import {
   type BranchUpdateAttempt,
   type BranchUpdateGaveUpReason,
   type BranchUpdateMode,
+  type BranchUpdateWhy,
 } from '@mergecrew/domain';
 import {
   issuesClientFor,
@@ -22,9 +28,10 @@ import { quotePlanGap, runPageUrl, type RunCommentClient } from './issue-run-com
  * Keeping open mergecrew pull requests up to date with their base
  * (rules: branch-update.ts in @mergecrew/domain). The auto-merge pass
  * reads its candidates' PR snapshots; this picks the PRs that conflict
- * with their base (or, with `autoMerge.updateBranches: behind`, fell
- * behind a base the repo requires them to be up to date with) and
- * starts a branch update run for one of them. The orchestrator runs it
+ * with their base, whose CI failed while they are behind their base,
+ * or (with `autoMerge.updateBranches: behind`) that fell behind a base
+ * the repo requires them to be up to date with, and starts a branch
+ * update run for one of them. The orchestrator runs it
  * (Orchestrator.startBranchUpdate) and hands the PR back to its owner
  * here when it can't.
  */
@@ -53,7 +60,11 @@ export interface StartBranchUpdate {
   baseBranch: string;
   previousHeadSha: string;
   attempt: number;
-  why: 'conflicting' | 'behind';
+  why: BranchUpdateWhy;
+  /** The base tip the update starts from, when it was read. */
+  baseSha?: string | null;
+  /** Checks that failed (`behind_failing`), for the Coder. */
+  failingChecks?: string[];
 }
 
 export interface BranchUpdateDeps {
@@ -62,9 +73,14 @@ export interface BranchUpdateDeps {
   listAttempts(changesetIds: string[]): Promise<Map<string, BranchUpdateAttempt[]>>;
   /** REST merge state (`behind`, `dirty`, ...), for `behind` mode only. */
   mergeStateOf?(prNumber: number): Promise<string | null>;
+  /** The PR head compared with the base branch, for PRs whose CI failed. */
+  compareWithBase?(headSha: string): Promise<BranchComparison | null>;
   /** Start the run; returns its id, or null when it wasn't started. */
   start(req: StartBranchUpdate): Promise<string | null>;
 }
+
+/** Stands in for the base tip while probing whether a compare call is worth it. */
+const UNREAD_BASE = '(unread)';
 
 /** Most branch updates one auto-merge pass starts for a project. */
 export const BRANCH_UPDATES_PER_PASS = 1;
@@ -100,6 +116,9 @@ export async function startBranchUpdates(opts: {
         headSha: pr.headSha,
         mergeable: pr.mergeable ?? null,
         behind: null as boolean | null,
+        ci: pr.ci?.state ?? null,
+        behindBase: null as boolean | null,
+        baseSha: null as string | null,
         headAuthorEmail: pr.headAuthorEmail ?? null,
       },
       baseBranch: opts.repo.defaultBranch,
@@ -109,6 +128,27 @@ export async function startBranchUpdates(opts: {
       attempts: attempts.get(c.changesetId) ?? [],
     };
     let decision = branchUpdateDecision(input);
+    // Failing CI on a PR behind its base: the base moved and broke it.
+    // One compare call, only for failing PRs that would be updated if
+    // they were behind (every other guard passes).
+    if (
+      !decision.update &&
+      decision.reason === 'up_to_date' &&
+      input.pr.ci === 'failing' &&
+      pr.headSha &&
+      deps.compareWithBase &&
+      branchUpdateDecision({
+        ...input,
+        pr: { ...input.pr, behindBase: true, baseSha: UNREAD_BASE },
+      }).update
+    ) {
+      const cmp = await deps.compareWithBase(pr.headSha).catch(() => null);
+      if (cmp) {
+        input.pr.behindBase = cmp.behindBy > 0;
+        input.pr.baseSha = cmp.baseSha;
+        decision = branchUpdateDecision(input);
+      }
+    }
     // `behind` is one REST call per PR: only for PRs that pass every other check.
     if (
       !decision.update &&
@@ -144,6 +184,10 @@ export async function startBranchUpdates(opts: {
       previousHeadSha: pr.headSha!,
       attempt: decision.attempt,
       why: decision.why,
+      ...(input.pr.baseSha ? { baseSha: input.pr.baseSha } : {}),
+      ...(decision.why === 'behind_failing'
+        ? { failingChecks: failingCheckNames(pr.ci).slice(0, 20) }
+        : {}),
     });
     if (runId) {
       started.push({ changesetId: c.changesetId, prNumber: c.prNumber, runId });
@@ -188,6 +232,7 @@ export async function prismaBranchUpdateAttempts(
     const list = out.get(req.changesetId) ?? [];
     list.push({
       previousHeadSha: req.previousHeadSha,
+      baseSha: req.baseSha ?? null,
       status: r.status,
       handedBack: branchUpdateOutcomeOf(r.metadata)?.handedBack ?? false,
     });
@@ -214,9 +259,23 @@ export function gaveUpSentence(reason: BranchUpdateGaveUpReason, attempts: numbe
   }
 }
 
+/** What was wrong with the PR, as the hand-back comment opens. */
+function branchUpdateProblem(why: BranchUpdateWhy, prNumber: number, baseBranch: string): string {
+  switch (why) {
+    case 'behind_failing':
+      return `The checks of pull request #${prNumber} failed after \`${baseBranch}\` moved on`;
+    case 'behind':
+      return `Pull request #${prNumber} is behind \`${baseBranch}\``;
+    default:
+      return `Pull request #${prNumber} conflicts with \`${baseBranch}\``;
+  }
+}
+
 /** The hand-back comment. Product-level only, like the run comments. */
 export function branchUpdateHandBackBody(opts: {
   updateRunId: string;
+  /** Why the update started (default: the PR conflicted). */
+  why?: BranchUpdateWhy;
   prNumber: number;
   baseBranch: string;
   reason: BranchUpdateGaveUpReason;
@@ -229,7 +288,7 @@ export function branchUpdateHandBackBody(opts: {
   const run = opts.runUrl ? `[mergecrew run](${opts.runUrl})` : 'mergecrew run';
   const lines = [
     `<!-- mergecrew:branch-update:${opts.updateRunId} -->`,
-    `Pull request #${opts.prNumber} conflicts with \`${opts.baseBranch}\`, and the ${run} that tried to update it stopped: ${gaveUpSentence(opts.reason, opts.attempts)}. The pull request was left as it was.`,
+    `${branchUpdateProblem(opts.why ?? 'conflicting', opts.prNumber, opts.baseBranch)}, and the ${run} that tried to update it stopped: ${gaveUpSentence(opts.reason, opts.attempts)}. The pull request was left as it was.`,
   ];
   if (opts.textWithheld) {
     lines.push('', "The agent's explanation was withheld: it looked like it contained a secret.");
@@ -272,6 +331,7 @@ export async function handBackBranchUpdate(
     updateRunId: string;
     prNumber: number;
     baseBranch: string;
+    why?: BranchUpdateWhy;
     reason: BranchUpdateGaveUpReason;
     attempts: number;
     text?: string | null;
@@ -316,6 +376,7 @@ export async function handBackBranchUpdate(
     updateRunId: req.updateRunId,
     prNumber: req.prNumber,
     baseBranch: req.baseBranch,
+    why: req.why,
     reason: req.reason,
     attempts: req.attempts,
     runUrl,

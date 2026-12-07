@@ -403,7 +403,11 @@ export function buildTimeline(input: {
           at,
           title: `Updating the branch with ${typeof p.baseBranch === 'string' ? p.baseBranch : 'its base'}`,
           detail:
-            'The pull request conflicted with its base branch, so mergecrew merges the base into it and runs the checks.',
+            p.why === 'behind_failing'
+              ? 'The base branch moved on and the checks failed on the combined code, so mergecrew merges the base into the pull request, fixes what broke and runs the checks.'
+              : p.why === 'behind'
+                ? 'The pull request fell behind its base branch, so mergecrew merges the base into it and runs the checks.'
+                : 'The pull request conflicted with its base branch, so mergecrew merges the base into it and runs the checks.',
         });
         break;
       case 'BRANCH_UPDATE_PUSHED':

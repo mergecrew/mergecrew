@@ -51,6 +51,7 @@ export const CODER_BRANCH_UPDATE_NOTE = [
   '- Run the checks that apply (unit tests, typecheck; the build when the project has one). Fix what the merge broke and run them again until they pass.',
   '- Commit when they pass (`repo.git.commit`). With conflicts, that commit concludes the merge.',
   '- If git merged cleanly (`conflicted` is empty), the merge is already committed: run the checks, fix and re-pin only what the combined code broke, and commit only if you changed something.',
+  "- If your input says CI failed on the combined code (`ciFailedOnCombinedCode`), the base change broke something this pull request relies on (often a value its tests pin). Run the tests and find what fails (`failingChecks` names the CI checks that failed), fix what the base change broke while keeping both sides' intent, re-record pinned values from a real run of the combined code (never weaken an assertion), and commit.",
   "If you can't resolve a conflict without guessing what someone meant, or the checks still fail and you can't tell why, stop and reply with a single message starting `PLAN_GAP:` that says what is in the way. Nothing is pushed then, and the owner is asked to update the branch.",
 ].join('\n');
 
@@ -174,16 +175,27 @@ export function branchUpdateCoderInput(opts: {
   reviewerFeedback?: { reasoning: string; requestedChanges: string[] } | null;
 }): Record<string, unknown> {
   const { request, conflicted } = opts;
+  const ciFailed = request.why === 'behind_failing';
+  const situation = ciFailed
+    ? `fell behind \`${request.baseBranch}\`, and CI failed on the combined code (the pull request merged with \`${request.baseBranch}\`)`
+    : request.why === 'behind'
+      ? `fell behind \`${request.baseBranch}\`, which it must be up to date with`
+      : `fell behind \`${request.baseBranch}\` and conflicts with it`;
   const what =
     conflicted.length > 0
-      ? `Git could not merge ${conflicted.length} file(s) on its own; they hold conflict markers and the merge is in progress. Resolve them, run the checks, and commit to conclude the merge.`
-      : `Git merged \`${request.baseBranch}\` cleanly and the merge is committed. Run the checks; fix and re-pin only what the combined code broke.`;
+      ? `Git could not merge ${conflicted.length} file(s) on its own; they hold conflict markers and the merge is in progress. Resolve them, run the checks, and commit to conclude the merge.` +
+        (ciFailed
+          ? ' CI had already failed on the combined code: fix what the base change broke too.'
+          : '')
+      : ciFailed
+        ? `Git merged \`${request.baseBranch}\` cleanly and the merge is committed, but CI failed on the combined code. Run the tests and fix what the base change broke: re-pin pinned values from a real run of the combined code, keeping both sides' intent. Then commit.`
+        : `Git merged \`${request.baseBranch}\` cleanly and the merge is committed. Run the checks; fix and re-pin only what the combined code broke.`;
   return {
     runId: opts.runId,
     agentRef: opts.agentRef,
     mode: BRANCH_UPDATE_MODE,
     instruction:
-      `You are the ${opts.agentRef} coder. Pull request #${request.prNumber} (branch \`${request.branch}\`) fell behind \`${request.baseBranch}\` and conflicts with it, so \`${request.baseBranch}\` was merged into it. ${what}` +
+      `You are the ${opts.agentRef} coder. Pull request #${request.prNumber} (branch \`${request.branch}\`) ${situation}, so \`${request.baseBranch}\` was merged into it. ${what}` +
       (opts.reviewerFeedback
         ? ' A reviewer asked for changes to your last update: address them (`carefulReviewerFeedback`).'
         : ''),
@@ -195,6 +207,9 @@ export function branchUpdateCoderInput(opts: {
       why: opts.changeset?.whyParagraph ?? null,
     },
     conflicted: [...conflicted],
+    ...(ciFailed
+      ? { ciFailedOnCombinedCode: true, failingChecks: [...(request.failingChecks ?? [])] }
+      : {}),
     ...(opts.task ? { task: opts.task } : {}),
     ...(opts.reviewerFeedback ? { carefulReviewerFeedback: opts.reviewerFeedback } : {}),
   };

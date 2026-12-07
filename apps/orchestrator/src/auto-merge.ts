@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import { effectiveBaseBranch, withTenant } from '@mergecrew/db';
 import type {
+  BranchComparison,
   ConnectedRepoRef,
   MergeOpts,
   MergeResult,
@@ -50,7 +51,10 @@ export interface AutoMergeTarget {
   repo: ConnectedRepoRef;
   threshold: number;
   sensitivePaths: string[];
-  /** mergecrew.yaml `autoMerge.updateBranches` (default: only conflicting PRs). */
+  /**
+   * mergecrew.yaml `autoMerge.updateBranches` (default `conflicting`: PRs
+   * that conflict, or whose CI failed while behind their base).
+   */
   updateBranches?: BranchUpdateMode;
 }
 
@@ -94,6 +98,12 @@ export interface AutoMergeVcs {
   mergePullRequest(repo: ConnectedRepoRef, prNumber: number, opts: MergeOpts): Promise<MergeResult>;
   /** REST `mergeable_state` of one PR; only read in `behind` mode. */
   getPullRequestMergeState?(repo: ConnectedRepoRef, prNumber: number): Promise<string | null>;
+  /** A PR head compared with the base; only read for approved PRs whose CI failed. */
+  compareWithBranch?(
+    repo: ConnectedRepoRef,
+    branch: string,
+    headSha: string,
+  ): Promise<BranchComparison | null>;
 }
 
 export interface AutoMergeDeps {
@@ -373,8 +383,9 @@ async function autoMergeProject(
       );
     }
   }
-  // PRs that conflict with their base never get CI or a merge: update
-  // them (branch-update.ts). A PR merged in this pass is closed now.
+  // PRs that conflict with their base never get CI or a merge, and PRs
+  // whose CI failed after their base moved stay red: update them
+  // (branch-update.ts). A PR merged in this pass is closed now.
   if (deps.startBranchUpdate && store.listBranchUpdates) {
     const listBranchUpdates = store.listBranchUpdates.bind(store);
     const startBranchUpdate = deps.startBranchUpdate;
@@ -399,6 +410,9 @@ async function autoMergeProject(
           listAttempts: (ids) => listBranchUpdates(target, ids),
           mergeStateOf: vcs.getPullRequestMergeState
             ? (n) => vcs.getPullRequestMergeState!(target.repo, n)
+            : undefined,
+          compareWithBase: vcs.compareWithBranch
+            ? (sha) => vcs.compareWithBranch!(target.repo, target.repo.defaultBranch, sha)
             : undefined,
           start: startBranchUpdate,
         },

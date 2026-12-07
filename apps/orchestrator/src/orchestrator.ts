@@ -1840,6 +1840,8 @@ export class Orchestrator {
       workflowId,
       attempt: req.attempt,
       why: req.why,
+      baseSha: req.baseSha ?? null,
+      ...(req.failingChecks?.length ? { failingChecks: req.failingChecks } : {}),
     };
     const run = await withTenant(organizationId, (tx) =>
       tx.dailyRun.create({
@@ -1852,7 +1854,10 @@ export class Orchestrator {
           status: 'running',
           metadata: { manual: false, dryRun: false, branchUpdate } as any,
           taskTitle: `Update pull request #${req.prNumber} with ${req.baseBranch}`,
-          taskGoal: `Merge ${req.baseBranch} into ${req.branch}, resolve the conflicts, run the checks and push when they pass.`,
+          taskGoal:
+            req.why === 'behind_failing'
+              ? `Merge ${req.baseBranch} into ${req.branch}, fix what the base change broke in CI, run the checks and push when they pass.`
+              : `Merge ${req.baseBranch} into ${req.branch}, resolve the conflicts, run the checks and push when they pass.`,
         },
       }),
     );
@@ -1883,6 +1888,7 @@ export class Orchestrator {
         previousHeadSha: req.previousHeadSha,
         attempt: req.attempt,
         why: req.why,
+        ...(req.baseSha ? { baseSha: req.baseSha } : {}),
       },
     });
     const wfr = await withTenant(organizationId, (tx) =>
@@ -2086,7 +2092,12 @@ export class Orchestrator {
           },
         }),
       );
-      const handedBack = branchUpdateHandsBack(reason, attemptsOnHead, BRANCH_UPDATE_MAX_ATTEMPTS);
+      const handedBack = branchUpdateHandsBack(
+        reason,
+        attemptsOnHead,
+        BRANCH_UPDATE_MAX_ATTEMPTS,
+        req.why,
+      );
       const outcome = {
         pushed,
         headSha: pushedResults[pushedResults.length - 1]?.headSha ?? null,
@@ -2115,6 +2126,7 @@ export class Orchestrator {
           attemptsOnHead,
           maxAttempts: BRANCH_UPDATE_MAX_ATTEMPTS,
           handedBack,
+          why: req.why,
         },
       });
       this.deps.logger.info(
@@ -2130,6 +2142,7 @@ export class Orchestrator {
           updateRunId: runId,
           prNumber: req.prNumber,
           baseBranch: req.baseBranch,
+          why: req.why,
           reason,
           attempts: attemptsOnHead,
           text: reason === 'plan_gap' ? (last?.text ?? null) : null,
