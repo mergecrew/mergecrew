@@ -3415,11 +3415,18 @@ async function synthesizeAgentInput(
       const task = await takeRunTask(organizationId, projectId, runId, onClaimed);
       return noPlanCoderInput({ runId, agentRef, task, carefulReviewerFeedback });
     }
+    // The task the run took, next to the plan: a plan summarises it, and
+    // data the task carries (tables, numbers, links) must not get lost
+    // between the Planner and the Coder.
+    const task = await runPickedUpTask(organizationId, projectId, runId);
     return {
       runId,
       agentRef,
-      instruction: `You are the ${agentRef} coder. Implement the plan below using your tools.`,
+      instruction: task
+        ? `You are the ${agentRef} coder. Implement the plan below using your tools. The task the plan was made from is in \`task\`: use the data it gives (tables, numbers, links) where the plan refers to it.`
+        : `You are the ${agentRef} coder. Implement the plan below using your tools.`,
       planMarkdown,
+      ...(task ? { task: { id: task.id, body: task.body } } : {}),
       ...(carefulReviewerFeedback ? { carefulReviewerFeedback } : {}),
     };
   }
