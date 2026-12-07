@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_TOOL_CALLS_PER_STEP,
   RESTRICTED_AGENT_KIND_TOOLS,
   RESTRICTED_KIND_NETWORK_PROBES,
+  TOOL_CALL_LIMIT_FAILURE_REASON,
   agentKindMayUseSkill,
   isRestrictedAgentKind,
   withAgentOutputFormat,
@@ -336,6 +337,12 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
   // commit, so the work so far is committed before the turns run out.
   const warnsAtTurnLimit = tools.some((t) => t.name === COMMIT_SKILL);
   const turnWarningsSent = new Set<TurnLimitWarning>();
+  // Tool-call budget warnings (see dueToolCallWarning), for every kind.
+  const toolCallWarningsSent = new Set<TurnLimitWarning>();
+  // The tool-call budget ran out: refused calls were answered and the
+  // model gets one more turn without tools to give its final answer
+  // ('due' until that turn starts, then 'given').
+  let toolCallGrace: 'none' | 'due' | 'given' = 'none';
   // The warning added before this turn's model call; agentNode puts it
   // in the conversation ahead of whatever the turn returns.
   let pendingWarning: HumanMessage | null = null;
@@ -388,17 +395,31 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       return { outcome: { kind: 'budget_exhausted', reason: stopReason } };
     }
     // Near the turn limit: ask the model to commit what it has and stop.
+    // Near the tool-call budget: ask it to stop exploring and answer.
     // Not right after a paused server-tool turn, which must resume as is.
+    // Out of tool calls: this turn is the grace turn, with no warnings.
     const lastMessage = state.messages[state.messages.length - 1];
-    const due =
-      warnsAtTurnLimit && lastMessage?.getType() !== 'ai'
+    const notices: string[] = [];
+    if (toolCallGrace === 'due') {
+      toolCallGrace = 'given';
+      notices.push(TOOL_CALL_LIMIT_FINAL_ANSWER);
+    } else if (toolCallGrace === 'none' && lastMessage?.getType() !== 'ai') {
+      const due = warnsAtTurnLimit
         ? dueTurnLimitWarning(state.iteration, maxIters, turnWarningsSent)
         : null;
-    if (due) {
-      turnWarningsSent.add(due);
-      if (due === 'final') turnWarningsSent.add('early');
-      pendingWarning = new HumanMessage(turnLimitWarningText(due, maxIters - state.iteration));
+      if (due) {
+        turnWarningsSent.add(due);
+        if (due === 'final') turnWarningsSent.add('early');
+        notices.push(turnLimitWarningText(due, maxIters - state.iteration));
+      }
+      const dueTools = dueToolCallWarning(state.toolCallsMade, maxToolCalls, toolCallWarningsSent);
+      if (dueTools) {
+        toolCallWarningsSent.add(dueTools);
+        if (dueTools === 'final') toolCallWarningsSent.add('early');
+        notices.push(toolCallWarningText(state.toolCallsMade, maxToolCalls, warnsAtTurnLimit));
+      }
     }
+    if (notices.length > 0) pendingWarning = new HumanMessage(notices.join('\n\n'));
     const conversation = pendingWarning ? [...state.messages, pendingWarning] : state.messages;
 
     const need = ctx.capabilityFromAgent();
@@ -444,7 +465,15 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
         : {}),
     });
     const allTools = [...boundTools, ...serverTools];
-    const bound = allTools.length ? model.bindTools!(allTools) : model;
+    // The grace turn keeps the tools bound (Anthropic and Bedrock reject a
+    // conversation with tool calls but no tool definitions) and, where the
+    // provider supports it, sets tool_choice none; a tool call in it fails
+    // the step either way.
+    const graceToolChoice =
+      toolCallGrace !== 'none' && TOOL_CHOICE_NONE_PROVIDERS.has(cfg.kind)
+        ? { tool_choice: 'none' as const }
+        : undefined;
+    const bound = allTools.length ? model.bindTools!(allTools, graceToolChoice) : model;
 
     // Client-side trimming changes only what is sent: state.messages (and
     // so the transcript) keeps every tool output in full.
@@ -513,6 +542,20 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
       new Date(startedAt + latencyMs),
     );
 
+    // The grace turn after the tool-call budget ran out must be a final
+    // answer: a reply that still calls tools, or says nothing, fails the
+    // step as running out of tool calls always did.
+    if (toolCallGrace === 'given') {
+      const calls =
+        (aiMessage.tool_calls ?? []).length + (aiMessage.invalid_tool_calls ?? []).length;
+      if (calls > 0 || (isEmptyFinalReply(aiMessage) && truncatedText.length === 0)) {
+        return {
+          messages: [aiMessage],
+          iteration: state.iteration + 1,
+          outcome: { kind: 'failed', reason: TOOL_CALL_LIMIT_FAILURE_REASON },
+        };
+      }
+    }
     if (isTruncatedReply(aiMessage)) {
       return handleTruncatedReply(aiMessage, state);
     }
@@ -607,10 +650,12 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     const newMessages: BaseMessage[] = [];
     let toolCallsMade = state.toolCallsMade;
 
-    for (const tc of toolCalls) {
-      if (++toolCallsMade > maxToolCalls) {
-        return { outcome: { kind: 'failed', reason: 'tool_call_budget_exhausted' } };
+    for (let i = 0; i < toolCalls.length; i++) {
+      const tc = toolCalls[i]!;
+      if (toolCallsMade >= maxToolCalls) {
+        return startToolCallGrace(toolCalls.slice(i), newMessages, toolCallsMade);
       }
+      toolCallsMade++;
       const callId = tc.id ?? `call_${toolCallsMade}`;
       // The LLM echoes back the *wire* (sanitized) name we sent at
       // bindTools time. Translate to the original dotted skill name
@@ -733,6 +778,50 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     return { messages: newMessages, toolCallsMade };
   };
 
+  /**
+   * The tool-call budget ran out in the middle of a turn. Every call not
+   * run gets a refusal (so each tool call keeps its result) and the model
+   * gets one more turn without tools to give its final answer; the work
+   * it read so far isn't thrown away. A second exhaustion can't happen
+   * (a tool call in the grace turn fails the step), but fails if it does.
+   */
+  const startToolCallGrace = async (
+    refused: NonNullable<AIMessage['tool_calls']>,
+    done: BaseMessage[],
+    toolCallsMade: number,
+  ): Promise<Partial<State>> => {
+    const messages = [
+      ...done,
+      ...refused.map(
+        (tc, i) =>
+          new ToolMessage({
+            tool_call_id: tc.id ?? `call_refused_${toolCallsMade + i + 1}`,
+            content: stringifyResult({ error: TOOL_CALL_LIMIT_REFUSAL }),
+          }),
+      ),
+    ];
+    if (toolCallGrace !== 'none') {
+      return {
+        messages,
+        toolCallsMade,
+        outcome: { kind: 'failed', reason: TOOL_CALL_LIMIT_FAILURE_REASON },
+      };
+    }
+    toolCallGrace = 'due';
+    await ctx.eventlog.emit({
+      organizationId: ctx.organizationId,
+      projectId: ctx.projectId,
+      dailyRunId: ctx.runId,
+      workflowRunId: ctx.workflowRunId,
+      agentStepId: ctx.agentStepId,
+      changesetId: ctx.changesetId ?? null,
+      type: 'AGENT_TOOL_CALL_LIMIT_REACHED',
+      actor: { kind: 'agent', id: ctx.agentStepId, agentKind: ctx.agent.kind },
+      payload: { maxToolCalls, refused: refused.length, graceTurn: true },
+    });
+    return { messages, toolCallsMade };
+  };
+
   const routeAgent = (state: State): 'tools' | 'agent' | typeof END => {
     if (state.outcome) return END;
     // A truncated reply was answered (tool errors / "continue"): the
@@ -789,6 +878,9 @@ export async function runAgentStep(ctx: RunCtx): Promise<StepOutcome> {
     toolCallsMade: final.toolCallsMade,
     totalTokens: ctx.budget.snapshot().tokens,
     transcript,
+    // Answered in the grace turn after the tool-call budget ran out; the
+    // runner saves a code-writing step's uncommitted work as unfinished.
+    ...(toolCallGrace !== 'none' ? { toolCallLimitReached: true } : {}),
   };
 }
 
@@ -1000,6 +1092,69 @@ export function turnLimitWarningText(kind: TurnLimitWarning, turnsLeft: number):
     ? `You are near your turn limit (${left}). Commit what you have now with repo.git.commit and a clear message, even if the work is unfinished. Then finish only what fits in the turns left, and in your final answer list what is still left to do.`
     : `Last turns (${left}). Commit your work now with repo.git.commit and a clear message, even if it is unfinished, then stop and reply with your final answer listing what is still left to do.`;
 }
+
+/** Share of the tool-call budget after which a step is warned (85%), for every kind. */
+export const TOOL_CALL_WARNING_FRACTION = 0.85;
+
+/** Tool calls left when the last tool-call warning is sent. */
+export const TOOL_CALL_FINAL_CALLS_LEFT = 10;
+
+/**
+ * Tool calls made at which each tool-call warning is due, for a step
+ * allowed `maxToolCalls`. As for turns, the early one is dropped when it
+ * wouldn't come before the final one, and a warning before the first
+ * call is dropped.
+ */
+export function toolCallWarningPoints(maxToolCalls: number): {
+  early: number | null;
+  final: number | null;
+} {
+  const final = maxToolCalls - TOOL_CALL_FINAL_CALLS_LEFT;
+  const early = Math.ceil(maxToolCalls * TOOL_CALL_WARNING_FRACTION);
+  return {
+    early: early >= 1 && early < final ? early : null,
+    final: final >= 1 ? final : null,
+  };
+}
+
+/**
+ * The tool-call warning due before the next model call, after `used`
+ * tool calls of `maxToolCalls`, given the warnings already sent; null
+ * when none is. Several calls per turn can jump past a point, so a
+ * warning is due from its point on, and the final one replaces an early
+ * one still due.
+ */
+export function dueToolCallWarning(
+  used: number,
+  maxToolCalls: number,
+  sent: ReadonlySet<TurnLimitWarning>,
+): TurnLimitWarning | null {
+  const p = toolCallWarningPoints(maxToolCalls);
+  if (p.final !== null && used >= p.final && !sent.has('final')) return 'final';
+  if (p.early !== null && used >= p.early && !sent.has('early') && !sent.has('final'))
+    return 'early';
+  return null;
+}
+
+/** The message a step gets near its tool-call budget; `commits` for steps bound to the commit skill. */
+export function toolCallWarningText(used: number, maxToolCalls: number, commits: boolean): string {
+  const left = Math.max(0, maxToolCalls - used);
+  const head = `You have used ${used} of your ${maxToolCalls} tool calls for this step (${left} left). Stop exploring.`;
+  return commits
+    ? `${head} Commit what you have now with repo.git.commit and a clear message, even if the work is unfinished, then reply with your final answer listing what is still left to do.`
+    : `${head} Give your final answer now with what you have, in the format your instructions ask for.`;
+}
+
+/** The result each tool call gets once the tool-call budget is used up. */
+export const TOOL_CALL_LIMIT_REFUSAL =
+  'refused: tool-call budget used up; give your final answer now without tools';
+
+/** The instruction for the grace turn after the tool-call budget ran out. */
+export const TOOL_CALL_LIMIT_FINAL_ANSWER =
+  'You have used all your tool calls for this step, so no more tools will run. Give your final answer now with what you have, in the format your instructions ask for, and say what is still left to do. Do not call any tool.';
+
+/** Providers whose LangChain adapter sends `tool_choice: none` (Bedrock Converse and Ollama have none). */
+export const TOOL_CHOICE_NONE_PROVIDERS: ReadonlySet<string> = new Set(['anthropic', 'openai']);
 
 /** Text-less final replies answered with ASK_FOR_FINAL_ANSWER before the step ends anyway. */
 export const MAX_EMPTY_FINAL_REPLIES_IN_A_ROW = 2;
