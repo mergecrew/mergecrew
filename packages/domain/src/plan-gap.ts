@@ -54,3 +54,14 @@ export function isPlanGapOutput(output: unknown): boolean {
         : undefined;
   return typeof text === 'string' && text.trimStart().startsWith(PLAN_GAP_PREFIX);
 }
+
+/**
+ * The text of a `PLAN_GAP:` answer (a Coder's final text or a Planner's
+ * `planMarkdown`), trimmed; null when the output isn't one.
+ */
+export function planGapText(output: unknown): string | null {
+  if (!isPlanGapOutput(output)) return null;
+  const text =
+    typeof output === 'string' ? output : (output as { planMarkdown: string }).planMarkdown;
+  return text.trim();
+}

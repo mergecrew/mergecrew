@@ -8,8 +8,10 @@ import {
   INTENT_STATUS_CANCELLED,
   INTENT_STATUS_PICKED_UP,
   issueClaimedElsewhere,
+  issueHasLabel,
   parseIssueSourceKey,
   runDryRunOf,
+  scanText,
   type IssueLabelState,
 } from '@mergecrew/domain';
 import { issuesClientFor, loadIssueSyncTarget, type IssueSyncTarget } from './github-issue-client.js';
@@ -32,7 +34,14 @@ import { TERMINAL_STATUSES } from './run-outcome.js';
  *     edited to say so;
  *   - finished with a pull request (whose body says `Closes #<n>`): the
  *     label stays until the PR merges and closes the issue;
- *   - finished without one (e.g. plan-only): the label comes off.
+ *   - finished without one (e.g. plan-only): the label comes off;
+ *   - stopped with PLAN_GAP (a Planner or Coder found the task can't be
+ *     done as written, nothing committed): the label comes off, the
+ *     comment is edited to quote the gap and say what to do, the
+ *     needs-owner label (default `mergecrew:needs-owner`) goes on and
+ *     the approval label comes off, so the issue isn't queued again
+ *     until a maintainer answers and re-applies it. These GitHub calls
+ *     are best effort: an error is logged and the rest still runs.
  *
  * A dry run leaves the issue alone: the re-check still runs (it only
  * reads the issue, and a taken or closed issue still cancels the run),
@@ -45,15 +54,28 @@ import { TERMINAL_STATUSES } from './run-outcome.js';
  * on the task row, so a replayed event changes nothing.
  */
 
-export type RunCommentState = 'started' | 'failed' | 'cancelled';
+export type RunCommentState = 'started' | 'failed' | 'cancelled' | 'plan_gap';
+
+/** States that report how the run ended; the comment never goes back to "started" from one. */
+const OUTCOME_STATES = new Set(['failed', 'cancelled', 'plan_gap']);
+
+/** Which agent stopped the run with PLAN_GAP, and what it said. */
+export interface RunPlanGap {
+  agentKind: string;
+  text: string;
+}
 
 /** Events that can change a run's issue comment or claim label. */
 export const RUN_COMMENT_EVENTS = new Set(['TASK_CLAIMED', 'RUN_COMPLETED', 'RUN_FAILED', 'RUN_CANCELLED']);
 
-/** What the comment should say for a run in this status. */
-export function desiredCommentState(runStatus: string): RunCommentState {
+/**
+ * What the comment should say for a run in this status. `planGap`: the
+ * run stopped with PLAN_GAP and opened no pull request.
+ */
+export function desiredCommentState(runStatus: string, planGap = false): RunCommentState {
   if (runStatus === 'failed') return 'failed';
   if (runStatus === 'cancelled') return 'cancelled';
+  if (runStatus === 'done' && planGap) return 'plan_gap';
   return 'started';
 }
 
@@ -68,7 +90,7 @@ export function planRunComment(
   desired: RunCommentState,
 ): RunCommentPlan {
   if (stored.state === desired) return { kind: 'none' };
-  if (desired === 'started' && (stored.state === 'failed' || stored.state === 'cancelled')) return { kind: 'none' };
+  if (desired === 'started' && OUTCOME_STATES.has(stored.state ?? '')) return { kind: 'none' };
   return stored.commentId ? { kind: 'edit', commentId: stored.commentId } : { kind: 'create' };
 }
 
@@ -115,15 +137,81 @@ export function claimConflict(
   return issueClaimedElsewhere(issue, inProgressLabel, heldHere) ? CANCEL_REASON_ISSUE_CLAIMED : null;
 }
 
-/** The comment text. Product-level only: no failure details, hosts or ids beyond the run link. */
+/** Longest PLAN_GAP text the issue comment quotes. */
+export const PLAN_GAP_QUOTE_MAX = 3_000;
+
+/** The agent's name as the comment shows it. */
+function agentName(kind: string): string {
+  return kind === 'Planner' ? 'Planner' : kind === 'Coder' ? 'Coder' : kind || 'An agent';
+}
+
+/** Zero-width joiner: keeps the text readable but breaks GitHub's autolinking. */
+const ZWJ = '\u200d';
+
+/**
+ * `text` with GitHub's notifying / cross-linking references broken up:
+ * `@user` and `@org/team` mentions, and `#123` / `owner/repo#123` issue
+ * references, get a zero-width joiner after the `@` or `#`. Quoted agent
+ * text must not ping people or link other issues and pull requests.
+ */
+export function neutralizeGitHubRefs(text: string): string {
+  return text.replace(/(^|[^\w`@])@(?=[A-Za-z0-9])/g, `$1@${ZWJ}`).replace(/#(?=\d)/g, `#${ZWJ}`);
+}
+
+/**
+ * `text` as a markdown blockquote, at most `max` characters of it. A
+ * longer text is cut at a line break where it can be, and a code fence
+ * the cut leaves open is closed so the rest of the comment renders.
+ * Mentions and issue references are neutralized (`neutralizeGitHubRefs`).
+ */
+export function quotePlanGap(text: string, max = PLAN_GAP_QUOTE_MAX): string {
+  let t = neutralizeGitHubRefs(text.trim().replace(/\r\n?/g, '\n'));
+  let trimmed = false;
+  if (t.length > max) {
+    const cut = t.slice(0, max);
+    const nl = cut.lastIndexOf('\n');
+    t = (nl > max * 0.6 ? cut.slice(0, nl) : cut).trimEnd();
+    trimmed = true;
+  }
+  if ((t.match(/^\s*(```|~~~)/gm) ?? []).length % 2 === 1) t += '\n```';
+  if (trimmed) t += '\n\n…(trimmed; the full text is on the run page)';
+  return t
+    .split('\n')
+    .map((l) => (l ? `> ${l}` : '>'))
+    .join('\n');
+}
+
+/**
+ * The comment text. Product-level only: no failure details, hosts or ids
+ * beyond the run link. A PLAN_GAP comment quotes the agent's own answer,
+ * which is what the owner has to act on.
+ */
 export function runCommentBody(opts: {
   runId: string;
   state: RunCommentState;
   runUrl: string | null;
   approvalLabel: string;
+  planGap?: RunPlanGap | null;
+  /** The PLAN_GAP text looked like it held a secret: say so instead of quoting it. */
+  planGapWithheld?: boolean;
 }): string {
   const run = opts.runUrl ? `[mergecrew run](${opts.runUrl})` : 'mergecrew run';
   const again = `To queue it for another run, remove the \`${opts.approvalLabel}\` label and add it again.`;
+  if (opts.state === 'plan_gap') {
+    const who = agentName(opts.planGap?.agentKind ?? '');
+    const stopped = `The ${run} that picked up this issue stopped: the ${who} found the task can't be done as written, so nothing was changed and no pull request was opened.`;
+    const said = opts.planGapWithheld
+      ? `${stopped} The agent's explanation was withheld: it looked like it contained a secret.`
+      : opts.planGap?.text
+        ? `${stopped} It said:\n\n${quotePlanGap(opts.planGap.text)}`
+        : stopped;
+    return [
+      `<!-- mergecrew:run:${opts.runId} -->`,
+      said,
+      '',
+      `**What to do:** answer on this issue or edit it with what's missing, then add the \`${opts.approvalLabel}\` label again to queue it for another run.`,
+    ].join('\n');
+  }
   const text =
     opts.state === 'started'
       ? `A ${run} picked up this issue and is working on it. If it opens a pull request, merging it closes this issue.`
@@ -167,6 +255,8 @@ export interface RunInfo {
   openedPr: boolean;
   /** The run is a dry run: nothing is written to the issue. */
   dryRun: boolean;
+  /** The run's last PLAN_GAP_REPORTED, or null when no agent stopped with PLAN_GAP. */
+  planGap?: RunPlanGap | null;
 }
 
 export interface RunCommentStore {
@@ -215,6 +305,14 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
         }),
       );
       if (!run) return null;
+      const gap = await withTenant(organizationId, (tx) =>
+        tx.timelineEvent.findFirst({
+          where: { organizationId, dailyRunId: runId, type: 'PLAN_GAP_REPORTED' },
+          orderBy: { id: 'desc' },
+          select: { payload: true },
+        }),
+      );
+      const gapPayload = (gap?.payload ?? null) as { agentKind?: unknown; text?: unknown } | null;
       return {
         status: run.status,
         projectId: run.projectId,
@@ -222,6 +320,12 @@ export function prismaRunCommentStore(organizationId: string): RunCommentStore {
         projectSlug: run.project.slug,
         openedPr: run.changesets.length > 0,
         dryRun: runDryRunOf(run.metadata) ?? run.project.dryRun,
+        planGap: gap
+          ? {
+              agentKind: typeof gapPayload?.agentKind === 'string' ? gapPayload.agentKind : '',
+              text: typeof gapPayload?.text === 'string' ? gapPayload.text : '',
+            }
+          : null,
       };
     },
     async issueTasks(runId) {
@@ -324,9 +428,48 @@ export async function syncRunIssueComments(
   if (!target) return [];
 
   const label = target.settings.inProgressLabel;
-  const desired = desiredCommentState(run.status);
+  // A PLAN_GAP only counts when the run ended without a pull request
+  // (another chain of the run may still have opened one).
+  const planGap = run.planGap && !run.openedPr ? run.planGap : null;
+  const desired = desiredCommentState(run.status, planGap !== null);
+  // Same outbound guard as agent text posted to pull requests: a PLAN_GAP
+  // that looks like it holds secret material is not quoted on the issue.
+  const secretKinds =
+    desired === 'plan_gap' && planGap?.text
+      ? [...new Set(scanText(planGap.text, 'PLAN_GAP quote').map((f) => f.kind))]
+      : [];
+  if (secretKinds.length > 0) {
+    deps.logger.warn(
+      { runId, kinds: secretKinds },
+      'issue plan gap: PLAN_GAP text looks like it holds a secret; not quoting it',
+    );
+  }
   const runUrl = runPageUrl(deps.webBaseUrl ?? process.env.WEB_BASE_URL, run.orgSlug, run.projectSlug, runId);
-  const body = runCommentBody({ runId, state: desired, runUrl, approvalLabel: target.settings.approvalLabel });
+  const body = runCommentBody({
+    runId,
+    state: desired,
+    runUrl,
+    approvalLabel: target.settings.approvalLabel,
+    planGap,
+    planGapWithheld: secretKinds.length > 0,
+  });
+  // PLAN_GAP hand-back calls are best effort: the run is over, so a
+  // GitHub error is logged and the rest still runs.
+  const tryGitHub = async <T>(
+    what: string,
+    issueNumber: number,
+    fn: () => Promise<T>,
+  ): Promise<T | undefined> => {
+    try {
+      return await fn();
+    } catch (err) {
+      deps.logger.warn(
+        { runId, issue: issueNumber, err: (err as Error)?.message ?? String(err) },
+        `issue plan gap: ${what} failed`,
+      );
+      return undefined;
+    }
+  };
   let client: RunCommentClient | null | undefined;
   const getClient = async (): Promise<RunCommentClient | null> => {
     if (client === undefined) client = await (deps.clientFor ?? issuesClientFor)(target);
@@ -380,6 +523,12 @@ export async function syncRunIssueComments(
       await store.saveLabel(task.id, runId, 'checked');
       await client!.addLabel(issue.number, label);
       await store.saveLabel(task.id, runId, 'added');
+      // Picked up again after a PLAN_GAP hand-back: the owner answered.
+      if (now && issueHasLabel(now.labels, target.settings.needsOwnerLabel)) {
+        await tryGitHub('removing the needs-owner label', issue.number, () =>
+          client!.removeLabel(issue.number, target.settings.needsOwnerLabel),
+        );
+      }
     } else if (labelPlan.kind === 'add' && !run.dryRun) {
       if (!(await getClient())) return out;
       await client!.addLabel(issue.number, label);
@@ -392,7 +541,10 @@ export async function syncRunIssueComments(
       await store.saveLabel(task.id, runId, 'kept');
     } else if (labelPlan.kind === 'remove') {
       if (!(await getClient())) return out;
-      await client!.removeLabel(issue.number, label);
+      const remove = () => client!.removeLabel(issue.number, label);
+      if (desired === 'plan_gap')
+        await tryGitHub('removing the in-progress label', issue.number, remove);
+      else await remove();
       await store.saveLabel(task.id, runId, 'removed');
     }
 
@@ -404,21 +556,48 @@ export async function syncRunIssueComments(
     result.plan = plan.kind;
     if (plan.kind === 'none') continue;
     if (!(await getClient())) return out;
-    let commentId: string;
-    if (plan.kind === 'edit') {
-      try {
-        await client!.editComment(Number(plan.commentId), body);
-        commentId = plan.commentId;
-      } catch (err) {
-        // Someone deleted the comment: post a fresh one rather than none.
-        if ((err as { status?: number } | null)?.status !== 404) throw err;
-        commentId = String((await client!.postComment(issue.number, body)).id);
-      }
-    } else {
-      commentId = String((await client!.postComment(issue.number, body)).id);
+    if (desired === 'plan_gap') {
+      // Hand the issue back: flag it for the owner and take the approval
+      // label off, so it isn't queued again until a maintainer re-applies it.
+      await tryGitHub('adding the needs-owner label', issue.number, () =>
+        client!.addLabel(issue.number, target.settings.needsOwnerLabel),
+      );
+      await tryGitHub('removing the approval label', issue.number, () =>
+        client!.removeLabel(issue.number, target.settings.approvalLabel),
+      );
+      const commentId = await tryGitHub('updating the comment', issue.number, () =>
+        writeComment(client!, issue.number, plan, body),
+      );
+      if (commentId === undefined) continue;
+      await store.save(task.id, commentId, desired);
+      deps.logger.info(
+        { runId, issue: issue.number, state: desired, action: plan.kind },
+        'issue comment: updated',
+      );
+      continue;
     }
+    const commentId = await writeComment(client!, issue.number, plan, body);
     await store.save(task.id, commentId, desired);
     deps.logger.info({ runId, issue: issue.number, state: desired, action: plan.kind }, 'issue comment: updated');
   }
   return out;
+}
+
+/** Edit the run's comment (or post it); returns the comment id. */
+async function writeComment(
+  client: RunCommentClient,
+  issueNumber: number,
+  plan: Exclude<RunCommentPlan, { kind: 'none' }>,
+  body: string,
+): Promise<string> {
+  if (plan.kind === 'edit') {
+    try {
+      await client.editComment(Number(plan.commentId), body);
+      return plan.commentId;
+    } catch (err) {
+      // Someone deleted the comment: post a fresh one rather than none.
+      if ((err as { status?: number } | null)?.status !== 404) throw err;
+    }
+  }
+  return String((await client.postComment(issueNumber, body)).id);
 }

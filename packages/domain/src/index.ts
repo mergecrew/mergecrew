@@ -33,6 +33,7 @@ export * from './run-workflow.js';
 export * from './github-issue-intake.js';
 export * from './backlog-mode.js';
 export * from './plan-gap.js';
+export * from './secret-scanner.js';
 export * from './job-retention.js';
 export * from './run-readiness.js';
 export * from './agent-tool-policy.js';

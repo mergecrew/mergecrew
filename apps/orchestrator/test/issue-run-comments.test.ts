@@ -9,7 +9,9 @@ import {
   claimConflict,
   desiredCommentState,
   planClaimLabel,
+  neutralizeGitHubRefs,
   planRunComment,
+  quotePlanGap,
   runCommentBody,
   runPageUrl,
   syncRunIssueComments,
@@ -34,7 +36,11 @@ const target: IssueSyncTarget = {
 function fixture(
   tasks: RunIssueTask[],
   status = 'running',
-  opts: { issue?: Partial<RawGitHubIssue> | null; dryRun?: boolean } = {},
+  opts: {
+    issue?: Partial<RawGitHubIssue> | null;
+    dryRun?: boolean;
+    planGap?: { agentKind: string; text: string } | null;
+  } = {},
 ) {
   const run = {
     status,
@@ -43,6 +49,7 @@ function fixture(
     projectSlug: 'widgets',
     openedPr: false,
     dryRun: opts.dryRun ?? false,
+    planGap: opts.planGap ?? null,
   };
   const released: Array<{ taskId: string; reason: string }> = [];
   const heldElsewhere = { value: false };
@@ -73,6 +80,11 @@ function fixture(
   const calls: Array<{ op: 'post' | 'edit' | 'get' | 'add' | 'remove'; target: number; body?: string }> = [];
   let nextId = 100;
   let failEdit: number | null = null;
+  /** Client calls that throw like a GitHub 5xx. */
+  const failing = new Set<string>();
+  const maybeFail = (op: string) => {
+    if (failing.has(op)) throw Object.assign(new Error('GitHub is down'), { status: 502 });
+  };
   const current: { issue: RawGitHubIssue | null } = {
     issue:
       opts.issue === null
@@ -81,6 +93,7 @@ function fixture(
   };
   const client: RunCommentClient = {
     async postComment(number, body) {
+      maybeFail('post');
       calls.push({ op: 'post', target: number, body });
       return { id: nextId++ };
     },
@@ -93,9 +106,11 @@ function fixture(
       return current.issue ? { ...current.issue } : null;
     },
     async addLabel(number, label) {
+      maybeFail(`add:${label}`);
       calls.push({ op: 'add', target: number, body: label });
     },
     async removeLabel(number, label) {
+      maybeFail(`remove:${label}`);
       calls.push({ op: 'remove', target: number, body: label });
     },
   };
@@ -123,6 +138,7 @@ function fixture(
     current,
     ops: () => calls.map((c) => c.op),
     setFailEdit: (s: number | null) => (failEdit = s),
+    failing,
   };
 }
 
@@ -240,6 +256,215 @@ describe('run issue comments', () => {
   });
 });
 
+describe('PLAN_GAP hand-back', () => {
+  const claimed = () =>
+    task({
+      issueLabelState: 'added',
+      issueLabelRunId: 'run-1',
+      issueCommentId: '100',
+      issueCommentState: 'started',
+    });
+  const labelOps = (f: ReturnType<typeof fixture>) =>
+    f.calls.filter((c) => c.op === 'add' || c.op === 'remove').map((c) => `${c.op}:${c.body}`);
+
+  it('a Planner PLAN_GAP edits the run comment, swaps the approval label for needs-owner and frees the issue', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: {
+        agentKind: 'Planner',
+        text: 'PLAN_GAP: the prices are only on a site that blocks fetches. The owner could export them.',
+      },
+    });
+    const r = await sync(f);
+    expect(r[0]).toMatchObject({ plan: 'edit', label: 'remove' });
+    expect(labelOps(f)).toEqual([
+      'remove:mergecrew:in-progress',
+      'add:mergecrew:needs-owner',
+      'remove:mergecrew:ready',
+    ]);
+    const edit = f.calls.find((c) => c.op === 'edit')!;
+    expect(edit.target).toBe(100);
+    expect(edit.body).toContain('<!-- mergecrew:run:run-1 -->');
+    expect(edit.body).toContain("the Planner found the task can't be done as written");
+    expect(edit.body).toContain('> PLAN_GAP: the prices are only on a site that blocks fetches.');
+    expect(edit.body).toMatch(
+      /answer on this issue or edit it.*add the `mergecrew:ready` label again/,
+    );
+    expect(f.ops()).not.toContain('post');
+    expect(f.tasks[0]).toMatchObject({
+      issueCommentId: '100',
+      issueCommentState: 'plan_gap',
+      issueLabelState: 'removed',
+    });
+
+    // RUN_COMPLETED replays change nothing.
+    await sync(f);
+    expect(f.calls).toHaveLength(4);
+  });
+
+  it('a Coder PLAN_GAP does the same and names the Coder', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: { agentKind: 'Coder', text: 'PLAN_GAP: the plan needs a device I lack.' },
+    });
+    await sync(f);
+    expect(labelOps(f)).toEqual([
+      'remove:mergecrew:in-progress',
+      'add:mergecrew:needs-owner',
+      'remove:mergecrew:ready',
+    ]);
+    const edit = f.calls.find((c) => c.op === 'edit')!;
+    expect(edit.body).toContain('the Coder found');
+    expect(edit.body).toContain('> PLAN_GAP: the plan needs a device I lack.');
+  });
+
+  it('uses the configured labels', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
+    });
+    f.deps.loadTarget = async () => ({
+      ...target,
+      settings: issueIntakeSettings({
+        repoFullName: 'Acme/Widgets',
+        approvalLabel: 'go',
+        needsOwnerLabel: 'ask-me',
+      }),
+    });
+    await sync(f);
+    expect(labelOps(f)).toEqual(['remove:mergecrew:in-progress', 'add:ask-me', 'remove:go']);
+  });
+
+  it('a run that still opened a pull request is reported as usual, not as a PLAN_GAP', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: { agentKind: 'Coder', text: 'PLAN_GAP: x' },
+    });
+    f.run.openedPr = true;
+    await sync(f);
+    expect(f.calls).toEqual([]);
+    expect(f.tasks[0]).toMatchObject({ issueCommentState: 'started', issueLabelState: 'kept' });
+  });
+
+  it('waits for the run to end: a PLAN_GAP on a running run changes nothing yet', async () => {
+    const f = fixture([claimed()], 'running', {
+      planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
+    });
+    await sync(f);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('GitHub errors are logged and the rest of the hand-back still runs', async () => {
+    const warnings: string[] = [];
+    const f = fixture([claimed()], 'done', {
+      planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
+    });
+    f.deps.logger = {
+      ...logger,
+      warn: (_o: unknown, msg: string) => warnings.push(msg),
+      info: () => {},
+    } as never;
+    f.failing.add('remove:mergecrew:in-progress');
+    f.failing.add('add:mergecrew:needs-owner');
+    await expect(sync(f)).resolves.toBeDefined();
+    expect(labelOps(f)).toEqual(['remove:mergecrew:ready']);
+    expect(f.ops()).toContain('edit');
+    expect(f.tasks[0]).toMatchObject({ issueCommentState: 'plan_gap', issueLabelState: 'removed' });
+    expect(warnings).toEqual([
+      'issue plan gap: removing the in-progress label failed',
+      'issue plan gap: adding the needs-owner label failed',
+    ]);
+  });
+
+  it('withholds a PLAN_GAP that looks like it holds a secret, and logs a warning', async () => {
+    const warnings: Array<{ obj: unknown; msg: string }> = [];
+    // A synthetic GitHub-token-shaped string, not a real credential.
+    const fake = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+    const f = fixture([claimed()], 'done', {
+      planGap: {
+        agentKind: 'Coder',
+        text: `PLAN_GAP: the deploy needs a token; I found ${fake} in the logs`,
+      },
+    });
+    f.deps.logger = {
+      ...logger,
+      warn: (obj: unknown, msg: string) => warnings.push({ obj, msg }),
+      info: () => {},
+    } as never;
+    await sync(f);
+    const edit = f.calls.find((c) => c.op === 'edit')!;
+    expect(edit.body).not.toContain(fake);
+    expect(edit.body).not.toContain('PLAN_GAP:');
+    expect(edit.body).toContain(
+      "The agent's explanation was withheld: it looked like it contained a secret.",
+    );
+    expect(edit.body).toContain('the Coder found');
+    expect(labelOps(f)).toEqual([
+      'remove:mergecrew:in-progress',
+      'add:mergecrew:needs-owner',
+      'remove:mergecrew:ready',
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.msg).toMatch(/looks like it holds a secret/);
+    expect(JSON.stringify(warnings[0]!.obj)).not.toContain(fake);
+    expect(warnings[0]!.obj).toMatchObject({ kinds: ['github_token'] });
+  });
+
+  it('quotes mentions and issue references without pinging or cross-linking', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: {
+        agentKind: 'Planner',
+        text: 'PLAN_GAP: ask @octo-owner or @acme/infra; see #7 and other/repo#123. Mail ops@example.test.',
+      },
+    });
+    await sync(f);
+    const body = f.calls.find((c) => c.op === 'edit')!.body!;
+    expect(body).not.toMatch(/(^|[^\w])@[A-Za-z0-9]/);
+    expect(body).not.toMatch(/#\d/);
+    expect(body).toContain('@\u200docto-owner');
+    expect(body).toContain('@\u200dacme/infra');
+    expect(body).toContain('#\u200d7');
+    expect(body).toContain('other/repo#\u200d123');
+    // Not a mention: e-mail addresses are left as they are.
+    expect(body).toContain('ops@example.test');
+  });
+
+  it('a comment that cannot be written is logged, not thrown, and left for a replay', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
+    });
+    f.setFailEdit(502);
+    await expect(sync(f)).resolves.toBeDefined();
+    expect(f.tasks[0]!.issueCommentState).toBe('started');
+  });
+
+  it('a later run that claims the issue takes the needs-owner label off', async () => {
+    const f = fixture(
+      [
+        task({
+          issueLabelState: 'removed',
+          issueLabelRunId: 'run-0',
+          issueCommentId: '100',
+          issueCommentState: 'plan_gap',
+        }),
+      ],
+      'running',
+      { issue: { labels: [{ name: 'mergecrew:ready' }, { name: 'mergecrew:needs-owner' }] } },
+    );
+    await sync(f);
+    expect(labelOps(f)).toEqual(['add:mergecrew:in-progress', 'remove:mergecrew:needs-owner']);
+    // The new run gets its own "started" comment state only if it posts one; the old outcome stays.
+    expect(f.ops()).toEqual(['get', 'add', 'remove']);
+  });
+
+  it('a task that is not from an issue, or a dry run, gets no tracker calls', async () => {
+    const plain = fixture([], 'done', { planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' } });
+    expect(await sync(plain)).toEqual([]);
+    const dry = fixture([task({ issueLabelState: 'skipped', issueLabelRunId: 'run-1' })], 'done', {
+      dryRun: true,
+      planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
+    });
+    await sync(dry);
+    expect([...plain.calls, ...dry.calls]).toEqual([]);
+  });
+});
+
 describe('claim re-check', () => {
   it('an issue someone was assigned to cancels the run and is left untouched', async () => {
     const f = fixture([task()], 'running', { issue: { assignees: [{ login: 'octo-human', type: 'User' }] } });
@@ -340,11 +565,26 @@ describe('comment helpers', () => {
     expect(desiredCommentState('done')).toBe('started');
     expect(desiredCommentState('failed')).toBe('failed');
     expect(desiredCommentState('cancelled')).toBe('cancelled');
+    expect(desiredCommentState('done', true)).toBe('plan_gap');
+    expect(desiredCommentState('running', true)).toBe('started');
+    expect(desiredCommentState('failed', true)).toBe('failed');
   });
 
   it('never goes back from an outcome to started', () => {
-    expect(planRunComment({ commentId: '1', state: 'failed' }, 'started')).toEqual({ kind: 'none' });
-    expect(planRunComment({ commentId: '1', state: 'started' }, 'cancelled')).toEqual({ kind: 'edit', commentId: '1' });
+    expect(planRunComment({ commentId: '1', state: 'failed' }, 'started')).toEqual({
+      kind: 'none',
+    });
+    expect(planRunComment({ commentId: '1', state: 'plan_gap' }, 'started')).toEqual({
+      kind: 'none',
+    });
+    expect(planRunComment({ commentId: '1', state: 'started' }, 'plan_gap')).toEqual({
+      kind: 'edit',
+      commentId: '1',
+    });
+    expect(planRunComment({ commentId: '1', state: 'started' }, 'cancelled')).toEqual({
+      kind: 'edit',
+      commentId: '1',
+    });
     expect(planRunComment({ commentId: null, state: null }, 'started')).toEqual({ kind: 'create' });
   });
 
@@ -355,5 +595,34 @@ describe('comment helpers', () => {
     expect(body).toContain('<!-- mergecrew:run:r -->');
     expect(body).toContain('`mergecrew:ready`');
     expect(body).not.toMatch(/https?:/);
+  });
+
+  it('neutralizeGitHubRefs breaks mentions and issue references only', () => {
+    expect(neutralizeGitHubRefs('@a, (@b) x@c.io #1 o/r#2 #x `@d`')).toBe(
+      '@\u200da, (@\u200db) x@c.io #\u200d1 o/r#\u200d2 #x `@d`',
+    );
+  });
+
+  it('quotes a PLAN_GAP as a blockquote, trimmed at a line break, with any open code fence closed', () => {
+    expect(quotePlanGap('PLAN_GAP: a\n\nb')).toBe('> PLAN_GAP: a\n>\n> b');
+    const long = [
+      'PLAN_GAP: missing data',
+      '```',
+      ...Array.from({ length: 400 }, (_, i) => `line ${i}`),
+      '```',
+    ].join('\n');
+    const q = quotePlanGap(long, 3_000);
+    expect(q.replace(/^> ?/gm, '').length).toBeLessThan(3_100);
+    expect(q.split('\n').every((l) => l.startsWith('>'))).toBe(true);
+    expect((q.match(/^> ```/gm) ?? []).length).toBe(2);
+    expect(q).toMatch(/> line \d+\n> ```\n>\n> …\(trimmed; the full text is on the run page\)$/);
+    const body = runCommentBody({
+      runId: 'r',
+      state: 'plan_gap',
+      runUrl: null,
+      approvalLabel: 'mergecrew:ready',
+      planGap: { agentKind: 'Coder', text: long },
+    });
+    expect(body.length).toBeLessThan(4_500);
   });
 });

@@ -31,6 +31,7 @@ import {
   graphEntryForWorkflow,
   isBacklogModeOutput,
   isPlanGapOutput,
+  planGapText,
   STEP_JOB_RETENTION,
   STEP_QUEUE_EVENTS_MAX_LEN,
   newRunIdForDate,
@@ -55,6 +56,8 @@ import {
 const REVIEWER_KIND = 'Reviewer';
 const CODER_KIND = 'Coder';
 const PLANNER_KIND = 'Planner';
+// Longest PLAN_GAP text a PLAN_GAP_REPORTED event keeps.
+const PLAN_GAP_EVENT_TEXT_MAX = 8_000;
 // Roster kinds the dispatcher routes on (#516, V2.af). The full
 // catalog lives in `@mergecrew/agent-runtime`; only the kinds whose
 // outputs the orchestrator switches on (or whose loop caps it counts)
@@ -1098,6 +1101,22 @@ export class Orchestrator {
       );
       if (changesets === 0) {
         this.deps.logger.info({ runId, stepId }, 'PLAN_GAP with no changeset; ending the chain');
+        // Recorded so the owner hears about it: the run page shows it,
+        // and for a task from a GitHub issue the run's issue comment
+        // quotes it when the run ends (issue-run-comments.ts).
+        await this.deps.eventlog.emit({
+          organizationId,
+          projectId,
+          dailyRunId: runId,
+          workflowRunId,
+          agentStepId: stepId,
+          type: 'PLAN_GAP_REPORTED',
+          actor: { kind: 'system' },
+          payload: {
+            agentKind: step.agentKind,
+            text: (planGapText(step.output) ?? '').slice(0, PLAN_GAP_EVENT_TEXT_MAX),
+          },
+        });
         return false;
       }
     }

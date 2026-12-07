@@ -321,6 +321,11 @@ env.describe('careful flow: coder PLAN_GAP with nothing committed', () => {
     const allSteps = await prisma.agentStep.findMany({ where: { workflowRunId: wfrId } });
     expect(allSteps.map((s) => s.agentKind).sort()).toEqual(['Coder', 'Planner']);
     expect(recorded.some((e) => e.type === 'REVIEW_LOOP_EXHAUSTED')).toBe(false);
+    const gap = recorded.find((e) => e.type === 'PLAN_GAP_REPORTED');
+    expect(gap?.payload).toEqual({
+      agentKind: 'Coder',
+      text: 'PLAN_GAP: the plan needs prices no store lets me fetch',
+    });
   });
 });
 
@@ -348,5 +353,10 @@ env.describe('careful flow: planner PLAN_GAP', () => {
     expect(wfrAfter?.status).toBe('done');
     const allSteps = await prisma.agentStep.findMany({ where: { workflowRunId: wfrId } });
     expect(allSteps.map((s) => s.agentKind)).toEqual(['Planner']);
+    const gap = recorded.find((e) => e.type === 'PLAN_GAP_REPORTED');
+    expect(gap?.payload).toEqual({
+      agentKind: 'Planner',
+      text: 'PLAN_GAP: every price must be read on store pages that refuse fetches',
+    });
   });
 });

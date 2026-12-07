@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isPlanGapOutput,
+  planGapText,
   withPlannerPlanGap,
   PLANNER_PLAN_GAP_INSTRUCTION,
   PLANNER_PINNED_TESTS_INSTRUCTION,
@@ -40,5 +41,20 @@ describe('withPlannerPlanGap', () => {
   it('adds nothing twice', () => {
     const once = withPlannerPlanGap('You are the Planner.');
     expect(withPlannerPlanGap(once)).toBe(once);
+  });
+});
+
+describe('planGapText', () => {
+  it("returns a Coder's or Planner's PLAN_GAP text, trimmed", () => {
+    expect(planGapText('  PLAN_GAP: no store access\n')).toBe('PLAN_GAP: no store access');
+    expect(planGapText({ planMarkdown: 'PLAN_GAP: needs a browser' })).toBe(
+      'PLAN_GAP: needs a browser',
+    );
+  });
+
+  it('is null for anything else', () => {
+    expect(planGapText('Implemented the plan.')).toBeNull();
+    expect(planGapText({ planMarkdown: '# Plan' })).toBeNull();
+    expect(planGapText(undefined)).toBeNull();
   });
 });

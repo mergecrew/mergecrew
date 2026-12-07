@@ -10,6 +10,8 @@ const DEFAULT_APPROVAL_LABEL = 'mergecrew:ready';
 const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
 /** Mirrors `DEFAULT_IN_PROGRESS_LABEL` in @mergecrew/domain (github-issue-intake). */
 const DEFAULT_IN_PROGRESS_LABEL = 'mergecrew:in-progress';
+/** Mirrors `DEFAULT_NEEDS_OWNER_LABEL` in @mergecrew/domain (github-issue-intake). */
+const DEFAULT_NEEDS_OWNER_LABEL = 'mergecrew:needs-owner';
 /** Mirrors `DEFAULT_MAX_ISSUES_PER_RUN` / `MAX_ISSUES_PER_RUN_LIMIT` in @mergecrew/domain. */
 const DEFAULT_MAX_ISSUES_PER_RUN = 5;
 const MAX_ISSUES_PER_RUN_LIMIT = 50;
@@ -43,7 +45,12 @@ export function TrackerForm({
   const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
   const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
   const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
-  const [inProgressLabel, setInProgressLabel] = useState(String(initial?.config?.inProgressLabel ?? ''));
+  const [inProgressLabel, setInProgressLabel] = useState(
+    String(initial?.config?.inProgressLabel ?? ''),
+  );
+  const [needsOwnerLabel, setNeedsOwnerLabel] = useState(
+    String(initial?.config?.needsOwnerLabel ?? ''),
+  );
   const [autoQueue, setAutoQueue] = useState(initial?.config?.autoQueueMaintainerIssues === true);
   const [queueBacklog, setQueueBacklog] = useState(initial?.config?.queueBacklogIssues === true);
   const [maxIssues, setMaxIssues] = useState(
@@ -72,6 +79,7 @@ export function TrackerForm({
             approvalLabel: approvalLabel.trim(),
             proposedLabel: proposedLabel.trim(),
             inProgressLabel: inProgressLabel.trim(),
+            needsOwnerLabel: needsOwnerLabel.trim(),
             autoQueueMaintainerIssues: autoQueue,
             queueBacklogIssues: queueBacklog,
             maxIssuesPerRun: maxIssues.trim() === '' ? null : Number(maxIssues),
@@ -248,6 +256,22 @@ export function TrackerForm({
               stays while its pull request is open. Issues that are assigned or already carry this
               label are never queued, and a run that finds its issue taken stops. Must differ from
               the approval and proposed labels.
+            </span>
+          </label>
+          <label className="block text-sm">
+            <span className="block text-ink-2">Needs-owner label</span>
+            <input
+              className={`${INPUT_CLASS} sm:w-1/2`}
+              placeholder={DEFAULT_NEEDS_OWNER_LABEL}
+              maxLength={50}
+              value={needsOwnerLabel}
+              onChange={(e) => setNeedsOwnerLabel(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-muted">
+              Added when a run stops because the task can&apos;t be done as written (PLAN_GAP). The
+              run&apos;s comment quotes what&apos;s missing and the approval label comes off: answer
+              on the issue, then add the approval label again to queue it. Must differ from the
+              other labels.
             </span>
           </label>
           <label className="block text-sm">

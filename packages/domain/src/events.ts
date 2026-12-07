@@ -138,6 +138,12 @@ export const TimelineEventType = z.enum([
   // unchanged, with the reviewer's last requestedChanges in the
   // payload so the human reviewer sees what the LLM reviewer flagged.
   'REVIEW_LOOP_EXHAUSTED',
+  // A Planner or Coder stopped with a `PLAN_GAP:` answer and nothing was
+  // committed, so the chain ended without a pull request. Payload:
+  // `{ agentKind, text }` (text trimmed). For a task from a GitHub issue
+  // the run's issue comment quotes it when the run ends, and the issue
+  // goes back to the owner.
+  'PLAN_GAP_REPORTED',
   // Roster graph profile (#516). STAGE_FAILED fires when a strict-policy
   // multi-agent stage has at least one failed member after fan-in — the
   // run stops advancing and the changeset surfaces to humans. Payload
