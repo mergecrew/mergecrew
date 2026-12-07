@@ -11,6 +11,7 @@ import {
   issueHasLabel,
   parseIssueSourceKey,
   runDryRunOf,
+  scanText,
   type IssueLabelState,
 } from '@mergecrew/domain';
 import { issuesClientFor, loadIssueSyncTarget, type IssueSyncTarget } from './github-issue-client.js';
@@ -144,13 +145,27 @@ function agentName(kind: string): string {
   return kind === 'Planner' ? 'Planner' : kind === 'Coder' ? 'Coder' : kind || 'An agent';
 }
 
+/** Zero-width joiner: keeps the text readable but breaks GitHub's autolinking. */
+const ZWJ = '\u200d';
+
+/**
+ * `text` with GitHub's notifying / cross-linking references broken up:
+ * `@user` and `@org/team` mentions, and `#123` / `owner/repo#123` issue
+ * references, get a zero-width joiner after the `@` or `#`. Quoted agent
+ * text must not ping people or link other issues and pull requests.
+ */
+export function neutralizeGitHubRefs(text: string): string {
+  return text.replace(/(^|[^\w`@])@(?=[A-Za-z0-9])/g, `$1@${ZWJ}`).replace(/#(?=\d)/g, `#${ZWJ}`);
+}
+
 /**
  * `text` as a markdown blockquote, at most `max` characters of it. A
  * longer text is cut at a line break where it can be, and a code fence
  * the cut leaves open is closed so the rest of the comment renders.
+ * Mentions and issue references are neutralized (`neutralizeGitHubRefs`).
  */
 export function quotePlanGap(text: string, max = PLAN_GAP_QUOTE_MAX): string {
-  let t = text.trim().replace(/\r\n?/g, '\n');
+  let t = neutralizeGitHubRefs(text.trim().replace(/\r\n?/g, '\n'));
   let trimmed = false;
   if (t.length > max) {
     const cut = t.slice(0, max);
@@ -177,15 +192,22 @@ export function runCommentBody(opts: {
   runUrl: string | null;
   approvalLabel: string;
   planGap?: RunPlanGap | null;
+  /** The PLAN_GAP text looked like it held a secret: say so instead of quoting it. */
+  planGapWithheld?: boolean;
 }): string {
   const run = opts.runUrl ? `[mergecrew run](${opts.runUrl})` : 'mergecrew run';
   const again = `To queue it for another run, remove the \`${opts.approvalLabel}\` label and add it again.`;
   if (opts.state === 'plan_gap') {
     const who = agentName(opts.planGap?.agentKind ?? '');
-    const quote = opts.planGap?.text ? `\n\n${quotePlanGap(opts.planGap.text)}` : '';
+    const stopped = `The ${run} that picked up this issue stopped: the ${who} found the task can't be done as written, so nothing was changed and no pull request was opened.`;
+    const said = opts.planGapWithheld
+      ? `${stopped} The agent's explanation was withheld: it looked like it contained a secret.`
+      : opts.planGap?.text
+        ? `${stopped} It said:\n\n${quotePlanGap(opts.planGap.text)}`
+        : stopped;
     return [
       `<!-- mergecrew:run:${opts.runId} -->`,
-      `The ${run} that picked up this issue stopped: the ${who} found the task can't be done as written, so nothing was changed and no pull request was opened. It said:${quote}`,
+      said,
       '',
       `**What to do:** answer on this issue or edit it with what's missing, then add the \`${opts.approvalLabel}\` label again to queue it for another run.`,
     ].join('\n');
@@ -410,6 +432,18 @@ export async function syncRunIssueComments(
   // (another chain of the run may still have opened one).
   const planGap = run.planGap && !run.openedPr ? run.planGap : null;
   const desired = desiredCommentState(run.status, planGap !== null);
+  // Same outbound guard as agent text posted to pull requests: a PLAN_GAP
+  // that looks like it holds secret material is not quoted on the issue.
+  const secretKinds =
+    desired === 'plan_gap' && planGap?.text
+      ? [...new Set(scanText(planGap.text, 'PLAN_GAP quote').map((f) => f.kind))]
+      : [];
+  if (secretKinds.length > 0) {
+    deps.logger.warn(
+      { runId, kinds: secretKinds },
+      'issue plan gap: PLAN_GAP text looks like it holds a secret; not quoting it',
+    );
+  }
   const runUrl = runPageUrl(deps.webBaseUrl ?? process.env.WEB_BASE_URL, run.orgSlug, run.projectSlug, runId);
   const body = runCommentBody({
     runId,
@@ -417,6 +451,7 @@ export async function syncRunIssueComments(
     runUrl,
     approvalLabel: target.settings.approvalLabel,
     planGap,
+    planGapWithheld: secretKinds.length > 0,
   });
   // PLAN_GAP hand-back calls are best effort: the run is over, so a
   // GitHub error is logged and the rest still runs.

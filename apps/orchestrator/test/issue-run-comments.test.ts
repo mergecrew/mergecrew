@@ -9,6 +9,7 @@ import {
   claimConflict,
   desiredCommentState,
   planClaimLabel,
+  neutralizeGitHubRefs,
   planRunComment,
   quotePlanGap,
   runCommentBody,
@@ -371,6 +372,59 @@ describe('PLAN_GAP hand-back', () => {
     ]);
   });
 
+  it('withholds a PLAN_GAP that looks like it holds a secret, and logs a warning', async () => {
+    const warnings: Array<{ obj: unknown; msg: string }> = [];
+    // A synthetic GitHub-token-shaped string, not a real credential.
+    const fake = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+    const f = fixture([claimed()], 'done', {
+      planGap: {
+        agentKind: 'Coder',
+        text: `PLAN_GAP: the deploy needs a token; I found ${fake} in the logs`,
+      },
+    });
+    f.deps.logger = {
+      ...logger,
+      warn: (obj: unknown, msg: string) => warnings.push({ obj, msg }),
+      info: () => {},
+    } as never;
+    await sync(f);
+    const edit = f.calls.find((c) => c.op === 'edit')!;
+    expect(edit.body).not.toContain(fake);
+    expect(edit.body).not.toContain('PLAN_GAP:');
+    expect(edit.body).toContain(
+      "The agent's explanation was withheld: it looked like it contained a secret.",
+    );
+    expect(edit.body).toContain('the Coder found');
+    expect(labelOps(f)).toEqual([
+      'remove:mergecrew:in-progress',
+      'add:mergecrew:needs-owner',
+      'remove:mergecrew:ready',
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.msg).toMatch(/looks like it holds a secret/);
+    expect(JSON.stringify(warnings[0]!.obj)).not.toContain(fake);
+    expect(warnings[0]!.obj).toMatchObject({ kinds: ['github_token'] });
+  });
+
+  it('quotes mentions and issue references without pinging or cross-linking', async () => {
+    const f = fixture([claimed()], 'done', {
+      planGap: {
+        agentKind: 'Planner',
+        text: 'PLAN_GAP: ask @octo-owner or @acme/infra; see #7 and other/repo#123. Mail ops@example.test.',
+      },
+    });
+    await sync(f);
+    const body = f.calls.find((c) => c.op === 'edit')!.body!;
+    expect(body).not.toMatch(/(^|[^\w])@[A-Za-z0-9]/);
+    expect(body).not.toMatch(/#\d/);
+    expect(body).toContain('@\u200docto-owner');
+    expect(body).toContain('@\u200dacme/infra');
+    expect(body).toContain('#\u200d7');
+    expect(body).toContain('other/repo#\u200d123');
+    // Not a mention: e-mail addresses are left as they are.
+    expect(body).toContain('ops@example.test');
+  });
+
   it('a comment that cannot be written is logged, not thrown, and left for a replay', async () => {
     const f = fixture([claimed()], 'done', {
       planGap: { agentKind: 'Planner', text: 'PLAN_GAP: x' },
@@ -541,6 +595,12 @@ describe('comment helpers', () => {
     expect(body).toContain('<!-- mergecrew:run:r -->');
     expect(body).toContain('`mergecrew:ready`');
     expect(body).not.toMatch(/https?:/);
+  });
+
+  it('neutralizeGitHubRefs breaks mentions and issue references only', () => {
+    expect(neutralizeGitHubRefs('@a, (@b) x@c.io #1 o/r#2 #x `@d`')).toBe(
+      '@\u200da, (@\u200db) x@c.io #\u200d1 o/r#\u200d2 #x `@d`',
+    );
   });
 
   it('quotes a PLAN_GAP as a blockquote, trimmed at a line break, with any open code fence closed', () => {
