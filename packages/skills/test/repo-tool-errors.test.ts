@@ -184,6 +184,32 @@ describe('repo.edit_file errors', () => {
     expect(await readFile(path.join(ws, 'w.ts'), 'utf8')).toBe('a\r\nB\r\nb\r\nc\r\n');
   });
 
+  it('keeps CRLF when a single-line old_string adds lines to a CRLF file', async () => {
+    await writeFile(path.join(ws, 'rows.csv'), 'id,name\r\nwire-12-3,a\r\nwire-2awg,b\r\n');
+    await run('repo.edit_file', {
+      path: 'rows.csv',
+      old_string: 'wire-12-3,a',
+      new_string: 'wire-12-3,a\nwire-10-3,c',
+    });
+    expect(await readFile(path.join(ws, 'rows.csv'), 'utf8')).toBe(
+      'id,name\r\nwire-12-3,a\r\nwire-10-3,c\r\nwire-2awg,b\r\n',
+    );
+  });
+
+  it('leaves an LF file alone', async () => {
+    await writeFile(path.join(ws, 'lf.ts'), 'a\nb\n');
+    await run('repo.edit_file', { path: 'lf.ts', old_string: 'a', new_string: 'a\nA' });
+    expect(await readFile(path.join(ws, 'lf.ts'), 'utf8')).toBe('a\nA\nb\n');
+  });
+
+  it('write_file keeps an existing CRLF file CRLF and writes new files as given', async () => {
+    await writeFile(path.join(ws, 'old.csv'), 'a\r\nb\r\n');
+    await run('repo.write_file', { path: 'old.csv', content: 'a\nb\nc\n' });
+    expect(await readFile(path.join(ws, 'old.csv'), 'utf8')).toBe('a\r\nb\r\nc\r\n');
+    await run('repo.write_file', { path: 'new.csv', content: 'x\ny\n' });
+    expect(await readFile(path.join(ws, 'new.csv'), 'utf8')).toBe('x\ny\n');
+  });
+
   it('reports a missing file with the nearest folder', async () => {
     const err = await errorOf(run('repo.edit_file', { path: 'src/nope/x.ts', old_string: 'a', new_string: 'b' }));
     expect(err.message).toMatch(/src\/nope\/x\.ts does not exist\. Nearest existing folder: src,/);

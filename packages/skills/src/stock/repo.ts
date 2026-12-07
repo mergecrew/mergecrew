@@ -75,6 +75,19 @@ async function readExistingFile(ctx: SkillExecutionContext, skill: string, rel: 
   }
 }
 
+/** A workspace file's text, or null when it doesn't exist (yet). */
+async function readWorkspaceFileIfExists(
+  workspacePath: string,
+  rel: string,
+): Promise<string | null> {
+  try {
+    return (await readWorkspaceFile(workspacePath, rel)).toString('utf8');
+  } catch (err) {
+    if (isMissingPathError(err)) return null;
+    throw err;
+  }
+}
+
 const repoReadFile: AnySkill = {
   name: 'repo.read_file',
   description:
@@ -113,6 +126,18 @@ const repoReadFile: AnySkill = {
  * lines of a large file without rewriting (and possibly corrupting) the
  * rest. `old_string` must match exactly once unless `replace_all` is set.
  */
+/** True when most of the text's line breaks are CRLF. */
+export function usesCrlf(text: string): boolean {
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  const lf = (text.match(/\n/g) ?? []).length - crlf;
+  return crlf > 0 && crlf >= lf;
+}
+
+/** Every bare `\n` in `text` as `\r\n` (existing `\r\n` unchanged). */
+export function toCrlf(text: string): string {
+  return text.replace(/\r?\n/g, '\r\n');
+}
+
 const repoEditFile: AnySkill = {
   name: 'repo.edit_file',
   description:
@@ -151,6 +176,9 @@ const repoEditFile: AnySkill = {
         count = crlfCount;
       }
     }
+    // The new text's line breaks follow the file: a CRLF file stays CRLF
+    // even when old_string matched without any line break (a single line).
+    if (usesCrlf(before)) newStr = toCrlf(newStr);
     if (count === 0) {
       throw new ValidationError(describeEditMiss(path, before, oldStr), { code: 'no_match' });
     }
@@ -187,9 +215,12 @@ const repoWriteFile: AnySkill = {
     if (typeof input.content !== 'string') throw new ValidationError('repo.write_file: content must be a string');
     // Symlink-safe: parent realpath-confined, final component O_NOFOLLOW,
     // no hard links, git metadata denied.
-    await writeWorkspaceFile(ctx.workspacePath, input.path, input.content);
+    // Rewriting a CRLF file keeps its line endings (the model writes `\n`).
+    const existing = await readWorkspaceFileIfExists(ctx.workspacePath, input.path);
+    const content = existing !== null && usesCrlf(existing) ? toCrlf(input.content) : input.content;
+    await writeWorkspaceFile(ctx.workspacePath, input.path, content);
     return {
-      output: { path: input.path, bytes: Buffer.byteLength(input.content, 'utf8') },
+      output: { path: input.path, bytes: Buffer.byteLength(content, 'utf8') },
       brief: `wrote ${input.path}`,
     };
   },
