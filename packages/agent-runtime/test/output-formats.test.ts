@@ -10,6 +10,7 @@ import {
   AGENT_OUTPUT_FORMATS,
   MergecrewConfig,
   PLANNER_PLAN_GAP_INSTRUCTION,
+  PLANNER_PINNED_TESTS_INSTRUCTION,
   STOCK_LIFECYCLE_TEMPLATES,
   findStockLifecycleTemplate,
   type AgentDefinition,
@@ -186,10 +187,10 @@ describe('custom systemPrompt overrides', () => {
 
   it("a Planner's custom prompt gets the PLAN_GAP way out, unless it mentions PLAN_GAP", () => {
     expect(resolveSystemPrompt(agent('Planner', 'Custom prompt.'))).toBe(
-      `Custom prompt.\n\n${PLANNER_PLAN_GAP_INSTRUCTION}`,
+      `Custom prompt.\n\n${PLANNER_PLAN_GAP_INSTRUCTION}\n\n${PLANNER_PINNED_TESTS_INSTRUCTION}`,
     );
     expect(resolveSystemPrompt(agent('Planner', 'Say PLAN_GAP when stuck.'))).toBe(
-      'Say PLAN_GAP when stuck.',
+      `Say PLAN_GAP when stuck.\n\n${PLANNER_PINNED_TESTS_INSTRUCTION}`,
     );
   });
 
