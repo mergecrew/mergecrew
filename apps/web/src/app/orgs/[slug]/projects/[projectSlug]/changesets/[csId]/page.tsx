@@ -15,7 +15,7 @@ import {
   TriangleAlert,
   Undo2,
 } from 'lucide-react';
-import { apiOr404 } from '@/lib/api';
+import { api, apiOr404, type Session } from '@/lib/api';
 import { requireSession } from '@/lib/session';
 import { hasRole } from '@/lib/role';
 import { Card, Chip, PageHead, LinkButton, ExternalLinkButton, Label } from '@/components/ui';
@@ -26,17 +26,16 @@ import { prLinkFor, safeVcsUrl } from '@/lib/pr-links';
 import { formatUsd, plural, prFileUrl, statusView } from '@/lib/changeset-view';
 import { canRollBack } from '@/lib/digest-actions';
 import { RollbackButton } from './rollback-button';
-
-interface BlastRadiusReason {
-  kind: 'blast_radius';
-  filesChanged: number;
-  linesChanged: number;
-  maxFilesChanged: number;
-  maxLinesChanged: number;
-  filesOverLimit: boolean;
-  linesOverLimit: boolean;
-  deniedHits: { path: string; glob: string }[];
-}
+import { BlockedActions } from './blocked-actions';
+import { BlockedChangesetPanel } from '@/components/blocked-changeset';
+import {
+  blockedActions,
+  blockedView,
+  guardrailSettingsHref,
+  raisedLimits,
+  type BlockedPatch,
+  type BlockedReason,
+} from '@/lib/blocked-changeset';
 
 interface CiCheck {
   name: string;
@@ -75,6 +74,7 @@ interface ChangesetDetail {
   dropRevertPrUrl?: string | null;
   isDryRun?: boolean;
   blockedReason?: unknown;
+  droppedAt?: string | null;
   whyParagraph?: string | null;
   riskChip?: string | null;
   estimatedUsd?: string | number | null;
@@ -109,43 +109,71 @@ interface ChangesetDetail {
   runs?: { id: string; status: string; startedAt: string | null; finishedAt: string | null }[];
 }
 
-function BlockedReasonCallout({ reason }: { reason: unknown }) {
-  const r = reason as BlastRadiusReason;
-  if (r?.kind !== 'blast_radius') return null;
+/**
+ * The blocked-changeset panel: why, the kept diff and (admins) the
+ * actions. Fetches the kept patch and the project's current limits only
+ * for admins.
+ */
+async function BlockedSection({
+  cs,
+  slug,
+  projectSlug,
+  isAdmin,
+  session,
+}: {
+  cs: ChangesetDetail;
+  slug: string;
+  projectSlug: string;
+  isAdmin: boolean;
+  session: Session;
+}) {
+  const reason = (cs.blockedReason ?? null) as BlockedReason | null;
+  const view = blockedView(reason);
+  const dismissed = !!cs.droppedAt;
+  const base = `/v1/orgs/${slug}/projects/${projectSlug}`;
+  const [patch, project] =
+    isAdmin && !dismissed
+      ? await Promise.all([
+          view.kind === 'denied_path' || view.patchKept
+            ? api<BlockedPatch>(`${base}/changesets/${cs.id}/blocked/patch`, { session }).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+          view.kind === 'size'
+            ? api<{ maxFilesChanged?: number; maxLinesChanged?: number }>(base, { session }).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+        ])
+      : [null, null];
+  const actions = blockedActions({
+    isAdmin,
+    dismissed,
+    reason,
+    hasTask: !!cs.task,
+    patch,
+    currentLimits: project,
+  });
   return (
-    <div className="border border-energy bg-energy-soft p-4 text-[13.5px] text-energy-deep">
-      <strong className="text-energy-deep">
-        This changeset was blocked by the blast-radius gate.
-      </strong>
-      <ul className="mt-2 space-y-1 text-[12.5px]">
-        {r.filesOverLimit && (
-          <li>
-            • Files changed: <strong>{r.filesChanged}</strong> (cap: {r.maxFilesChanged})
-          </li>
-        )}
-        {r.linesOverLimit && (
-          <li>
-            • Lines changed: <strong>{r.linesChanged}</strong> (cap: {r.maxLinesChanged})
-          </li>
-        )}
-        {r.deniedHits.length > 0 && (
-          <li>
-            • Denied-path hits:
-            <ul className="ml-3 mt-1 space-y-0.5 font-mono">
-              {r.deniedHits.map((h, i) => (
-                <li key={i}>
-                  <code>{h.path}</code> ← matched <code>{h.glob}</code>
-                </li>
-              ))}
-            </ul>
-          </li>
-        )}
-      </ul>
-      <p className="mt-3 text-[12.5px]">
-        Raise the limits or trim the deny-list under <em>Settings → Guardrails</em>. The next run
-        will produce a fresh changeset against current HEAD.
-      </p>
-    </div>
+    <BlockedChangesetPanel
+      view={view}
+      patch={patch}
+      isAdmin={isAdmin}
+      dismissed={dismissed}
+      actions={
+        actions.length > 0 ? (
+          <BlockedActions
+            slug={slug}
+            projectSlug={projectSlug}
+            csId={cs.id}
+            actions={actions}
+            limits={raisedLimits(reason, project)}
+            settingsHref={guardrailSettingsHref(slug, projectSlug, view.settingsAnchor)}
+            deniedPathsTouched={view.deniedHits.map((h) => h.path)}
+          />
+        ) : null
+      }
+    />
   );
 }
 
@@ -448,8 +476,14 @@ export default async function ChangesetDetail({
             real.
           </div>
         )}
-        {cs.status === 'blocked' && cs.blockedReason != null && (
-          <BlockedReasonCallout reason={cs.blockedReason} />
+        {cs.status === 'blocked' && (
+          <BlockedSection
+            cs={cs}
+            slug={slug}
+            projectSlug={projectSlug}
+            isAdmin={isAdmin}
+            session={session}
+          />
         )}
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">

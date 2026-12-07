@@ -1669,6 +1669,76 @@
         ]
       }
     },
+    "/v1/orgs/{slug}/projects/{projectSlug}/changesets/{csId}/blocked/patch": {
+      "get": {
+        "operationId": "ChangesetController_blockedPatch",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Changeset"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/changesets/{csId}/blocked/patch/download": {
+      "get": {
+        "operationId": "ChangesetController_blockedPatchDownload",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Changeset"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/changesets/{csId}/blocked/open-pr": {
+      "post": {
+        "operationId": "ChangesetController_blockedOpenPr",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Changeset"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/changesets/{csId}/blocked/run-again": {
+      "post": {
+        "operationId": "ChangesetController_blockedRunAgain",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Changeset"
+        ]
+      }
+    },
+    "/v1/orgs/{slug}/projects/{projectSlug}/changesets/{csId}/blocked/dismiss": {
+      "post": {
+        "operationId": "ChangesetController_blockedDismiss",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Changeset"
+        ]
+      }
+    },
     "/v1/orgs/{slug}/projects/{projectSlug}/recent-rollbacks": {
       "get": {
         "operationId": "ChangesetController_recentRollbacks",

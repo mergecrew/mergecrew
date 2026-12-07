@@ -400,8 +400,54 @@ export class ProjectService {
     if (finalProfile === 'custom' && !finalYaml) {
       throw new ValidationError(`graphProfile='custom' requires a non-empty graphYaml`);
     }
-    return this.prisma.withTenant(project.organizationId, (tx) =>
+    const updated = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.project.update({ where: { id: project.id, organizationId: project.organizationId }, data }),
+    );
+    await this.auditGuardrailChange(project, data);
+    return updated;
+  }
+
+  /**
+   * Blast-radius limits decide what agents may push, so every change to
+   * them (settings form, or "Raise the limit" on a blocked changeset) is
+   * audited with the old and new values.
+   */
+  private async auditGuardrailChange(
+    before: {
+      id: string;
+      slug: string;
+      organizationId: string;
+      maxFilesChanged?: number;
+      maxLinesChanged?: number;
+      deniedPaths?: unknown;
+    },
+    data: { maxFilesChanged?: number; maxLinesChanged?: number; deniedPaths?: unknown },
+  ): Promise<void> {
+    const changes: Record<string, { from: unknown; to: unknown }> = {};
+    if (data.maxFilesChanged !== undefined && data.maxFilesChanged !== before.maxFilesChanged) {
+      changes.maxFilesChanged = { from: before.maxFilesChanged ?? null, to: data.maxFilesChanged };
+    }
+    if (data.maxLinesChanged !== undefined && data.maxLinesChanged !== before.maxLinesChanged) {
+      changes.maxLinesChanged = { from: before.maxLinesChanged ?? null, to: data.maxLinesChanged };
+    }
+    if (
+      data.deniedPaths !== undefined &&
+      JSON.stringify(data.deniedPaths) !== JSON.stringify(before.deniedPaths ?? null)
+    ) {
+      changes.deniedPaths = { from: before.deniedPaths ?? null, to: data.deniedPaths };
+    }
+    if (Object.keys(changes).length === 0) return;
+    const t = this.tenant.require();
+    await this.prisma.withTenant(before.organizationId, (tx) =>
+      tx.auditLogEntry.create({
+        data: {
+          organizationId: before.organizationId,
+          actorUserId: t.userId,
+          action: 'project.guardrails.updated',
+          target: { projectId: before.id, projectSlug: before.slug },
+          metadata: changes as any,
+        },
+      }),
     );
   }
 

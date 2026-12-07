@@ -366,7 +366,18 @@ export function buildTimeline(input: {
     switch (e.type) {
       case 'CHANGESET_OPENED':
         if (typeof p.prNumber === 'number') {
-          out.push({ kind: 'pr_opened', at, title: `Pull request #${p.prNumber} opened`, url: typeof p.prUrl === 'string' ? p.prUrl : null });
+          out.push({
+            kind: 'pr_opened',
+            at,
+            title: `Pull request #${p.prNumber} opened`,
+            ...(p.source === 'blocked_override'
+              ? {
+                  detail:
+                    'An admin opened it anyway after the guardrails blocked it. It is a draft held for approval.',
+                }
+              : {}),
+            url: typeof p.prUrl === 'string' ? p.prUrl : null,
+          });
         } else if (typeof p.sha === 'string' && ![...seenSha].some((s) => s.startsWith(p.sha) || p.sha.startsWith(s))) {
           out.push({ kind: 'commit', at, title: `Commit ${p.sha.slice(0, 7)}`, detail: typeof p.title === 'string' ? p.title : null, sha: p.sha });
         }
@@ -392,7 +403,28 @@ export function buildTimeline(input: {
         out.push({ kind: 'rolled_back', at, title: 'Rolled back', url: typeof p.revertPrUrl === 'string' ? p.revertPrUrl : null });
         break;
       case 'CHANGESET_DROPPED':
-        out.push({ kind: 'dropped', at, title: 'Dropped from promotion', url: typeof p.revertPrUrl === 'string' ? p.revertPrUrl : null });
+        out.push(
+          p.reason === 'dismissed'
+            ? {
+                kind: 'dropped',
+                at,
+                title: 'Dismissed',
+                detail: 'Blocked by the guardrails and dismissed without a pull request.',
+              }
+            : p.reason === 'run_again'
+              ? {
+                  kind: 'dropped',
+                  at,
+                  title: 'Dismissed; the task was queued again',
+                  detail: 'The next run picks the task up and makes a fresh change.',
+                }
+              : {
+                  kind: 'dropped',
+                  at,
+                  title: 'Dropped from promotion',
+                  url: typeof p.revertPrUrl === 'string' ? p.revertPrUrl : null,
+                },
+        );
         break;
       default:
         break;

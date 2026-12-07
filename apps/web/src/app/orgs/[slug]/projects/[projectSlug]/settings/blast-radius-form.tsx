@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
 import { updateProjectAction } from './settings-actions';
+import { GUARDRAIL_ANCHORS } from '@/lib/blocked-changeset';
 
 interface Props {
   slug: string;
@@ -75,12 +76,12 @@ export function BlastRadiusForm({
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted">
-        Hard ceilings the runner applies after the agent commits but before <code>git push</code>. A
-        changeset over the cap or matching a deny-glob is marked <code>blocked</code> with the
-        breakdown; nothing reaches the remote.
+        Checked after the agents commit and before anything is pushed. A change over the size limits
+        still gets a draft pull request that waits for approval. A change that touches a denied path
+        is blocked: nothing is pushed, and its page lets an admin look at it and decide.
       </p>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div id={GUARDRAIL_ANCHORS.limits} className="grid scroll-mt-6 grid-cols-2 gap-3">
         <label className="block text-sm">
           <span className="block text-ink-2">Max files changed</span>
           <input
@@ -107,7 +108,7 @@ export function BlastRadiusForm({
         </label>
       </div>
 
-      <div>
+      <div id={GUARDRAIL_ANCHORS.deniedPaths} className="scroll-mt-6">
         <div className="text-sm text-ink-2">
           Denied path globs{' '}
           <span className="text-xs text-muted-2">

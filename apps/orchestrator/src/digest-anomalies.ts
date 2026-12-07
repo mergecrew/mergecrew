@@ -89,6 +89,8 @@ export async function collectDigestAnomalies(args: Args): Promise<DigestAnomaly[
         where: {
           projectId,
           status: 'blocked',
+          // Dismissed (or queued again) from the changeset page.
+          droppedAt: null,
           updatedAt: { gte: startOfWindow, lt: endOfWindow },
         },
         select: { id: true, title: true, blockedReason: true },

@@ -696,6 +696,158 @@ export async function gitRevertToBranch(opts: {
   await gitPush(opts.dir, opts.cleanUrl, opts.branch, opts.auth, { protectedBranches: [opts.baseBranch] });
 }
 
+/** A stored patch no longer applies on the current base branch. */
+export class PatchApplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PatchApplyError';
+  }
+}
+
+export interface ApplyPatchToBranchOpts {
+  dir: string;
+  cleanUrl: string;
+  auth: GitHttpAuth | undefined;
+  baseBranch: string;
+  branch: string;
+  patch: string;
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  protectedBranches?: readonly string[];
+  /** Sees the committed workspace before the push; throw to stop it. */
+  beforePush?: (dir: string) => void | Promise<void>;
+}
+
+/**
+ * Clone `baseBranch` into `dir`, apply a stored patch on a new `branch`
+ * with `git apply --index` (hooks, filters and attributes disabled; git
+ * itself refuses paths in `.git` or behind a symlink), commit exactly
+ * what was applied and push the branch. `beforePush` sees the committed
+ * workspace and throws to stop the push (the outbound secret scan).
+ * Nothing in the patch is ever run.
+ *
+ * Safe to retry: when the branch is already on the remote with the same
+ * change (an earlier attempt pushed it), nothing is pushed and
+ * `alreadyOnRemote` is true; with a different change there, it throws
+ * `BranchExistsError` and never overwrites it.
+ *
+ * Used to open a pull request a person asked for, for a changeset whose
+ * branch was never pushed. The patch file is written next to `dir`,
+ * never inside the clone.
+ */
+export async function gitApplyPatchToBranch(
+  opts: ApplyPatchToBranchOpts,
+): Promise<{ sha: string; alreadyOnRemote: boolean }> {
+  const protectedBranches = [opts.baseBranch, ...(opts.protectedBranches ?? [])];
+  assertPushableBranch(opts.branch, protectedBranches);
+  if (typeof opts.patch !== 'string' || opts.patch.trim().length === 0) {
+    throw new PatchApplyError('the patch is empty');
+  }
+  await gitClone({
+    cleanUrl: opts.cleanUrl,
+    ref: opts.baseBranch,
+    dest: opts.dir,
+    auth: opts.auth,
+  });
+  await gitCreateBranch(opts.dir, opts.branch);
+  const patchFile = path.join(path.dirname(opts.dir), `${path.basename(opts.dir)}.patch`);
+  await fs.writeFile(patchFile, opts.patch.endsWith('\n') ? opts.patch : `${opts.patch}\n`, {
+    mode: 0o600,
+  });
+  try {
+    await runGit(['apply', '--index', '--whitespace=nowarn', '--', patchFile], { cwd: opts.dir });
+  } catch (err) {
+    throw new PatchApplyError(
+      `the change no longer applies on ${opts.baseBranch}: ${(err as Error).message.slice(0, 500)}`,
+    );
+  } finally {
+    await fs.rm(patchFile, { force: true });
+  }
+  await runGit(['commit', '-q', '--no-verify', '--no-gpg-sign', '--no-edit', '-m', opts.message], {
+    cwd: opts.dir,
+    env: {
+      GIT_AUTHOR_NAME: opts.authorName,
+      GIT_AUTHOR_EMAIL: opts.authorEmail,
+      GIT_COMMITTER_NAME: opts.authorName,
+      GIT_COMMITTER_EMAIL: opts.authorEmail,
+    },
+  });
+  const sha = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.dir })).stdout.trim();
+  if (opts.beforePush) await opts.beforePush(opts.dir);
+
+  // Resumable: an earlier attempt may have pushed the branch and then
+  // failed before the PR existed. Same change on the remote → reuse it;
+  // anything else there → refuse rather than overwrite.
+  const remoteSha = await gitRemoteBranchHead(opts.dir, opts.cleanUrl, opts.branch, opts.auth);
+  if (remoteSha) {
+    await gitFetch(opts.dir, opts.cleanUrl, opts.branch, opts.auth);
+    const theirs = await commitChange(opts.dir, `refs/remotes/origin/${opts.branch}`);
+    const ours = await commitChange(opts.dir, 'HEAD');
+    if (theirs !== null && theirs === ours) return { sha: remoteSha, alreadyOnRemote: true };
+    throw new BranchExistsError(
+      `branch ${opts.branch} already exists on the remote with a different change`,
+    );
+  }
+  await gitPush(opts.dir, opts.cleanUrl, opts.branch, opts.auth, { protectedBranches });
+  return { sha, alreadyOnRemote: false };
+}
+
+/** The branch is already on the remote with something other than this change. */
+export class BranchExistsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BranchExistsError';
+  }
+}
+
+/** Head commit of `refs/heads/<branch>` on the remote, or null when it has no such branch. */
+export async function gitRemoteBranchHead(
+  workspace: string,
+  cleanUrl: string,
+  branch: string,
+  auth: GitHttpAuth | undefined,
+): Promise<string | null> {
+  assertValidBranchName(branch);
+  if (!isCleanHttpUrl(cleanUrl))
+    throw new UnsafeGitRepoError('remote URL must be http(s) without credentials');
+  const r = await runGit(['ls-remote', '--heads', '--', cleanUrl, `refs/heads/${branch}`], {
+    cwd: workspace,
+    auth,
+  });
+  for (const line of r.stdout.split('\n')) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (ref === `refs/heads/${branch}` && sha && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
+  }
+  return null;
+}
+
+/**
+ * What one commit changed against its first parent (modes, blob ids and
+ * paths), as a comparable string. Null when it can't be read (no parent).
+ */
+async function commitChange(workspace: string, rev: string): Promise<string | null> {
+  try {
+    const r = await runGit(
+      [
+        'diff-tree',
+        '-r',
+        '--no-renames',
+        '--no-commit-id',
+        '--no-ext-diff',
+        '--end-of-options',
+        rev,
+      ],
+      { cwd: workspace },
+    );
+    const out = r.stdout.trim();
+    return out.length > 0 ? out : null;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return null;
+  }
+}
+
 export interface NumstatEntry {
   path: string;
   additions: number;

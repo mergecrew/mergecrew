@@ -6,6 +6,7 @@ export * from './http-skill.js';
 export * from './egress-policy.js';
 export * from './policy-engine.js';
 export * from './secret-scanner.js';
+export * from './changeset-scan.js';
 export { runBranchName, normalizeAgentBranchName } from './stock/repo.js';
 export { detectStack, type ProjectStack } from './stock/detect-stack.js';
 export { stackRegistryHosts } from './stock/registry-hosts.js';
