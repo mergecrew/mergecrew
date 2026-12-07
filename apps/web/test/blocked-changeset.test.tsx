@@ -7,6 +7,7 @@ import {
   blockedActions,
   blockedView,
   describeLimitChange,
+  blockedPatchDownloadHref,
   guardrailSettingsHref,
   raisedLimits,
   type BlockedPatch,
@@ -144,6 +145,7 @@ describe('blockedActions', () => {
   it('offers the full set to an admin on a denied-path block with a kept patch', () => {
     expect(blockedActions({ ...base, reason: DENIED })).toEqual([
       'open_pr',
+      'download_patch',
       'run_again',
       'dismiss',
       'open_settings',
@@ -163,9 +165,11 @@ describe('blockedActions', () => {
     ).toEqual(['run_again', 'dismiss', 'open_settings']);
   });
 
-  it('never offers the PR when the API refuses it (secret files)', () => {
+  it('never offers the PR when the API refuses it (secret files), but still the download', () => {
     const refused = { ...PATCH, openPrBlockedReason: 'It changes secret files' };
-    expect(blockedActions({ ...base, reason: DENIED, patch: refused })).not.toContain('open_pr');
+    const actions = blockedActions({ ...base, reason: DENIED, patch: refused });
+    expect(actions).not.toContain('open_pr');
+    expect(actions).toContain('download_patch');
   });
 
   it('offers raising the limit on an old size block', () => {
@@ -187,6 +191,9 @@ describe('blockedActions', () => {
 
   it('offers nothing to non-admins or once dismissed, and no run again without a task', () => {
     expect(blockedActions({ ...base, reason: DENIED, isAdmin: false })).toEqual([]);
+    expect(blockedActions({ ...base, reason: DENIED, isAdmin: false })).not.toContain(
+      'download_patch',
+    );
     expect(blockedActions({ ...base, reason: DENIED, dismissed: true })).toEqual([]);
     expect(blockedActions({ ...base, reason: DENIED, hasTask: false })).not.toContain('run_again');
   });
@@ -196,6 +203,12 @@ describe('guardrailSettingsHref', () => {
   it('links to the field on the project settings page', () => {
     expect(guardrailSettingsHref('acme', 'web', 'blast-radius-denied-paths')).toBe(
       '/orgs/acme/projects/web/settings#blast-radius-denied-paths',
+    );
+  });
+
+  it('downloads the patch through the API proxy', () => {
+    expect(blockedPatchDownloadHref('acme', 'web', 'cs-1')).toBe(
+      '/api/v1/orgs/acme/projects/web/changesets/cs-1/blocked/patch/download',
     );
   });
 });

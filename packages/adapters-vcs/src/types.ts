@@ -56,6 +56,16 @@ export interface PushPatchOpts {
   beforePush?: (workspace: string) => void | Promise<void>;
 }
 
+export interface PushPatchResult {
+  /** The branch head on the remote. */
+  sha: string;
+  /**
+   * The branch was already on the remote with the same change (an earlier
+   * attempt pushed it), so nothing was pushed this time.
+   */
+  alreadyOnRemote: boolean;
+}
+
 export interface PullRequestOpts {
   head: string;
   base: string;
@@ -289,7 +299,7 @@ export interface VcsProvider {
    * and push it as `opts.branch` (git apply only; nothing in the patch
    * runs). GitHub only today.
    */
-  pushPatchAsBranch?(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<{ sha: string }>;
+  pushPatchAsBranch?(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<PushPatchResult>;
 
   openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest>;
   /**

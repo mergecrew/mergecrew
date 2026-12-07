@@ -725,13 +725,20 @@ export interface ApplyPatchToBranchOpts {
  * itself refuses paths in `.git` or behind a symlink), commit exactly
  * what was applied and push the branch. `beforePush` sees the committed
  * workspace and throws to stop the push (the outbound secret scan).
- * Nothing in the patch is ever run. Returns the new commit.
+ * Nothing in the patch is ever run.
+ *
+ * Safe to retry: when the branch is already on the remote with the same
+ * change (an earlier attempt pushed it), nothing is pushed and
+ * `alreadyOnRemote` is true; with a different change there, it throws
+ * `BranchExistsError` and never overwrites it.
  *
  * Used to open a pull request a person asked for, for a changeset whose
  * branch was never pushed. The patch file is written next to `dir`,
  * never inside the clone.
  */
-export async function gitApplyPatchToBranch(opts: ApplyPatchToBranchOpts): Promise<string> {
+export async function gitApplyPatchToBranch(
+  opts: ApplyPatchToBranchOpts,
+): Promise<{ sha: string; alreadyOnRemote: boolean }> {
   const protectedBranches = [opts.baseBranch, ...(opts.protectedBranches ?? [])];
   assertPushableBranch(opts.branch, protectedBranches);
   if (typeof opts.patch !== 'string' || opts.patch.trim().length === 0) {
@@ -768,8 +775,77 @@ export async function gitApplyPatchToBranch(opts: ApplyPatchToBranchOpts): Promi
   });
   const sha = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.dir })).stdout.trim();
   if (opts.beforePush) await opts.beforePush(opts.dir);
+
+  // Resumable: an earlier attempt may have pushed the branch and then
+  // failed before the PR existed. Same change on the remote → reuse it;
+  // anything else there → refuse rather than overwrite.
+  const remoteSha = await gitRemoteBranchHead(opts.dir, opts.cleanUrl, opts.branch, opts.auth);
+  if (remoteSha) {
+    await gitFetch(opts.dir, opts.cleanUrl, opts.branch, opts.auth);
+    const theirs = await commitChange(opts.dir, `refs/remotes/origin/${opts.branch}`);
+    const ours = await commitChange(opts.dir, 'HEAD');
+    if (theirs !== null && theirs === ours) return { sha: remoteSha, alreadyOnRemote: true };
+    throw new BranchExistsError(
+      `branch ${opts.branch} already exists on the remote with a different change`,
+    );
+  }
   await gitPush(opts.dir, opts.cleanUrl, opts.branch, opts.auth, { protectedBranches });
-  return sha;
+  return { sha, alreadyOnRemote: false };
+}
+
+/** The branch is already on the remote with something other than this change. */
+export class BranchExistsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BranchExistsError';
+  }
+}
+
+/** Head commit of `refs/heads/<branch>` on the remote, or null when it has no such branch. */
+export async function gitRemoteBranchHead(
+  workspace: string,
+  cleanUrl: string,
+  branch: string,
+  auth: GitHttpAuth | undefined,
+): Promise<string | null> {
+  assertValidBranchName(branch);
+  if (!isCleanHttpUrl(cleanUrl))
+    throw new UnsafeGitRepoError('remote URL must be http(s) without credentials');
+  const r = await runGit(['ls-remote', '--heads', '--', cleanUrl, `refs/heads/${branch}`], {
+    cwd: workspace,
+    auth,
+  });
+  for (const line of r.stdout.split('\n')) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (ref === `refs/heads/${branch}` && sha && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
+  }
+  return null;
+}
+
+/**
+ * What one commit changed against its first parent (modes, blob ids and
+ * paths), as a comparable string. Null when it can't be read (no parent).
+ */
+async function commitChange(workspace: string, rev: string): Promise<string | null> {
+  try {
+    const r = await runGit(
+      [
+        'diff-tree',
+        '-r',
+        '--no-renames',
+        '--no-commit-id',
+        '--no-ext-diff',
+        '--end-of-options',
+        rev,
+      ],
+      { cwd: workspace },
+    );
+    const out = r.stdout.trim();
+    return out.length > 0 ? out : null;
+  } catch (err) {
+    if (err instanceof UnsafeGitRepoError) throw err;
+    return null;
+  }
 }
 
 export interface NumstatEntry {

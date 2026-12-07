@@ -1,4 +1,16 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { ChangesetService } from './changeset.service.js';
 import { ChangesetCommentService } from './changeset-comment.service.js';
 import { BlockedChangesetService } from './blocked-changeset.service.js';
@@ -93,6 +105,21 @@ export class ChangesetController {
   @RequireRole('admin')
   async blockedPatch(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
     return this.blocked.patch(csId, projectSlug);
+  }
+
+  /** The kept patch as a `<changeset-id>.patch` download (text/x-patch), to apply by hand. */
+  @Get('changesets/:csId/blocked/patch/download')
+  @RequireRole('admin')
+  async blockedPatchDownload(
+    @Param('projectSlug') projectSlug: string,
+    @Param('csId') csId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<string> {
+    const { filename, patch } = await this.blocked.downloadPatch(csId, projectSlug);
+    res.setHeader('content-type', 'text/x-patch; charset=utf-8');
+    res.setHeader('content-disposition', `attachment; filename="${filename}"`);
+    res.setHeader('cache-control', 'no-store');
+    return patch;
   }
 
   /**

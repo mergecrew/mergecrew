@@ -27,8 +27,12 @@ const gh = {
   pushPatchAsBranch: jest.fn(
     async (_repo: unknown, opts: { beforePush?: (d: string) => Promise<void> }) => {
       await opts.beforePush?.('/tmp/ws');
-      return { sha: 'abc' };
+      return { sha: 'abc', alreadyOnRemote: false };
     },
+  ),
+  findOpenPullRequestForBranch: jest.fn(
+    async (): Promise<{ number: number; url: string; branch: string; state: 'open' } | null> =>
+      null,
   ),
   openPullRequest: jest.fn(async () => ({
     number: 42,
@@ -40,7 +44,7 @@ const gh = {
 jest.mock('../../common/github-providers', () => ({ githubProviderForOrg: jest.fn(() => gh) }));
 
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@mergecrew/domain';
-import { BlockedChangesetService } from './blocked-changeset.service';
+import { BlockedChangesetService, patchFilename } from './blocked-changeset.service';
 import { publicBlockedReason } from './blocked-changeset';
 import type { EventlogService } from '../../common/eventlog.service';
 import type { TenantContext } from '../../common/tenant-context.service';
@@ -71,6 +75,7 @@ function setup(
     droppedAt?: Date | null;
     tasks?: Record<string, any>[];
     runStatus?: string;
+    pendingApproval?: { id: string } | null;
   } = {},
 ) {
   const row: Record<string, any> = {
@@ -140,7 +145,10 @@ function setup(
         return t;
       }),
     },
-    approvalRequest: { create: jest.fn(async ({ data }: any) => ({ id: 'ar-1', ...data })) },
+    approvalRequest: {
+      findFirst: jest.fn(async (): Promise<{ id: string } | null> => opts.pendingApproval ?? null),
+      create: jest.fn(async ({ data }: any) => ({ id: 'ar-1', ...data })),
+    },
     auditLogEntry: { create: jest.fn(async ({ data }: any) => data) },
   };
   const emit = jest.fn(async () => ({}));
@@ -188,6 +196,7 @@ describe('BlockedChangesetService RBAC', () => {
       () => svc.openPr('cs-1', 'web'),
       () => svc.runAgain('cs-1', 'web'),
       () => svc.dismiss('cs-1', 'web'),
+      () => svc.downloadPatch('cs-1', 'web'),
     ]) {
       await expect(call()).rejects.toBeInstanceOf(ForbiddenError);
     }
@@ -357,6 +366,77 @@ describe('openPr', () => {
       ValidationError,
     );
     expect(gh.pushPatchAsBranch).not.toHaveBeenCalled();
+  });
+});
+
+describe('openPr resumes a half-finished attempt', () => {
+  it('opens the PR when an earlier attempt pushed the branch but recorded nothing', async () => {
+    gh.pushPatchAsBranch.mockResolvedValueOnce({ sha: 'abc', alreadyOnRemote: true });
+    const { svc, row, tx } = setup();
+    const r = await svc.openPr('cs-1', 'web');
+    expect(r).toMatchObject({ ok: true, prNumber: 42, approvalRequestId: 'ar-1' });
+    expect(gh.openPullRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ head: 'mergecrew/run-1-cache', draft: true }),
+    );
+    expect(tx.approvalRequest.create).toHaveBeenCalledTimes(1);
+    expect(row).toMatchObject({ status: 'pr_open', prNumber: 42 });
+  });
+
+  it('reuses a PR and approval an earlier attempt already made', async () => {
+    gh.pushPatchAsBranch.mockResolvedValueOnce({ sha: 'abc', alreadyOnRemote: true });
+    gh.findOpenPullRequestForBranch.mockResolvedValueOnce({
+      number: 41,
+      url: 'https://github.com/acme/web/pull/41',
+      branch: 'mergecrew/run-1-cache',
+      state: 'open',
+    });
+    const { svc, row, tx } = setup({ pendingApproval: { id: 'ar-old' } });
+    const r = await svc.openPr('cs-1', 'web');
+    expect(r).toEqual({
+      ok: true,
+      prNumber: 41,
+      prUrl: 'https://github.com/acme/web/pull/41',
+      approvalRequestId: 'ar-old',
+    });
+    expect(gh.openPullRequest).not.toHaveBeenCalled();
+    expect(tx.approvalRequest.create).not.toHaveBeenCalled();
+    expect(row).toMatchObject({ status: 'pr_open', prNumber: 41 });
+  });
+
+  it('keeps failing, clearly, when the branch on GitHub holds a different change', async () => {
+    gh.pushPatchAsBranch.mockRejectedValueOnce(
+      Object.assign(new Error('different change'), { name: 'BranchExistsError' }),
+    );
+    const { svc, row } = setup();
+    const err = await svc.openPr('cs-1', 'web').catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictError);
+    expect(err.message).toMatch(
+      /mergecrew\/run-1-cache is already on GitHub with a different change/,
+    );
+    expect(gh.openPullRequest).not.toHaveBeenCalled();
+    expect(row.status).toBe('blocked');
+  });
+});
+
+describe('downloadPatch', () => {
+  it('returns the whole kept patch with a <changeset-id>.patch name', async () => {
+    const { svc } = setup();
+    await expect(svc.downloadPatch('cs-1', 'web')).resolves.toEqual({
+      filename: 'cs-1.patch',
+      patch: PATCH,
+    });
+  });
+
+  it('is a 404 when no patch was kept', async () => {
+    await expect(setup({ patchUrl: null }).svc.downloadPatch('cs-1', 'web')).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+  });
+
+  it('makes a safe filename', () => {
+    expect(patchFilename('cs-1234abcd-mergecrew-run')).toBe('cs-1234abcd-mergecrew-run.patch');
+    expect(patchFilename('../a"b\r\nc')).toBe('a-b--c.patch');
   });
 });
 

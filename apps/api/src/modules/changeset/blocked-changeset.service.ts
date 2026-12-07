@@ -65,6 +65,15 @@ export interface BlockedPatchView {
   openPrBlockedReason: string | null;
 }
 
+/** `<changeset-id>.patch`, with anything outside a safe filename charset replaced. */
+export function patchFilename(csId: string): string {
+  const safe = csId
+    .replace(/[^A-Za-z0-9._-]/g, '-')
+    .replace(/^[.-]+/, '')
+    .slice(0, 120);
+  return `${safe || 'changeset'}.patch`;
+}
+
 class OutboundSecretFound extends Error {
   constructor(public kinds: string[]) {
     super(`outbound secret scan: ${kinds.join(', ')}`);
@@ -182,6 +191,23 @@ export class BlockedChangesetService {
             ? 'The kept diff is empty.'
             : null,
     };
+  }
+
+  /**
+   * The whole kept patch as a file, for someone to apply by hand (for
+   * example a change to workflow files GitHub won't take from the App).
+   */
+  async downloadPatch(
+    csId: string,
+    projectSlug: string,
+  ): Promise<{ filename: string; patch: string }> {
+    const { cs } = await this.findBlocked(csId, projectSlug);
+    const block = blastRadiusBlock(cs.blockedReason);
+    if (!block?.patchUrl) throw new NotFoundError(NO_PATCH);
+    const patch = await this.loadPatch(cs, block);
+    if (patch === null)
+      throw new NotFoundError("The kept diff can't be read right now. Try again later.");
+    return { filename: patchFilename(cs.id), patch };
   }
 
   /**
@@ -304,36 +330,48 @@ export class BlockedChangesetService {
         },
       });
     } catch (err) {
-      throw this.pushError(err, baseBranch);
+      throw this.pushError(err, baseBranch, cs.branch);
     }
 
-    const pr = await provider.openPullRequest(repoRef, {
-      head: cs.branch,
-      base: baseBranch,
-      title,
-      body,
-      draft: true,
-    });
+    // Resumable: an earlier attempt may have pushed the branch, or even
+    // opened the PR, and failed before recording it. Reuse what's there.
+    const pr =
+      (await provider.findOpenPullRequestForBranch(repoRef, cs.branch)) ??
+      (await provider.openPullRequest(repoRef, {
+        head: cs.branch,
+        base: baseBranch,
+        title,
+        body,
+        draft: true,
+      }));
     const now = new Date();
-    const approval = await this.prisma.withTenant(t.organizationId, (tx) =>
-      tx.approvalRequest.create({
-        data: {
-          organizationId: t.organizationId,
-          projectId: cs.projectId,
-          workflowRunId,
-          changesetId: cs.id,
-          reason: 'blast_radius',
-          details: {
-            deniedHits: block.deniedHits,
-            openedAnyway: true,
-            openedByUserId: t.userId,
-            prNumber: pr.number,
-            prUrl: pr.url,
-          } as any,
-          requiredRole: 'admin',
-        },
+    const pending = await this.prisma.withTenant(t.organizationId, (tx) =>
+      tx.approvalRequest.findFirst({
+        where: { changesetId: cs.id, reason: 'blast_radius', resolvedAt: null },
+        select: { id: true },
       }),
     );
+    const approval =
+      pending ??
+      (await this.prisma.withTenant(t.organizationId, (tx) =>
+        tx.approvalRequest.create({
+          data: {
+            organizationId: t.organizationId,
+            projectId: cs.projectId,
+            workflowRunId,
+            changesetId: cs.id,
+            reason: 'blast_radius',
+            details: {
+              deniedHits: block.deniedHits,
+              openedAnyway: true,
+              openedByUserId: t.userId,
+              prNumber: pr.number,
+              prUrl: pr.url,
+            } as any,
+            requiredRole: 'admin',
+          },
+        }),
+      ));
     // Keep the block as history: what fired, and who opened it anyway.
     await this.prisma.withTenant(t.organizationId, (tx) =>
       tx.changeset.updateMany({
@@ -390,7 +428,7 @@ export class BlockedChangesetService {
     };
   }
 
-  private pushError(err: unknown, baseBranch: string): Error {
+  private pushError(err: unknown, baseBranch: string, branch: string): Error {
     if (err instanceof OutboundSecretFound) {
       return new ValidationError(
         'The outbound secret scan found what looks like a credential in this change, so nothing was pushed.',
@@ -405,12 +443,15 @@ export class BlockedChangesetService {
     }
     if (/workflow/i.test(e?.message ?? '') && /refus|reject|permission/i.test(e?.message ?? '')) {
       return new ValidationError(
-        "GitHub refused the push: the Mergecrew GitHub App can't change workflow files without the Workflows permission. Apply the diff yourself instead.",
+        "GitHub refused the push: the Mergecrew GitHub App can't change workflow files without the Workflows permission. Download the patch and apply it yourself.",
       );
     }
-    if (/already exists|non-fast-forward|fetch first|\[rejected\]/i.test(e?.message ?? '')) {
+    if (
+      e?.name === 'BranchExistsError' ||
+      /already exists|non-fast-forward|fetch first|\[rejected\]/i.test(e?.message ?? '')
+    ) {
       return new ConflictError(
-        'A branch with this name is already on GitHub, so the change was not pushed again.',
+        `A branch named ${branch} is already on GitHub with a different change, and Mergecrew won't overwrite it. Delete that branch on GitHub and try again, or download the patch and apply it yourself.`,
       );
     }
     return err instanceof Error ? err : new Error(String(err));

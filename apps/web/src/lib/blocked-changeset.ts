@@ -178,7 +178,19 @@ export function blockedView(reason: BlockedReason | null | undefined): BlockedVi
   };
 }
 
-export type BlockedAction = 'open_pr' | 'run_again' | 'dismiss' | 'raise_limit' | 'open_settings';
+export type BlockedAction =
+  | 'open_pr'
+  | 'download_patch'
+  | 'run_again'
+  | 'dismiss'
+  | 'raise_limit'
+  | 'open_settings';
+
+/** The kept patch as a `<changeset-id>.patch` file, through the web tier's API proxy. */
+export function blockedPatchDownloadHref(slug: string, projectSlug: string, csId: string): string {
+  const seg = (s: string) => encodeURIComponent(s);
+  return `/api/v1/orgs/${seg(slug)}/projects/${seg(projectSlug)}/changesets/${seg(csId)}/blocked/patch/download`;
+}
 
 /**
  * The actions an admin gets on a blocked changeset. Viewers and
@@ -201,6 +213,7 @@ export function blockedActions(opts: {
   const out: BlockedAction[] = [];
   if (view.kind === 'denied_path' && opts.patch?.kept && !opts.patch.openPrBlockedReason)
     out.push('open_pr');
+  if (opts.patch?.kept) out.push('download_patch');
   if (view.kind === 'size' && raisedLimits(opts.reason, opts.currentLimits))
     out.push('raise_limit');
   if (opts.hasTask) out.push('run_again');
@@ -211,6 +224,11 @@ export function blockedActions(opts: {
 
 /** Copy shown under each action button. */
 export const ACTION_COPY: Record<BlockedAction, { label: string; explain: string }> = {
+  download_patch: {
+    label: 'Download .patch',
+    explain:
+      'The kept diff as a file, to look at or apply yourself with git apply. It has not been scanned for secrets.',
+  },
   open_pr: {
     label: 'Open the pull request anyway',
     explain:

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Button, LinkButton } from '@/components/ui';
 import {
   ACTION_COPY,
+  blockedPatchDownloadHref,
   describeLimitChange,
   type BlockedAction,
   type RaisedLimits,
@@ -15,10 +16,10 @@ import {
   type BlockedActionKind,
 } from './actions';
 
-const CONFIRM: Record<
-  Exclude<BlockedAction, 'open_settings'>,
-  { title: string; yes: string; busy: string }
-> = {
+/** Actions that change something, so they sit behind a confirmation. */
+type ConfirmAction = Exclude<BlockedAction, 'open_settings' | 'download_patch'>;
+
+const CONFIRM: Record<ConfirmAction, { title: string; yes: string; busy: string }> = {
   open_pr: {
     title: 'Open a pull request for a change the guardrails blocked?',
     yes: 'Yes, open the draft pull request',
@@ -59,16 +60,14 @@ export function BlockedActions({
   /** Workflow files are in the change: GitHub may refuse the push. */
   deniedPathsTouched: string[];
 }) {
-  const [confirming, setConfirming] = useState<Exclude<BlockedAction, 'open_settings'> | null>(
-    null,
-  );
+  const [confirming, setConfirming] = useState<ConfirmAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [raised, setRaised] = useState(false);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
 
-  const run = (action: Exclude<BlockedAction, 'open_settings'>) => {
+  const run = (action: ConfirmAction) => {
     setError(null);
     startTransition(async () => {
       if (action === 'raise_limit') {
@@ -102,6 +101,7 @@ export function BlockedActions({
   };
 
   const workflows = deniedPathsTouched.filter((p) => p.startsWith('.github/workflows/'));
+  const downloadHref = blockedPatchDownloadHref(slug, projectSlug, csId);
   const visible = actions.filter((a) => a !== 'raise_limit' || !raised);
   const buttons = raised && actions.includes('run_again') ? (['run_again'] as const) : visible;
 
@@ -127,10 +127,13 @@ export function BlockedActions({
             </ul>
           )}
           {confirming === 'open_pr' && workflows.length > 0 && (
-            <p className="m-0 mt-2 text-ink-2">
+            <p className="m-0 mt-2 text-ink-2" data-testid="workflow-warning">
               It changes GitHub Actions workflow files. GitHub refuses that push unless the
-              Mergecrew GitHub App has the Workflows permission; if it does, apply the diff
-              yourself.
+              Mergecrew GitHub App has the Workflows permission. If it doesn&apos;t,{' '}
+              <a href={downloadHref} download className="text-accent underline">
+                download the patch
+              </a>{' '}
+              and apply it yourself.
             </p>
           )}
           {error && (
@@ -168,6 +171,14 @@ export function BlockedActions({
                 <LinkButton href={settingsHref} variant="ghost" size="sm">
                   {ACTION_COPY[a].label}
                 </LinkButton>
+              ) : a === 'download_patch' ? (
+                <a
+                  href={downloadHref}
+                  download
+                  className="inline-flex items-center border border-ink bg-transparent px-3 py-[5px] text-[12.5px] font-medium text-ink no-underline hover:bg-paper-2"
+                >
+                  {ACTION_COPY[a].label}
+                </a>
               ) : (
                 <Button
                   variant={a === 'dismiss' ? 'ghost' : a === 'open_pr' ? 'danger' : 'accent'}

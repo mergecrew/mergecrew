@@ -137,7 +137,8 @@ The default denied paths are the secret files: `.env` files (except examples and
 **When a change touches a denied path:** the changeset is marked **Blocked**, and nothing is pushed, opened or deployed. Mergecrew keeps the diff. The changeset page shows which file matched which deny-list rule, and an admin can:
 
 - **Look at the change:** the kept diff, file by file.
-- **Open the pull request anyway:** Mergecrew applies the kept diff to the base branch in a throwaway clone (it never runs any of it), runs the same secret scan as every push, and opens a draft pull request held by an approval request. A change to secret files (keys, `.env`, credentials) is never opened this way. Changes to `.github/workflows/` also need the App's Workflows permission, which we recommend leaving off; apply those yourself.
+- **Open the pull request anyway:** Mergecrew applies the kept diff to the base branch in a throwaway clone (it never runs any of it), runs the same secret scan as every push, and opens a draft pull request held by an approval request. A change to secret files (keys, `.env`, credentials) is never opened this way. Changes to `.github/workflows/` also need the App's Workflows permission, which we recommend leaving off; download the patch and apply those yourself. Safe to retry: if an earlier attempt pushed the branch but didn't finish, the retry opens the pull request; if the branch on GitHub holds a different change, Mergecrew leaves it alone and says so.
+- **Download .patch:** the kept diff as a file, to apply with `git apply`.
 - **Run the task again:** the task goes back in the queue (for a GitHub issue, the same as re-adding the approval label) and the changeset is dismissed.
 - **Dismiss:** mark it handled.
 - **Open guardrail settings:** jumps to the deny-list. There is no one-click removal of a deny rule; edit it on purpose.

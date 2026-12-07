@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   assertPushableBranch,
+  assertValidBranchName,
   basicAuth,
   gitClone,
   gitCommitAll,
@@ -37,6 +38,7 @@ import type {
   PullRequestSnapshot,
   PullRequestState,
   PushPatchOpts,
+  PushPatchResult,
   VcsEvent,
   VcsProvider,
 } from './types.js';
@@ -243,11 +245,11 @@ export class GitHubProvider implements VcsProvider {
    * throwaway clone (see `gitApplyPatchToBranch`). The default branch and
    * `baseBranch` are never pushed to.
    */
-  async pushPatchAsBranch(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<{ sha: string }> {
+  async pushPatchAsBranch(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<PushPatchResult> {
     assertPushableBranch(opts.branch, [opts.baseBranch, repo.defaultBranch]);
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mergecrew-patch-'));
     try {
-      const sha = await gitApplyPatchToBranch({
+      return await gitApplyPatchToBranch({
         dir: path.join(tmp, 'repo'),
         cleanUrl: this.cleanUrl(repo.repoFullName),
         auth: await this.gitAuth(repo, PERMS.push),
@@ -260,7 +262,6 @@ export class GitHubProvider implements VcsProvider {
         protectedBranches: [repo.defaultBranch],
         beforePush: opts.beforePush,
       });
-      return { sha };
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
@@ -465,6 +466,25 @@ export class GitHubProvider implements VcsProvider {
     const kit = await this.kit(repo, PERMS.prWrite);
     const { owner, name } = parseRepo(repo.repoFullName);
     await kit.pulls.update({ owner, repo: name, pull_number: prNumber, state: 'closed' });
+  }
+
+  /** The open PR whose head is `branch` on this same repository (not a fork), or null. */
+  async findOpenPullRequestForBranch(
+    repo: ConnectedRepoRef,
+    branch: string,
+  ): Promise<PullRequest | null> {
+    assertValidBranchName(branch);
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    const r = await kit.pulls.list({
+      owner,
+      repo: name,
+      state: 'open',
+      head: `${owner}:${branch}`,
+      per_page: 5,
+    });
+    const p = r.data.find((x) => x.head.ref === branch);
+    return p ? { number: p.number, url: p.html_url, branch: p.head.ref, state: 'open' } : null;
   }
 
   async listOpenPullRequests(repo: ConnectedRepoRef): Promise<PullRequest[]> {
