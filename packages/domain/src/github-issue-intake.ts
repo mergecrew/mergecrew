@@ -37,7 +37,7 @@
  * profile.
  *
  * Settings live on the project's tracker config (`tracker_targets.config`):
- * `approvalLabel`, `proposedLabel`, `inProgressLabel`,
+ * `approvalLabel`, `proposedLabel`, `inProgressLabel`, `needsOwnerLabel`,
  * `autoQueueMaintainerIssues`, `maxIssuesPerRun`, `priorityOrder`,
  * `queueBacklogIssues`.
  */
@@ -59,6 +59,11 @@ import {
 export const DEFAULT_PROPOSED_LABEL = 'mergecrew:proposed';
 /** Label mergecrew puts on an issue while a run works on it. */
 export const DEFAULT_IN_PROGRESS_LABEL = 'mergecrew:in-progress';
+/**
+ * Label mergecrew puts on an issue when its run stopped with PLAN_GAP:
+ * the task can't be done as written and waits for the owner.
+ */
+export const DEFAULT_NEEDS_OWNER_LABEL = 'mergecrew:needs-owner';
 /** Issues one run may file with tracker.create_issue unless configured. */
 export const DEFAULT_MAX_ISSUES_PER_RUN = 5;
 export const MAX_ISSUES_PER_RUN_LIMIT = 50;
@@ -83,6 +88,12 @@ export interface IssueIntakeSettings {
   approvalLabel: string;
   proposedLabel: string;
   inProgressLabel: string;
+  /**
+   * Put on an issue whose run stopped with PLAN_GAP (the approval label
+   * comes off at the same time): the owner answers, then re-applies the
+   * approval label to queue it again.
+   */
+  needsOwnerLabel: string;
   autoQueueMaintainerIssues: boolean;
   maxIssuesPerRun: number;
   /**
@@ -135,6 +146,11 @@ export function inProgressLabelOrDefault(label: unknown): string {
   return typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_IN_PROGRESS_LABEL;
 }
 
+/** Normalize a configured needs-owner label; blank → default. */
+export function needsOwnerLabelOrDefault(label: unknown): string {
+  return typeof label === 'string' && label.trim() ? label.trim() : DEFAULT_NEEDS_OWNER_LABEL;
+}
+
 /** Normalize the per-run issue cap; anything invalid → default. */
 export function maxIssuesPerRunOrDefault(value: unknown): number {
   const n = typeof value === 'string' && value.trim() ? Number(value) : value;
@@ -149,6 +165,7 @@ export function issueIntakeSettings(config: unknown): IssueIntakeSettings {
     approvalLabel: approvalLabelOrDefault(c.approvalLabel),
     proposedLabel: proposedLabelOrDefault(c.proposedLabel),
     inProgressLabel: inProgressLabelOrDefault(c.inProgressLabel),
+    needsOwnerLabel: needsOwnerLabelOrDefault(c.needsOwnerLabel),
     autoQueueMaintainerIssues: c.autoQueueMaintainerIssues === true,
     maxIssuesPerRun: maxIssuesPerRunOrDefault(c.maxIssuesPerRun),
     priorityOrder: priorityOrderOrDefault(c.priorityOrder),
@@ -356,6 +373,9 @@ function hasLabel(labels: IssueLike['labels'], name: string): boolean {
     (l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim().toLowerCase() === want,
   );
 }
+
+/** The issue carries `name` (case-insensitive). */
+export const issueHasLabel = hasLabel;
 
 /**
  * Has someone else taken this issue? True when it has an assignee, or

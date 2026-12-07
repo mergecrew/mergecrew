@@ -12,6 +12,7 @@ import {
   CANCEL_REASON_USER,
   DEFAULT_MAX_ISSUES_PER_RUN,
   DEFAULT_IN_PROGRESS_LABEL,
+  DEFAULT_NEEDS_OWNER_LABEL,
   DEFAULT_PROPOSED_LABEL,
   issueBudgetProfile,
   issueClaimedElsewhere,
@@ -455,17 +456,20 @@ describe('settings, source keys and bodies', () => {
       approvalLabel: DEFAULT_APPROVAL_LABEL,
       proposedLabel: DEFAULT_PROPOSED_LABEL,
       inProgressLabel: DEFAULT_IN_PROGRESS_LABEL,
+      needsOwnerLabel: DEFAULT_NEEDS_OWNER_LABEL,
       autoQueueMaintainerIssues: false,
       maxIssuesPerRun: DEFAULT_MAX_ISSUES_PER_RUN,
       priorityOrder: [],
       queueBacklogIssues: false,
     });
     expect(DEFAULT_IN_PROGRESS_LABEL).toBe('mergecrew:in-progress');
+    expect(DEFAULT_NEEDS_OWNER_LABEL).toBe('mergecrew:needs-owner');
     expect(
       issueIntakeSettings({
         approvalLabel: ' go ',
         proposedLabel: 'idea',
         inProgressLabel: ' busy ',
+        needsOwnerLabel: ' ask ',
         autoQueueMaintainerIssues: true,
         maxIssuesPerRun: 2,
         queueBacklogIssues: true,
@@ -474,6 +478,7 @@ describe('settings, source keys and bodies', () => {
       approvalLabel: 'go',
       proposedLabel: 'idea',
       inProgressLabel: 'busy',
+      needsOwnerLabel: 'ask',
       autoQueueMaintainerIssues: true,
       maxIssuesPerRun: 2,
       priorityOrder: [],

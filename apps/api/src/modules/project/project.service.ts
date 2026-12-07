@@ -16,6 +16,7 @@ import {
   DEFAULT_APPROVAL_LABEL,
   DEFAULT_PROPOSED_LABEL,
   DEFAULT_IN_PROGRESS_LABEL,
+  DEFAULT_NEEDS_OWNER_LABEL,
   usesOperatorDeployCredentials,
   parseAndValidateGraphYaml,
   ConflictError,
@@ -802,6 +803,7 @@ export class ProjectService {
         approvalLabel: _drop,
         proposedLabel: _p,
         inProgressLabel: _ip,
+        needsOwnerLabel: _no,
         autoQueueMaintainerIssues: _a,
         queueBacklogIssues: _qb,
         maxIssuesPerRun: _m,
@@ -1198,6 +1200,7 @@ const ISSUE_SETTING_KEYS = [
   'approvalLabel',
   'proposedLabel',
   'inProgressLabel',
+  'needsOwnerLabel',
   'autoQueueMaintainerIssues',
   'queueBacklogIssues',
   'maxIssuesPerRun',
@@ -1219,6 +1222,7 @@ export function keptIssueSettings(config: unknown): Record<string, unknown> {
 type IssueBacklogSettingsInput = {
   proposedLabel?: string;
   inProgressLabel?: string;
+  needsOwnerLabel?: string;
   autoQueueMaintainerIssues?: boolean;
   queueBacklogIssues?: boolean;
   maxIssuesPerRun?: number;
@@ -1257,6 +1261,27 @@ export function parseIssueBacklogSettings(
   const inProgress = (out.inProgressLabel ?? DEFAULT_IN_PROGRESS_LABEL).toLowerCase();
   if (inProgress === approval || inProgress === proposed) {
     throw new ValidationError('The in-progress label must differ from the approval and proposed labels.');
+  }
+  // Put on an issue whose run stopped with PLAN_GAP (the approval label
+  // comes off), so it waits for the owner.
+  const rawNeedsOwner = config?.needsOwnerLabel;
+  if (
+    rawNeedsOwner !== undefined &&
+    rawNeedsOwner !== null &&
+    String(rawNeedsOwner).trim() !== ''
+  ) {
+    if (!isValidIssueLabel(rawNeedsOwner)) {
+      throw new ValidationError(
+        'needsOwnerLabel must be a GitHub label name (1–50 characters, no commas)',
+      );
+    }
+    out.needsOwnerLabel = String(rawNeedsOwner).trim();
+  }
+  const needsOwner = (out.needsOwnerLabel ?? DEFAULT_NEEDS_OWNER_LABEL).toLowerCase();
+  if (needsOwner === approval || needsOwner === proposed || needsOwner === inProgress) {
+    throw new ValidationError(
+      'The needs-owner label must differ from the approval, proposed and in-progress labels.',
+    );
   }
   const auto = config?.autoQueueMaintainerIssues;
   if (auto !== undefined && auto !== null) {
