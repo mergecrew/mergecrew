@@ -21,10 +21,11 @@ import { tmpdir } from 'node:os';
 import pino from 'pino';
 import { buildClientForUrl } from '@mergecrew/db';
 import type { Eventlog } from '@mergecrew/eventlog';
-import { MAX_CONTINUATIONS } from '@mergecrew/domain';
+import { MAX_CONTINUATIONS, unfinishedStopOf } from '@mergecrew/domain';
 import {
   afterUnfinishedSave,
   commitUnfinishedWork,
+  failOnUncommittedToolCallLimit,
   holdUnfinishedChangeset,
   lastAgentNotes,
   loadRunContinuation,
@@ -127,6 +128,42 @@ describe('commitUnfinishedWork', () => {
     ).rejects.toThrow('commit refused');
     expect(git('rev-parse', 'HEAD')).toBe(head);
     expect(git('diff', '--cached', '--name-only')).toBe('');
+  });
+});
+
+describe('failOnUncommittedToolCallLimit', () => {
+  const graceAnswer = () => ({
+    kind: 'completed',
+    output: 'Done part of it; left: the tests.',
+    toolCallLimitReached: true,
+  });
+
+  it('turns a code-writing grace answer with uncommitted work into the tool-call-limit stop', async () => {
+    const { ws } = await workspace();
+    await fs.writeFile(path.join(ws, 'new.ts'), 'export const y = 2;\n');
+    const outcome: { kind: string; reason?: string; toolCallLimitReached?: boolean } =
+      graceAnswer();
+    expect(await failOnUncommittedToolCallLimit(outcome, true, ws)).toBe(true);
+    expect(outcome).toMatchObject({ kind: 'failed', reason: 'tool_call_budget_exhausted' });
+    expect(unfinishedStopOf(outcome)).toBe('tool_call_limit');
+  });
+
+  it('leaves the step completed when everything was committed', async () => {
+    const { ws } = await workspace();
+    const outcome = graceAnswer();
+    expect(await failOnUncommittedToolCallLimit(outcome, true, ws)).toBe(false);
+    expect(outcome.kind).toBe('completed');
+  });
+
+  it('leaves read-only steps and steps that did not run out alone', async () => {
+    const { ws } = await workspace();
+    await fs.writeFile(path.join(ws, 'README.md'), 'edited\n');
+    const readOnly = graceAnswer();
+    expect(await failOnUncommittedToolCallLimit(readOnly, false, ws)).toBe(false);
+    expect(readOnly.kind).toBe('completed');
+    const normal = { kind: 'completed', output: 'done' };
+    expect(await failOnUncommittedToolCallLimit(normal, true, ws)).toBe(false);
+    expect(normal.kind).toBe('completed');
   });
 });
 

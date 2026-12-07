@@ -11,6 +11,7 @@ import {
 import {
   INTENT_STATUS_PICKED_UP,
   INTENT_STATUS_QUEUED,
+  TOOL_CALL_LIMIT_FAILURE_REASON,
   UNFINISHED_APPROVAL_REASON,
   continuationInput,
   continuationInstruction,
@@ -61,6 +62,34 @@ export async function commitUnfinishedWork(opts: {
     guardStagedPaths: opts.guardStagedPaths,
   });
   return { sha, branch, paths: staged };
+}
+
+/** The workspace has changes (tracked or untracked, not ignored) that aren't committed. */
+export async function hasUncommittedWork(workspacePath: string): Promise<boolean> {
+  const r = await runGit(['status', '--porcelain', '--untracked-files=all'], {
+    cwd: workspacePath,
+  });
+  return r.stdout.trim() !== '';
+}
+
+/**
+ * A completed step whose model ran out of tool calls and answered in the
+ * grace turn (`toolCallLimitReached`). A code-writing step that left
+ * work uncommitted didn't finish: it is turned into the tool-call-limit
+ * failure, so its work is saved and continued like any step that ran
+ * out. Its final answer stays the last thing in the transcript (the
+ * notes the next run gets). Returns whether the outcome was changed.
+ */
+export async function failOnUncommittedToolCallLimit(
+  outcome: { kind: string; reason?: string; toolCallLimitReached?: boolean },
+  writesCode: boolean,
+  workspacePath: string,
+): Promise<boolean> {
+  if (outcome.kind !== 'completed' || !outcome.toolCallLimitReached || !writesCode) return false;
+  if (!(await hasUncommittedWork(workspacePath))) return false;
+  outcome.kind = 'failed';
+  outcome.reason = TOOL_CALL_LIMIT_FAILURE_REASON;
+  return true;
 }
 
 /** Text of a serialized transcript message (string or content blocks). */

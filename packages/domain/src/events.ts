@@ -70,6 +70,12 @@ export const TimelineEventType = z.enum([
   // { server: true, results, tokensCleared, contextTokens }, totals for
   // that request. Transcripts keep the full output either way.
   'AGENT_CONTEXT_TRIMMED',
+  // An agent step used up its tool-call budget (`maxToolCallsPerStep`).
+  // The calls it still asked for were refused and the model got one more
+  // turn without tools to give its final answer; a tool call (or no
+  // answer) in that turn fails the step. Payload: { maxToolCalls,
+  // refused, graceTurn: true }.
+  'AGENT_TOOL_CALL_LIMIT_REACHED',
   // Multi-agent (#332-#334). PLAN_PROPOSED carries the planner's
   // markdown plan; the coder consumes it. REVIEW_APPROVED /
   // REVIEW_CHANGES_REQUESTED gate the changeset before PR open.

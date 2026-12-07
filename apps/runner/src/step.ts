@@ -155,6 +155,7 @@ import { NO_PLAN_MODE, noPlanCoderInput, withNoPlanNote } from './no-plan.js';
 import {
   afterUnfinishedSave,
   commitUnfinishedWork,
+  failOnUncommittedToolCallLimit,
   holdUnfinishedChangeset,
   lastAgentNotes,
   loadRunContinuation,
@@ -1665,6 +1666,20 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // run's changeset goes out below as a draft "Unfinished" PR held by an
   // `unfinished` approval (never auto-merged); the task is queued again
   // so the next run continues on the same branch (unfinished-work.ts).
+  // A step that ran out of tool calls but answered in its grace turn
+  // counts as stopped at the limit when it left work uncommitted.
+  if (!branchUpdate && executor !== 'agent' && !stubMode) {
+    await failOnUncommittedToolCallLimit(
+      outcome,
+      agentWritesCode(agentDef.kind, agentDef.skills),
+      workspacePath,
+    ).catch((err: unknown) =>
+      logger.warn(
+        { stepId, err: (err as Error)?.message ?? err },
+        'unfinished: could not check the workspace for uncommitted work',
+      ),
+    );
+  }
   const unfinishedStop = unfinishedStopOf(outcome);
   const unfinished =
     // A branch-update run has no task to continue: its own path handles a stop.

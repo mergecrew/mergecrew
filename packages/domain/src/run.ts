@@ -47,6 +47,13 @@ export interface StepOutcome {
    */
   approvalId?: string;
   /**
+   * Set on a `completed` outcome whose model ran out of tool calls and
+   * gave its final answer in the grace turn that follows. The runner
+   * saves a code-writing step's uncommitted work then, as it does for a
+   * step that failed at the limit.
+   */
+  toolCallLimitReached?: boolean;
+  /**
    * Full agent message transcript, captured as serializable JSON (#4).
    * Persisted to S3 (or local fallback) by the runner via the
    * `@mergecrew/transcript-store` package. May be empty for early-failed
