@@ -33,6 +33,7 @@ import {
   type ReviewVerdict,
   type StoryStep,
 } from './changeset-story.js';
+import { publicBlockedReason } from './blocked-changeset.js';
 
 /** Rows per page of the changesets list when the caller doesn't say. */
 export const CHANGESET_LIST_DEFAULT_LIMIT = 50;
@@ -307,6 +308,7 @@ export class ChangesetService {
       const reviewVerdict = live.verdicts.get(r.id) ?? null;
       return {
         ...r,
+        ...('blockedReason' in r ? { blockedReason: publicBlockedReason(r.blockedReason) } : {}),
         summary: deriveSummary({ coderReport: coderReportOf(coder), task }),
         taskHeadline: taskHeadline(task),
         costUsd: runCost && runCost > 0 ? runCost : usd(r.estimatedUsd),
@@ -460,7 +462,8 @@ export class ChangesetService {
         }
       : null;
     const story = await this.story(t.organizationId, r, agentReview?.verdict ?? null);
-    return { ...r, agentReview, ...story };
+    // The kept patch's storage URL stays server-side (`patchKept` instead).
+    return { ...r, blockedReason: publicBlockedReason(r.blockedReason), agentReview, ...story };
   }
 
   /**

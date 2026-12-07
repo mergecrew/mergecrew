@@ -3,12 +3,11 @@ import {
   assertPushableBranch,
   assertValidBranchName,
   runGit,
-  gitAddedLines,
   gitDiffNumstat,
   type NumstatEntry,
 } from '@mergecrew/adapters-vcs';
 import { touchesDeploySensitivePaths } from '@mergecrew/agent-runtime';
-import { scanText, scanValue, type SecretFinding } from '@mergecrew/skills';
+import { scanChangesetBeforePush } from '@mergecrew/skills';
 
 /**
  * Runner-side gates around the two moments agent output leaves the
@@ -99,28 +98,11 @@ export async function branchHeadSha(workspacePath: string, branch: string): Prom
 }
 
 /**
- * Outbound secret scan before a changeset is pushed and its PR opened:
- * PR title + body, the branch name, and every added line of the diff.
+ * Outbound secret scan before a changeset is pushed and its PR opened
+ * (title, body, branch name, every added line). Lives in
+ * @mergecrew/skills so the API runs the same scan when a person opens a
+ * PR for a blocked changeset.
  */
-export async function scanChangesetBeforePush(opts: {
-  workspacePath: string;
-  branch: string;
-  baseBranch: string;
-  title: string;
-  body: string;
-}): Promise<SecretFinding[]> {
-  const findings: SecretFinding[] = [
-    ...scanValue({ title: opts.title, body: opts.body, branch: opts.branch }, 'pr'),
-  ];
-  let added: string;
-  try {
-    added = await gitAddedLines(opts.workspacePath, opts.baseBranch, opts.branch);
-  } catch (err) {
-    // Fail closed: if we cannot see the diff we cannot vouch for it.
-    return [...findings, { kind: 'diff_unavailable', location: 'diff' }];
-  }
-  findings.push(...scanText(added, 'diff'));
-  return findings;
-}
+export { scanChangesetBeforePush };
 
 export { RUN_BRANCH_PREFIX };

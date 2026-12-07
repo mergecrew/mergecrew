@@ -83,6 +83,15 @@ export function statusView(row: { displayStatus?: string | null; status?: string
   const key = (row.displayStatus && row.displayStatus in VIEWS
     ? row.displayStatus
     : legacyStatus(row.status, row.prNumber != null)) as DisplayStatus;
+  // A blocked change someone dismissed (or queued again) never had a PR to revert.
+  if (key === 'dropped' && row.status === 'blocked') {
+    return {
+      key,
+      label: 'Dismissed',
+      tone: 'muted',
+      explain: 'The guardrails blocked this change and someone dismissed it. Nothing was pushed.',
+    };
+  }
   return { key, ...VIEWS[key] };
 }
 

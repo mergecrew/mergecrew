@@ -1,13 +1,18 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ChangesetService } from './changeset.service.js';
 import { ChangesetCommentService } from './changeset-comment.service.js';
+import { BlockedChangesetService } from './blocked-changeset.service.js';
 import { RequireRole, RoleGuard } from '../../common/role.guard.js';
 import type { DecisionKind } from '@mergecrew/domain';
 
 @Controller('v1/orgs/:slug/projects/:projectSlug')
 @UseGuards(RoleGuard)
 export class ChangesetController {
-  constructor(private cs: ChangesetService, private comments: ChangesetCommentService) {}
+  constructor(
+    private cs: ChangesetService,
+    private comments: ChangesetCommentService,
+    private blocked: BlockedChangesetService,
+  ) {}
 
   /**
    * One page of changesets, newest first: `{ items, total, page, pageSize,
@@ -77,6 +82,42 @@ export class ChangesetController {
   @RequireRole('operator')
   async drop(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
     return this.cs.drop(csId, projectSlug);
+  }
+
+  /**
+   * The patch the runner kept for a changeset the blast-radius gate
+   * blocked (a denied-path hit), split per file with the hits. Admin
+   * only: nothing in it passed the outbound secret scan.
+   */
+  @Get('changesets/:csId/blocked/patch')
+  @RequireRole('admin')
+  async blockedPatch(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
+    return this.blocked.patch(csId, projectSlug);
+  }
+
+  /**
+   * Open the PR anyway for a blocked changeset with a kept patch: the
+   * patch is applied server-side (no code runs), secret-scanned, pushed
+   * to the changeset's branch and opened as a draft held for approval.
+   */
+  @Post('changesets/:csId/blocked/open-pr')
+  @RequireRole('admin')
+  async blockedOpenPr(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
+    return this.blocked.openPr(csId, projectSlug);
+  }
+
+  /** Queue the task that produced a blocked changeset again, and dismiss the changeset. */
+  @Post('changesets/:csId/blocked/run-again')
+  @RequireRole('admin')
+  async blockedRunAgain(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
+    return this.blocked.runAgain(csId, projectSlug);
+  }
+
+  /** Dismiss a blocked changeset so it stops asking for attention. */
+  @Post('changesets/:csId/blocked/dismiss')
+  @RequireRole('admin')
+  async blockedDismiss(@Param('projectSlug') projectSlug: string, @Param('csId') csId: string) {
+    return this.blocked.dismiss(csId, projectSlug);
   }
 
   /**

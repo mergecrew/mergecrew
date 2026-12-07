@@ -11,6 +11,7 @@ import {
   gitCommitAll,
   gitCreateBranch,
   gitFetch,
+  gitApplyPatchToBranch,
   gitPush,
   gitRevertToBranch,
   type GitHttpAuth,
@@ -35,6 +36,7 @@ import type {
   PullRequestOpts,
   PullRequestSnapshot,
   PullRequestState,
+  PushPatchOpts,
   VcsEvent,
   VcsProvider,
 } from './types.js';
@@ -234,6 +236,34 @@ export class GitHubProvider implements VcsProvider {
       ...opts,
       protectedBranches: [...(opts.protectedBranches ?? []), repo.defaultBranch],
     });
+  }
+
+  /**
+   * Push a stored patch as `branch` on top of `opts.baseBranch`, from a
+   * throwaway clone (see `gitApplyPatchToBranch`). The default branch and
+   * `baseBranch` are never pushed to.
+   */
+  async pushPatchAsBranch(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<{ sha: string }> {
+    assertPushableBranch(opts.branch, [opts.baseBranch, repo.defaultBranch]);
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mergecrew-patch-'));
+    try {
+      const sha = await gitApplyPatchToBranch({
+        dir: path.join(tmp, 'repo'),
+        cleanUrl: this.cleanUrl(repo.repoFullName),
+        auth: await this.gitAuth(repo, PERMS.push),
+        baseBranch: opts.baseBranch,
+        branch: opts.branch,
+        patch: opts.patch,
+        message: opts.message,
+        authorName: opts.authorName,
+        authorEmail: opts.authorEmail,
+        protectedBranches: [repo.defaultBranch],
+        beforePush: opts.beforePush,
+      });
+      return { sha };
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   }
 
   // ─── PR operations ──────────────────────────────────────────────────────

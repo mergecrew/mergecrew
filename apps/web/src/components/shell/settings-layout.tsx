@@ -2,12 +2,25 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
+import { highlightHashTarget } from '../../lib/hash-highlight';
 
 type NavGroup = { label: string; items: { id: string; label: string }[] };
 
 export function SettingsLayout({ nav, children }: { nav: NavGroup[]; children: ReactNode }) {
   const firstId = nav[0]?.items[0]?.id;
   const [active, setActive] = useState<string | undefined>(firstId);
+
+  // Deep links (`#blast-radius-denied-paths`) land on and highlight the field.
+  useEffect(() => {
+    const go = () => highlightHashTarget(document, window.location.hash);
+    // After the first paint, so the browser's own jump doesn't undo the scroll.
+    const t = setTimeout(go, 50);
+    window.addEventListener('hashchange', go);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('hashchange', go);
+    };
+  }, []);
 
   useEffect(() => {
     const ids = nav.flatMap((g) => g.items.map((i) => i.id));

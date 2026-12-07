@@ -42,6 +42,20 @@ export interface PushOpts {
   allowAnyBranchPrefix?: boolean;
 }
 
+export interface PushPatchOpts {
+  /** Branch the patch was made against; the new branch starts at its tip. */
+  baseBranch: string;
+  /** `mergecrew/…` branch to create and push. */
+  branch: string;
+  /** A whole `git diff --binary` patch. */
+  patch: string;
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  /** Sees the committed workspace before the push; throw to stop it. */
+  beforePush?: (workspace: string) => void | Promise<void>;
+}
+
 export interface PullRequestOpts {
   head: string;
   base: string;
@@ -270,6 +284,12 @@ export interface VcsProvider {
    * `mergecrew/`.
    */
   push(workspace: string, branch: string, repo: ConnectedRepoRef, opts?: PushOpts): Promise<void>;
+  /**
+   * Apply a stored patch on top of `opts.baseBranch` in a throwaway clone
+   * and push it as `opts.branch` (git apply only; nothing in the patch
+   * runs). GitHub only today.
+   */
+  pushPatchAsBranch?(repo: ConnectedRepoRef, opts: PushPatchOpts): Promise<{ sha: string }>;
 
   openPullRequest(repo: ConnectedRepoRef, opts: PullRequestOpts): Promise<PullRequest>;
   /**

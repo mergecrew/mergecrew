@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   GitRefError,
+  PatchApplyError,
   UnsafeGitRepoError,
   __setGitBinaryForTests,
   assertPushableBranch,
@@ -20,6 +21,7 @@ import {
   gitCommitAll,
   gitCreateBranch,
   gitCurrentBranch,
+  gitApplyPatchToBranch,
   gitDiffNumstat,
   gitEnsureRunBranch,
   gitPush,
@@ -350,4 +352,163 @@ describe('clone / push against a smart-HTTP remote (token never persisted)', { t
     const stats = await gitDiffNumstat(dest, 'main', 'mergecrew/run-1');
     expect(stats).toEqual([{ path: 'x.txt', additions: 1, deletions: 0 }]);
   });
-});
+
+    it('clone without auth is rejected by the remote (header is what authenticates)', async () => {
+      await expect(
+        gitClone({
+          cleanUrl: `${server.url}/acme/web.git`,
+          ref: 'main',
+          dest: path.join(tmp, 'noauth'),
+        }),
+      ).rejects.toThrow(/clone failed/);
+    });
+
+    it('pushes only mergecrew/ branches, refuses the default branch, never persists the token', async () => {
+      const dest = path.join(tmp, 'ws');
+      const url = `${server.url}/acme/web.git`;
+      await gitClone({ cleanUrl: url, ref: 'main', dest, auth: auth() });
+      // Commit on the default branch: pushing it must be refused.
+      await fs.writeFile(path.join(dest, 'x.txt'), 'x');
+      await gitCommitAll(dest, { message: 'm', authorName: 'a', authorEmail: 'a@b.c' });
+      await expect(
+        gitPush(dest, url, 'main', auth(), { protectedBranches: ['main'] }),
+      ).rejects.toBeInstanceOf(GitRefError);
+      await expect(gitPush(dest, url, 'feature/x', auth())).rejects.toBeInstanceOf(GitRefError);
+      await gitEnsureRunBranch(dest, 'mergecrew/run-1');
+      await gitPush(dest, url, 'mergecrew/run-1', auth(), { protectedBranches: ['main'] });
+      const remoteBranches = fixtureGit([
+        '--git-dir',
+        path.join(srvRoot, 'acme/web.git'),
+        'branch',
+        '--list',
+      ]);
+      expect(remoteBranches).toContain('mergecrew/run-1');
+      // Remote main is untouched (still 1 commit).
+      expect(
+        fixtureGit([
+          '--git-dir',
+          path.join(srvRoot, 'acme/web.git'),
+          'rev-list',
+          '--count',
+          'main',
+        ]).trim(),
+      ).toBe('1');
+      const b64 = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
+      expect(await grepTree(dest, [TOKEN, b64])).toEqual([]);
+      const stats = await gitDiffNumstat(dest, 'main', 'mergecrew/run-1');
+      expect(stats).toEqual([{ path: 'x.txt', additions: 1, deletions: 0 }]);
+    });
+
+    describe('gitApplyPatchToBranch', () => {
+      const bareDir = () => path.join(srvRoot, 'acme/web.git');
+      const remote = (args: string[]) => fixtureGit(['--git-dir', bareDir(), ...args]);
+
+      /** A `git diff --binary` patch made the way the runner keeps one. */
+      async function makePatch(edit: (dir: string) => Promise<void>): Promise<string> {
+        const dir = path.join(tmp, `src-${Math.random().toString(36).slice(2)}`);
+        fixtureGit(['clone', '-q', bareDir(), dir]);
+        fixtureGit(['checkout', '-q', '-b', 'work'], dir);
+        await edit(dir);
+        fixtureGit(['add', '-A'], dir);
+        fixtureGit(['commit', '-q', '-m', 'work'], dir);
+        return fixtureGit(['diff', '--binary', 'origin/main...work'], dir);
+      }
+
+      const base = (over: Partial<Parameters<typeof gitApplyPatchToBranch>[0]> = {}) => ({
+        dir: path.join(tmp, 'apply', 'repo'),
+        cleanUrl: `${server.url}/acme/web.git`,
+        auth: auth(),
+        baseBranch: 'main',
+        branch: `mergecrew/patch-${Math.random().toString(36).slice(2, 8)}`,
+        patch: '',
+        message: 'feat: from a kept patch',
+        authorName: 'Mergecrew Bot',
+        authorEmail: 'bot@example.com',
+        ...over,
+      });
+
+      it('applies the patch on a new branch from the base and pushes only that branch', async () => {
+        const patch = await makePatch(async (d) => {
+          await fs.mkdir(path.join(d, '.github/workflows'), { recursive: true });
+          await fs.writeFile(path.join(d, '.github/workflows/ci.yml'), 'on: push\n');
+          await fs.writeFile(path.join(d, 'README.md'), 'hello\nworld\n');
+          await fs.writeFile(path.join(d, 'logo.bin'), Buffer.from([0, 1, 2, 3, 255]));
+        });
+        const opts = base({ patch });
+        const seen: string[] = [];
+        const sha = await gitApplyPatchToBranch({
+          ...opts,
+          beforePush: async (dir) => {
+            seen.push(...(await gitDiffNumstat(dir, 'main', opts.branch)).map((s) => s.path));
+          },
+        });
+        expect(sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(seen.sort()).toEqual(['.github/workflows/ci.yml', 'README.md', 'logo.bin']);
+        expect(remote(['rev-parse', opts.branch]).trim()).toBe(sha);
+        expect(remote(['show', `${opts.branch}:README.md`])).toBe('hello\nworld\n');
+        expect(remote(['log', '-1', '--format=%an <%ae>|%s', opts.branch]).trim()).toBe(
+          'Mergecrew Bot <bot@example.com>|feat: from a kept patch',
+        );
+        // The base branch is untouched and the patch file is gone.
+        expect(remote(['rev-list', '--count', 'main']).trim()).toBe('1');
+        expect(await fs.readdir(path.join(tmp, 'apply'))).toEqual(['repo']);
+      });
+
+      it('stops before the push when beforePush throws', async () => {
+        const patch = await makePatch(async (d) => fs.writeFile(path.join(d, 'a.txt'), 'a\n'));
+        const opts = base({ patch });
+        await expect(
+          gitApplyPatchToBranch({
+            ...opts,
+            beforePush: () => {
+              throw new Error('secret found');
+            },
+          }),
+        ).rejects.toThrow('secret found');
+        expect(remote(['branch', '--list', opts.branch]).trim()).toBe('');
+      });
+
+      it('refuses a patch that no longer applies, and an empty one', async () => {
+        const patch = [
+          'diff --git a/README.md b/README.md',
+          '--- a/README.md',
+          '+++ b/README.md',
+          '@@ -1 +1 @@',
+          '-something else',
+          '+changed',
+          '',
+        ].join('\n');
+        await expect(gitApplyPatchToBranch(base({ patch }))).rejects.toBeInstanceOf(
+          PatchApplyError,
+        );
+        await expect(gitApplyPatchToBranch(base({ patch: '  ' }))).rejects.toBeInstanceOf(
+          PatchApplyError,
+        );
+      });
+
+      it('refuses a patch that writes into .git', async () => {
+        const patch = [
+          'diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit',
+          'new file mode 100755',
+          '--- /dev/null',
+          '+++ b/.git/hooks/pre-commit',
+          '@@ -0,0 +1 @@',
+          '+#!/bin/sh',
+          '',
+        ].join('\n');
+        await expect(gitApplyPatchToBranch(base({ patch }))).rejects.toBeInstanceOf(
+          PatchApplyError,
+        );
+      });
+
+      it('refuses to push anything but a mergecrew/ branch, or the base', async () => {
+        await expect(
+          gitApplyPatchToBranch(base({ branch: 'main', patch: 'x' })),
+        ).rejects.toBeInstanceOf(GitRefError);
+        await expect(
+          gitApplyPatchToBranch(base({ branch: 'feature/x', patch: 'x' })),
+        ).rejects.toBeInstanceOf(GitRefError);
+      });
+    });
+  },
+);

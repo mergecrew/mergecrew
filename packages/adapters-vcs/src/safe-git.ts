@@ -696,6 +696,82 @@ export async function gitRevertToBranch(opts: {
   await gitPush(opts.dir, opts.cleanUrl, opts.branch, opts.auth, { protectedBranches: [opts.baseBranch] });
 }
 
+/** A stored patch no longer applies on the current base branch. */
+export class PatchApplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PatchApplyError';
+  }
+}
+
+export interface ApplyPatchToBranchOpts {
+  dir: string;
+  cleanUrl: string;
+  auth: GitHttpAuth | undefined;
+  baseBranch: string;
+  branch: string;
+  patch: string;
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  protectedBranches?: readonly string[];
+  /** Sees the committed workspace before the push; throw to stop it. */
+  beforePush?: (dir: string) => void | Promise<void>;
+}
+
+/**
+ * Clone `baseBranch` into `dir`, apply a stored patch on a new `branch`
+ * with `git apply --index` (hooks, filters and attributes disabled; git
+ * itself refuses paths in `.git` or behind a symlink), commit exactly
+ * what was applied and push the branch. `beforePush` sees the committed
+ * workspace and throws to stop the push (the outbound secret scan).
+ * Nothing in the patch is ever run. Returns the new commit.
+ *
+ * Used to open a pull request a person asked for, for a changeset whose
+ * branch was never pushed. The patch file is written next to `dir`,
+ * never inside the clone.
+ */
+export async function gitApplyPatchToBranch(opts: ApplyPatchToBranchOpts): Promise<string> {
+  const protectedBranches = [opts.baseBranch, ...(opts.protectedBranches ?? [])];
+  assertPushableBranch(opts.branch, protectedBranches);
+  if (typeof opts.patch !== 'string' || opts.patch.trim().length === 0) {
+    throw new PatchApplyError('the patch is empty');
+  }
+  await gitClone({
+    cleanUrl: opts.cleanUrl,
+    ref: opts.baseBranch,
+    dest: opts.dir,
+    auth: opts.auth,
+  });
+  await gitCreateBranch(opts.dir, opts.branch);
+  const patchFile = path.join(path.dirname(opts.dir), `${path.basename(opts.dir)}.patch`);
+  await fs.writeFile(patchFile, opts.patch.endsWith('\n') ? opts.patch : `${opts.patch}\n`, {
+    mode: 0o600,
+  });
+  try {
+    await runGit(['apply', '--index', '--whitespace=nowarn', '--', patchFile], { cwd: opts.dir });
+  } catch (err) {
+    throw new PatchApplyError(
+      `the change no longer applies on ${opts.baseBranch}: ${(err as Error).message.slice(0, 500)}`,
+    );
+  } finally {
+    await fs.rm(patchFile, { force: true });
+  }
+  await runGit(['commit', '-q', '--no-verify', '--no-gpg-sign', '--no-edit', '-m', opts.message], {
+    cwd: opts.dir,
+    env: {
+      GIT_AUTHOR_NAME: opts.authorName,
+      GIT_AUTHOR_EMAIL: opts.authorEmail,
+      GIT_COMMITTER_NAME: opts.authorName,
+      GIT_COMMITTER_EMAIL: opts.authorEmail,
+    },
+  });
+  const sha = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.dir })).stdout.trim();
+  if (opts.beforePush) await opts.beforePush(opts.dir);
+  await gitPush(opts.dir, opts.cleanUrl, opts.branch, opts.auth, { protectedBranches });
+  return sha;
+}
+
 export interface NumstatEntry {
   path: string;
   additions: number;
