@@ -191,6 +191,20 @@ With auto-merge on, Mergecrew merges its own pull requests once they're approved
 
 It merges at most one pull request per project per pass. If the pull request changed since Mergecrew looked, or GitHub says it can't be merged (for example a required review or check is missing), it's left alone and tried again on the next pass. Your branch protection rules still apply. To have each pull request tested against the latest base branch before it merges, turn on "Require branches to be up to date before merging" in branch protection. Every merge shows on the change's timeline as **Merged by mergecrew**.
 
+**Pull requests that fall behind.** When another pull request merges first and touches the same lines, a Mergecrew pull request conflicts with the base branch: GitHub runs no checks on it, so it would never merge. On the same pass, Mergecrew starts a short **branch update** run for it (at most one per pass, one at a time per pull request):
+
+- The runner checks out the pull request's branch and merges the base branch into it. It never rebases or force-pushes.
+- A Coder resolves the conflicts with both sides in view. Values the tests pin (snapshots, hashes, counts) are re-recorded from a real test run of the combined code, never copied from one side. It runs the tests and typecheck and commits. If the merge was clean, it just runs the checks.
+- The branch is pushed only when the merge is finished and the checks passed. The new head then goes through the same reviewers as a normal round, looking only at what the update changed. Auto-merge merges it once they approve and CI is green; an approval of the old head doesn't count.
+- If the Coder can't resolve it (`PLAN_GAP`) or the reviewers don't approve, or after 3 failed attempts on the same head, Mergecrew stops and posts on the pull request's issue with the needs-owner label. The pull request is left as it was.
+
+It only updates its own approved pull requests from finished runs, and never a branch a person pushed to. Branch update runs count toward the spend limit and stop while runs are paused, like any run. They show on the Live page and the changeset's timeline. To also update pull requests that are merely behind a base your branch protection requires them to be up to date with, set this in `mergecrew.yaml` (`off` turns branch updates off):
+
+```yaml
+autoMerge:
+  updateBranches: behind # conflicting (default) | behind | off
+```
+
 **Why Mergecrew merges instead of a workflow.** A pull request merged by a GitHub Actions workflow with its `GITHUB_TOKEN` doesn't start any workflows, so CI and deploys on the base branch don't run, and `Closes #n` doesn't close the issue. Mergecrew merges with its GitHub App, which you already installed with permission to write contents and pull requests, so the merge behaves like a person's: your workflows run and linked issues close. You don't need to add any secrets.
 
 ## Rollback

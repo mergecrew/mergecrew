@@ -283,7 +283,10 @@ export function applyEvent(prev: LaneState, e: LiveEvent): LaneState {
       };
     }
     case 'CHANGESET_OPENED':
+    case 'BRANCH_UPDATE_STARTED':
       return e.p.prUrl ? { ...lane, pr: { url: e.p.prUrl, number: e.p.prNumber ?? null } } : lane;
+    case 'BRANCH_UPDATE_PUSHED':
+      return lane.active ? { ...lane, activity: 'pushed the updated branch' } : lane;
     default:
       return lane;
   }

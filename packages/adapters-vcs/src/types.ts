@@ -180,6 +180,14 @@ export interface PullRequestSnapshot {
   changedFiles: number;
   /** Null when CI could not be read (e.g. the App has no checks permission). */
   ci: CiSummary | null;
+  /**
+   * Whether the PR merges cleanly into its base: `conflicting` when it
+   * doesn't, `unknown` while GitHub is still working it out. Optional:
+   * providers and fixtures that don't read it leave it out.
+   */
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown' | null;
+  /** Author email of the head commit, when the provider read it. */
+  headAuthorEmail?: string | null;
 }
 
 export interface PullRequestCommit {

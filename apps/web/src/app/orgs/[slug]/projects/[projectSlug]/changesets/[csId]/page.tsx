@@ -220,6 +220,7 @@ const EVENT_ICONS: Record<string, { Icon: ComponentType<{ className?: string }>;
   ready_for_review: { Icon: Eye, tone: 'text-accent' },
   deployed: { Icon: Server, tone: 'text-ink-2' },
   loop_exhausted: { Icon: TriangleAlert, tone: 'text-energy-deep' },
+  branch_update: { Icon: GitMerge, tone: 'text-accent' },
   step_failed: { Icon: TriangleAlert, tone: 'text-energy-deep' },
   merged: { Icon: GitMerge, tone: 'text-positive-deep' },
   closed: { Icon: CircleX, tone: 'text-ink-2' },

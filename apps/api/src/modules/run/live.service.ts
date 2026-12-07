@@ -48,6 +48,9 @@ export const LIVE_EVENT_TYPES = new Set<string>([
   'CHANGESET_OPENED',
   'CHANGESET_DEV_DEPLOYED',
   'GATE_REACHED',
+  'BRANCH_UPDATE_STARTED',
+  'BRANCH_UPDATE_PUSHED',
+  'BRANCH_UPDATE_GAVE_UP',
 ]);
 
 /**
@@ -126,7 +129,7 @@ export function toLiveEvent(e: EventLike): LiveEvent | null {
   if (typeof payload.prNumber === 'number') p.prNumber = payload.prNumber;
   const prUrl = str(payload.prUrl, 300);
   if (prUrl && /^https:\/\//.test(prUrl)) p.prUrl = prUrl;
-  if (/FAILED|PAUSED|SKIPPED|CANCELLED|EXHAUSTED/.test(type)) {
+  if (/FAILED|PAUSED|SKIPPED|CANCELLED|EXHAUSTED|GAVE_UP/.test(type)) {
     const reason = str(payload.reason);
     if (reason) p.reason = reason;
   }

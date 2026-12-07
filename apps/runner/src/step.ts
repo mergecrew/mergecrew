@@ -29,6 +29,8 @@ import {
   isTrustedOrgId,
   issuesClosedByRun,
   backlogFileEdits,
+  branchUpdateOf,
+  branchUpdateResultOf,
   parsePackageJsonDiff,
   resolveAgentByRef,
   runDryRunOf,
@@ -46,6 +48,8 @@ import {
   type AgentDefinition,
   type AutoPromoteRule as AutoPromoteRuleType,
   type BlastRadiusLimits,
+  type BranchUpdateCheck,
+  type BranchUpdateRequest,
   type MergecrewConfig,
   type PackageJsonVersionChange,
   type StepOutcome,
@@ -82,7 +86,11 @@ import {
   runBranchName,
   type SkillExecutionContext,
 } from '@mergecrew/skills';
-import { gitDiffPatch, gitStageAllAndList } from '@mergecrew/adapters-vcs';
+import {
+  gitDiffPatch,
+  gitStageAllAndList,
+  gitStagedPathsDifferingFrom,
+} from '@mergecrew/adapters-vcs';
 import {
   branchHeadSha,
   checkDeployAllowed,
@@ -138,6 +146,15 @@ import {
   type ClaimedIntent,
 } from './intent-claim.js';
 import { NO_PLAN_MODE, noPlanCoderInput, withNoPlanNote } from './no-plan.js';
+import {
+  branchUpdateCoderInput,
+  branchUpdateDiffFor,
+  branchUpdateReviewerInput,
+  prepareBranchUpdateWorkspace,
+  pushBranchUpdate,
+  withBranchUpdateCoderNote,
+  withBranchUpdateReviewerNote,
+} from './branch-update.js';
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
 const ERROR_TRACKER_TOKEN_SECRET = 'ERROR_TRACKER_TOKEN';
 /**
@@ -329,6 +346,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     });
     return { kind: 'cancelled' };
   }
+
+  // A branch update run (branch-update.ts): it works on an open pull
+  // request of an earlier run instead of a task.
+  const branchUpdate = branchUpdateOf(runRow?.metadata);
 
   const started = await writeStep({
     status: 'running',
@@ -657,8 +678,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           fetchConnectedRepo,
           logger,
           // Agents never write on the default branch: the runner puts
-          // HEAD on its own `mergecrew/<run-id>` branch right away.
-          runBranch: runBranchName(runId),
+          // HEAD on its own `mergecrew/<run-id>` branch right away. A
+          // branch update works on the pull request's branch instead
+          // (prepareBranchUpdateWorkspace below).
+          runBranch: branchUpdate ? undefined : runBranchName(runId),
         });
   if (bootstrap.kind === 'failed') {
     if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
@@ -686,6 +709,56 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     return { kind: 'failed', reason: bootstrap.reason };
   }
 
+  // Branch update: put the workspace on the pull request's branch with
+  // the base merged in (once per run; later steps find it there). The
+  // merge runs on the supervisor's checkout, so a remote-agent runner
+  // can't do it. A run that can't start the update ends its step with
+  // the reason, and the orchestrator ends the run there.
+  let branchUpdateConflicts: string[] = [];
+  if (branchUpdate && !stubMode) {
+    const repo = await fetchConnectedRepo();
+    const prepared =
+      executor === 'agent'
+        ? ({
+            kind: 'failed',
+            reason: 'unsupported_runner',
+            message: 'branch updates need the built-in runner',
+          } as const)
+        : !vcs || !repo
+          ? ({
+              kind: 'failed',
+              reason: 'prepare_failed',
+              message: 'no connected repository or GitHub App',
+            } as const)
+          : await prepareBranchUpdateWorkspace({
+              workspacePath,
+              vcs,
+              repo: { ...repo, repoId: repo.repoId ?? undefined },
+              request: branchUpdate,
+              organizationId,
+              logger,
+            });
+    if (prepared.kind === 'failed') {
+      if (earlySandbox) await driver.stop(earlySandbox).catch(() => {});
+      logger.info(
+        { stepId, reason: prepared.reason, message: prepared.message },
+        'branch update: not started',
+      );
+      const output = {
+        branchUpdate: {
+          pushed: false,
+          reason: prepared.reason,
+          previousHeadSha: branchUpdate.previousHeadSha,
+          text: prepared.message.slice(0, 500),
+        },
+      };
+      await writeStep({ output: output as any });
+      stopHeartbeat();
+      return { kind: 'completed', output };
+    }
+    branchUpdateConflicts = prepared.conflicted;
+  }
+
   // Conditional agents (`runWhen`). Evaluated right before the agent
   // would start, against the run branch diffed with the base branch in
   // this run's workspace. No matching path: the step completes as
@@ -694,7 +767,15 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // agent runs.
   if (agentDef.runWhen) {
     const changed =
-      executor === 'agent' ? null : await changedPathsForRun({ organizationId, projectId, runId, workspacePath });
+      executor === 'agent'
+        ? null
+        : await changedPathsForRun({
+            organizationId,
+            projectId,
+            runId,
+            workspacePath,
+            branch: branchUpdate?.branch,
+          });
     const decision = evaluateRunWhen(agentDef.runWhen, changed);
     logger.info({ stepId, agentRef, run: decision.run, reason: decision.reason }, 'runWhen evaluated');
     if (!decision.run) {
@@ -1025,6 +1106,17 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   const egressAllowlist = (projectRow?.egressAllowlist as string[] | null | undefined) ?? null;
   const dryRun = runDryRunOf(runRow?.metadata) ?? projectRow?.dryRun ?? false;
 
+  // The staged paths a branch update's commit is answerable for: those
+  // that differ from the base (the PR's own changes and resolutions).
+  const branchUpdateOwnPaths = async (paths: string[]): Promise<string[]> => {
+    if (!branchUpdate) return paths;
+    const own = await gitStagedPathsDifferingFrom(workspacePath, branchUpdate.baseBranch).catch(
+      () => null,
+    );
+    if (!own) return paths;
+    const ownSet = new Set(own);
+    return paths.filter((p) => ownSet.has(p));
+  };
   const policy = new PolicyEngine({
     agentDoNotTouch: agentDef.do_not_touch,
     // Kinds limited to part of the repo (DocWriter: docs only).
@@ -1036,8 +1128,10 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     // built-in approval paths. See PATH_RULES in @mergecrew/domain.
     projectHardBlocked: [],
     // Commit gate on the real staged diff (safe-git), not on the paths
-    // the agent claims to be committing.
-    stagedPathsProvider: () => gitStageAllAndList(workspacePath),
+    // the agent claims to be committing. A branch update's merge commit
+    // also stages everything the base changed; only paths that differ
+    // from the base are the update's own.
+    stagedPathsProvider: async () => branchUpdateOwnPaths(await gitStageAllAndList(workspacePath)),
   });
 
   // Per-agent run budget enforcement (#351) and the budget profile's
@@ -1121,8 +1215,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
       // Applied inside `repo.git.commit` after staging, right before the
       // commit object is written: hard-blocked paths can never be
       // committed even if something raced the loop-level gate.
-      commitGuard: (paths: string[]) => {
-        const blocked = policy.hardBlockedPaths(paths);
+      commitGuard: async (paths: string[]) => {
+        const blocked = policy.hardBlockedPaths(await branchUpdateOwnPaths(paths));
         if (blocked.length > 0) {
           throw new ValidationError(`commit refused: hard-blocked paths staged: ${blocked.slice(0, 5).join(', ')}`);
         }
@@ -1227,30 +1321,46 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     };
   }
 
-  const initialInput = withRunInstruction(
-    await synthesizeAgentInput(
-      organizationId,
-      projectId,
-      runId,
-      agentRef,
-      agentDef,
-      cfg,
-      (intent) =>
-        // Issue-backed task: the orchestrator comments on the issue once.
-        announceIssueClaim({
-          intent,
+  const initialInput = branchUpdate
+    ? await synthesizeBranchUpdateInput({
+        organizationId,
+        projectId,
+        runId,
+        agentRef,
+        agentKind: agentDef.kind,
+        request: branchUpdate,
+        conflicted: branchUpdateConflicts,
+        workspacePath,
+      })
+    : withRunInstruction(
+        await synthesizeAgentInput(
           organizationId,
           projectId,
           runId,
-          workflowRunId,
-          stepId,
-          eventlog,
-          logger,
-        }),
-      { hasRunInstruction: !!runOpts.instruction },
-    ),
-    runOpts.instruction,
-  );
+          agentRef,
+          agentDef,
+          cfg,
+          (intent) =>
+            // Issue-backed task: the orchestrator comments on the issue once.
+            announceIssueClaim({
+              intent,
+              organizationId,
+              projectId,
+              runId,
+              workflowRunId,
+              stepId,
+              eventlog,
+              logger,
+            }),
+          { hasRunInstruction: !!runOpts.instruction },
+        ),
+        runOpts.instruction,
+      );
+  if (branchUpdate && agentDef.kind === CODER_AGENT_KIND) {
+    agentDef.systemPrompt = withBranchUpdateCoderNote(resolveSystemPrompt(agentDef));
+  } else if (branchUpdate && agentDef.kind === REVIEWER_AGENT_KIND) {
+    agentDef.systemPrompt = withBranchUpdateReviewerNote(resolveSystemPrompt(agentDef));
+  }
   // Discovery-mode planner (#492): swap the system prompt so the
   // planner explores instead of asking "what task?". Detected from the
   // input shape rather than re-querying the DB. The mutation is
@@ -1286,6 +1396,8 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
 
   // Offset for this dispatch's tool-call sequence numbers (see recordToolCall).
   let toolSeqBase: number | null = null;
+  // Build / test calls of a branch update's Coder, in order.
+  const branchUpdateChecks: BranchUpdateCheck[] = [];
   const outcome = await runAgentStep({
     organizationId,
     projectId,
@@ -1436,9 +1548,22 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         return true;
       });
       if (!logged) return;
+      // A branch update's checks decide whether the update is pushed.
+      if (branchUpdate && BUILD_TEST_SKILLS.has(call.skillName)) {
+        branchUpdateChecks.push({
+          skill: call.skillName,
+          failed: buildCallFailed(
+            call.skillName,
+            skillOutput<{ stdout?: string; stderr?: string; exitCode?: number }>(call.output),
+            call.isError,
+          ),
+        });
+      }
       // Materialize a Changeset row when an agent successfully commits.
-      // Subsequent commits on the same branch update the existing row.
-      if (call.skillName === 'repo.git.commit' && !call.isError) {
+      // Subsequent commits on the same branch update the existing row. A
+      // branch update's commits belong to the pull request's changeset,
+      // which already exists.
+      if (call.skillName === 'repo.git.commit' && !call.isError && !branchUpdate) {
         await ensureChangesetForCommit({
           organizationId,
           projectId,
@@ -1601,9 +1726,12 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
         const repo = await withTenant(organizationId, (tx) =>
           tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
         );
+        // A branch update reviews the pull request of an earlier run.
         const cs = await withTenant(organizationId, (tx) =>
           tx.changeset.findFirst({
-            where: { dailyRunId: runId, prNumber: { not: null } },
+            where: branchUpdate
+              ? { id: branchUpdate.changesetId, projectId, prNumber: { not: null } }
+              : { dailyRunId: runId, prNumber: { not: null } },
             orderBy: { updatedAt: 'desc' },
             select: { id: true, prNumber: true, prUrl: true, branch: true },
           }),
@@ -1657,7 +1785,13 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
                   changedPaths:
                     executor === 'agent'
                       ? null
-                      : await changedPathsForRun({ organizationId, projectId, runId, workspacePath }),
+                      : await changedPathsForRun({
+                          organizationId,
+                          projectId,
+                          runId,
+                          workspacePath,
+                          branch: branchUpdate?.branch,
+                        }),
                 })
               : { ready: false, pending: [] as string[] };
           if (verdict === 'approve' && !readiness.ready) {
@@ -2024,7 +2158,36 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
   // visible in the UI, but no remote side-effect fires. To ship it, turn
   // dry run off and run the task again. The dry-run flag on each
   // changeset is enough timeline signal — no extra event emit.
-  if (!dryRun && vcs && outcome.kind !== 'failed' && outcome.kind !== 'budget_exhausted') {
+  // Branch update: the Coder finished the merge (or stopped). Push when
+  // the gate allows it; record what happened either way, so the
+  // orchestrator sends the new head to the reviewers or ends the run.
+  if (branchUpdate && agentDef.kind === CODER_AGENT_KIND && outcome.kind === 'completed') {
+    await finishBranchUpdateCoder({
+      organizationId,
+      projectId,
+      runId,
+      workflowRunId,
+      stepId,
+      request: branchUpdate,
+      coderOutput: outcome.output,
+      checks: branchUpdateChecks,
+      conflicted: branchUpdateConflicts,
+      vcs,
+      repo: await fetchConnectedRepo(),
+      workspacePath,
+      eventlog,
+      logger,
+      writeOutput: (output) => writeStep({ output: output as any }),
+    });
+  }
+
+  if (
+    !branchUpdate &&
+    !dryRun &&
+    vcs &&
+    outcome.kind !== 'failed' &&
+    outcome.kind !== 'budget_exhausted'
+  ) {
     // When the lifecycle includes a Reviewer agent (#420, V2.al), the
     // runner opens the PR as draft and only flips to ready-for-review
     // after the reviewer agent approves. Detected by scanning the
@@ -2060,6 +2223,7 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
     (a) => (a as AgentDefinition).kind === SRE_AGENT_KIND,
   );
   if (
+    !branchUpdate &&
     !dryRun &&
     !hasSreInLifecycle &&
     deploy &&
@@ -3103,7 +3267,7 @@ async function recordBuildResult(opts: {
   if (!cs) return; // no active changeset yet (build ran before any commit)
 
   const counts = parseTestOutput(skillName, output?.stdout ?? '', output?.stderr ?? '');
-  const failed = isError || (output?.exitCode !== undefined && output.exitCode !== 0) || counts.failed > 0;
+  const failed = buildCallFailed(skillName, output, isError, counts);
   const merged = mergeIntoSummary(cs.testSummary as TestSummary | null, skillName, counts);
 
   const nextStatus = failed ? 'tests_failed' : cs.status === 'tests_failed' ? cs.status : 'testing';
@@ -3124,6 +3288,226 @@ async function recordBuildResult(opts: {
     type: failed ? 'CHANGESET_TESTS_FAILED' : 'CHANGESET_TESTS_PASSED',
     actor: { kind: 'system' },
     payload: { skillName, counts },
+  });
+}
+
+/** A build / test tool call failed: an error, a non-zero exit, or failed tests in its output. */
+function buildCallFailed(
+  skillName: string,
+  output: { stdout?: string; stderr?: string; exitCode?: number } | null,
+  isError: boolean,
+  counts = parseTestOutput(skillName, output?.stdout ?? '', output?.stderr ?? ''),
+): boolean {
+  return isError || (output?.exitCode !== undefined && output.exitCode !== 0) || counts.failed > 0;
+}
+
+/**
+ * After a branch update's Coder step: push the updated branch when the
+ * gate allows it (pushBranchUpdate), keep the changeset's risk score
+ * current, record the result on the step and, when pushed, emit
+ * BRANCH_UPDATE_PUSHED on the run and the changeset.
+ */
+async function finishBranchUpdateCoder(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  workflowRunId: string;
+  stepId: string;
+  request: BranchUpdateRequest;
+  coderOutput: unknown;
+  checks: BranchUpdateCheck[];
+  conflicted: string[];
+  vcs: VcsProvider | undefined;
+  repo: {
+    installationId: string;
+    repoId: string | null;
+    repoFullName: string;
+    defaultBranch: string;
+  } | null;
+  workspacePath: string;
+  eventlog: Eventlog;
+  logger: Logger;
+  writeOutput: (output: unknown) => Promise<unknown>;
+}): Promise<void> {
+  const { organizationId, projectId, runId, workflowRunId, stepId, request, vcs, repo, logger } =
+    opts;
+  if (!vcs || !repo) {
+    await opts.writeOutput({
+      branchUpdate: {
+        pushed: false,
+        reason: 'prepare_failed',
+        previousHeadSha: request.previousHeadSha,
+      },
+    });
+    return;
+  }
+  const repoRef = {
+    installationId: repo.installationId,
+    repoId: repo.repoId ?? undefined,
+    repoFullName: repo.repoFullName,
+    defaultBranch: repo.defaultBranch,
+  };
+  const limits = await loadBlastRadiusLimits(organizationId, projectId);
+  const result = await pushBranchUpdate({
+    workspacePath: opts.workspacePath,
+    request,
+    coderOutput: opts.coderOutput,
+    checks: opts.checks,
+    conflicted: opts.conflicted,
+    vcs,
+    repo: repoRef,
+    protectedBranches: [request.baseBranch, repo.defaultBranch],
+    limits,
+    stats: (branch, base) => getLocalBranchStats(opts.workspacePath, branch, base),
+    scan: async (branch, base) => {
+      const cs = await withTenant(organizationId, (tx) =>
+        tx.changeset.findFirst({ where: { id: request.changesetId }, select: { title: true } }),
+      );
+      return scanChangesetBeforePush({
+        workspacePath: opts.workspacePath,
+        branch,
+        baseBranch: base,
+        title: cs?.title ?? '',
+        body: '',
+      });
+    },
+    logger,
+  });
+  const { stats, ...recorded } = result;
+  await opts.writeOutput({
+    branchUpdate: {
+      ...recorded,
+      ...(recorded.text ? { text: recorded.text.slice(0, 8_000) } : {}),
+    },
+  });
+  logger.info(
+    { stepId, changesetId: request.changesetId, pushed: result.pushed, reason: result.reason },
+    result.pushed ? 'branch update: pushed' : 'branch update: not pushed',
+  );
+  if (!result.pushed) return;
+  if (stats) {
+    // The PR's diff against the new base: keep the risk score current.
+    const riskConfig = await loadRiskScoreConfig(organizationId, projectId);
+    const risk = computeRiskScore({ files: stats }, riskConfig.sensitivePaths);
+    await withTenant(organizationId, (tx) =>
+      tx.changeset.update({
+        where: { id: request.changesetId },
+        data: {
+          riskScore: risk.score,
+          riskScoreBreakdown: {
+            filesChanged: risk.filesChanged,
+            linesChanged: risk.linesChanged,
+            sensitiveHits: risk.sensitiveHits,
+          } as any,
+          updatedAt: new Date(),
+        },
+      }),
+    ).catch((err: unknown) =>
+      logger.warn(
+        { err: (err as Error)?.message ?? err },
+        'branch update: could not update the risk score',
+      ),
+    );
+  }
+  await opts.eventlog.emit({
+    organizationId,
+    projectId,
+    dailyRunId: runId,
+    workflowRunId,
+    agentStepId: stepId,
+    changesetId: request.changesetId,
+    type: 'BRANCH_UPDATE_PUSHED',
+    actor: { kind: 'system' },
+    payload: {
+      prNumber: request.prNumber,
+      prUrl: request.prUrl ?? null,
+      previousHeadSha: request.previousHeadSha,
+      headSha: result.headSha ?? null,
+      conflicted: result.conflicted ?? [],
+    },
+  });
+}
+
+/**
+ * Input for a step of a branch update run: the Coder gets the fixed
+ * update instruction (the files that conflict, the pull request it's
+ * for, the reviewer's feedback on a loop-back round); a reviewer gets
+ * only what the update changed since the approved head.
+ */
+async function synthesizeBranchUpdateInput(opts: {
+  organizationId: string;
+  projectId: string;
+  runId: string;
+  agentRef: string;
+  agentKind: string;
+  request: BranchUpdateRequest;
+  conflicted: string[];
+  workspacePath: string;
+}): Promise<unknown> {
+  const { organizationId, projectId, runId, agentRef, request } = opts;
+  const cs = await withTenant(organizationId, (tx) =>
+    tx.changeset.findFirst({
+      where: { id: request.changesetId, projectId },
+      select: { id: true, title: true, whyParagraph: true, branch: true },
+    }),
+  );
+  // The conflicted files as the first Coder round recorded them (the
+  // merge is concluded by then, so the workspace no longer shows them).
+  const coderSteps = await withTenant(organizationId, (tx) =>
+    tx.agentStep.findMany({
+      where: { workflowRun: { dailyRunId: runId }, agentKind: CODER_AGENT_KIND, status: STEP_DONE },
+      orderBy: { finishedAt: 'asc' },
+      select: { output: true },
+    }),
+  );
+  const recorded = coderSteps
+    .map((s) => branchUpdateResultOf(s.output)?.conflicted ?? [])
+    .find((c) => c.length > 0);
+  const conflicted = opts.conflicted.length > 0 ? opts.conflicted : (recorded ?? []);
+  if (opts.agentKind === REVIEWER_AGENT_KIND) {
+    return branchUpdateReviewerInput({
+      runId,
+      agentRef,
+      request,
+      changeset: {
+        id: request.changesetId,
+        title: cs?.title ?? `Pull request #${request.prNumber}`,
+        branch: cs?.branch ?? request.branch,
+      },
+      conflicted,
+      updateDiff: await branchUpdateDiffFor(opts.workspacePath, request),
+    });
+  }
+  const reviewerStep = await withTenant(organizationId, (tx) =>
+    tx.agentStep.findFirst({
+      where: {
+        workflowRun: { dailyRunId: runId },
+        agentKind: REVIEWER_AGENT_KIND,
+        status: STEP_DONE,
+      },
+      orderBy: { finishedAt: 'desc' },
+      select: { output: true },
+    }),
+  );
+  const review = reviewerStep?.output as {
+    verdict?: string;
+    reasoning?: string;
+    requestedChanges?: string[];
+  } | null;
+  const task = await runPickedUpTask(organizationId, projectId, request.sourceRunId).catch(
+    () => null,
+  );
+  return branchUpdateCoderInput({
+    runId,
+    agentRef,
+    request,
+    changeset: cs,
+    conflicted,
+    task: task ? { id: task.id, body: task.body } : null,
+    reviewerFeedback:
+      review?.verdict === 'request_changes'
+        ? { reasoning: review.reasoning ?? '', requestedChanges: review.requestedChanges ?? [] }
+        : null,
   });
 }
 

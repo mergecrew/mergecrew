@@ -7,9 +7,20 @@ import type {
   PullRequestFile,
   PullRequestSnapshot,
 } from '@mergecrew/adapters-vcs';
-import { autoMergeDecision, type AutoMergeInput } from '@mergecrew/domain';
+import {
+  autoMergeDecision,
+  branchUpdateModeOf,
+  type AutoMergeInput,
+  type BranchUpdateAttempt,
+  type BranchUpdateMode,
+} from '@mergecrew/domain';
 import type { EmitInput } from '@mergecrew/eventlog';
 import { appProviderForOrg } from './github-issue-client.js';
+import {
+  prismaBranchUpdateAttempts,
+  startBranchUpdates,
+  type StartBranchUpdate,
+} from './branch-update.js';
 
 /**
  * mergecrew merges its own pull requests (project setting
@@ -38,6 +49,8 @@ export interface AutoMergeTarget {
   repo: ConnectedRepoRef;
   threshold: number;
   sensitivePaths: string[];
+  /** mergecrew.yaml `autoMerge.updateBranches` (default: only conflicting PRs). */
+  updateBranches?: BranchUpdateMode;
 }
 
 export interface AutoMergeCandidate {
@@ -61,6 +74,11 @@ export interface AutoMergeCandidate {
 export interface AutoMergeStore {
   loadTarget(organizationId: string, projectId: string): Promise<AutoMergeTarget | null>;
   listCandidates(target: AutoMergeTarget, now: Date): Promise<AutoMergeCandidate[]>;
+  /** Earlier branch update runs per changeset (see branch-update.ts). */
+  listBranchUpdates?(
+    target: AutoMergeTarget,
+    changesetIds: string[],
+  ): Promise<Map<string, BranchUpdateAttempt[]>>;
 }
 
 /** The VCS calls a pass makes. `GitHubProvider` implements it. */
@@ -72,6 +90,8 @@ export interface AutoMergeVcs {
   ): Promise<Map<number, PullRequestSnapshot>>;
   getPullRequestFiles(repo: ConnectedRepoRef, prNumber: number): Promise<PullRequestFile[]>;
   mergePullRequest(repo: ConnectedRepoRef, prNumber: number, opts: MergeOpts): Promise<MergeResult>;
+  /** REST `mergeable_state` of one PR; only read in `behind` mode. */
+  getPullRequestMergeState?(repo: ConnectedRepoRef, prNumber: number): Promise<string | null>;
 }
 
 export interface AutoMergeDeps {
@@ -81,11 +101,18 @@ export interface AutoMergeDeps {
   /** Null when the GitHub App isn't configured on this server. */
   vcsFor?: (organizationId: string) => AutoMergeVcs | null;
   now?: Date;
+  /**
+   * Start a branch update run for a PR that conflicts with its base
+   * (Orchestrator.startBranchUpdate). Without it the pass only merges.
+   */
+  startBranchUpdate?: (req: StartBranchUpdate) => Promise<string | null>;
 }
 
 export interface AutoMergeResult {
   checked: number;
   merged: { changesetId: string; prNumber: number; sha: string } | null;
+  /** Branch update runs this pass started. */
+  updates?: Array<{ changesetId: string; prNumber: number; runId: string }>;
 }
 
 export const prismaAutoMergeStore: AutoMergeStore = {
@@ -121,6 +148,13 @@ export const prismaAutoMergeStore: AutoMergeStore = {
     const repo = project?.connectedRepo;
     if (!project || !repo || repo.disabledAt || repo.vcsProvider !== 'github') return null;
     const sensitive = Array.isArray(project.sensitivePaths) ? project.sensitivePaths : [];
+    const lifecycle = await withTenant(organizationId, (tx) =>
+      tx.lifecycle.findFirst({
+        where: { projectId },
+        orderBy: { version: 'desc' },
+        select: { parsed: true },
+      }),
+    );
     return {
       organizationId,
       projectId,
@@ -132,7 +166,12 @@ export const prismaAutoMergeStore: AutoMergeStore = {
       },
       threshold: project.autoMergeThreshold,
       sensitivePaths: sensitive.filter((p): p is string => typeof p === 'string' && p.length > 0),
+      updateBranches: branchUpdateModeOf(lifecycle?.parsed),
     };
+  },
+
+  async listBranchUpdates(target, changesetIds) {
+    return prismaBranchUpdateAttempts(target.organizationId, target.projectId, changesetIds);
   },
 
   async listCandidates(target, now) {
@@ -330,6 +369,32 @@ async function autoMergeProject(
         },
         'auto-merge: merge failed',
       );
+    }
+  }
+  // PRs that conflict with their base never get CI or a merge: update
+  // them (branch-update.ts). A PR merged in this pass is closed now.
+  if (deps.startBranchUpdate && store.listBranchUpdates) {
+    const listBranchUpdates = store.listBranchUpdates.bind(store);
+    const startBranchUpdate = deps.startBranchUpdate;
+    try {
+      out.updates = await startBranchUpdates({
+        organizationId,
+        projectId,
+        repo: target.repo,
+        mode: target.updateBranches ?? 'conflicting',
+        candidates: candidates.filter((c) => c.changesetId !== out.merged?.changesetId),
+        snapshots,
+        deps: {
+          logger: log,
+          listAttempts: (ids) => listBranchUpdates(target, ids),
+          mergeStateOf: vcs.getPullRequestMergeState
+            ? (n) => vcs.getPullRequestMergeState!(target.repo, n)
+            : undefined,
+          start: startBranchUpdate,
+        },
+      });
+    } catch (err) {
+      log.warn({ projectId, err: (err as Error)?.message ?? err }, 'branch update: pass failed');
     }
   }
   return out;

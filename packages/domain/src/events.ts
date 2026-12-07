@@ -144,6 +144,17 @@ export const TimelineEventType = z.enum([
   // the run's issue comment quotes it when the run ends, and the issue
   // goes back to the owner.
   'PLAN_GAP_REPORTED',
+  // Branch updates (branch-update.ts): an open mergecrew pull request
+  // conflicted with (or fell behind) its base, so a branch update run
+  // merges the base into it. On the update run and its changeset.
+  // STARTED { changesetId, prNumber, prUrl, branch, baseBranch,
+  // previousHeadSha, attempt, why }; PUSHED { prNumber, previousHeadSha,
+  // headSha, conflicted }; GAVE_UP { prNumber, reason, attempt,
+  // handedBack } (handedBack: mergecrew posted on the PR's issue and
+  // stops retrying this head).
+  'BRANCH_UPDATE_STARTED',
+  'BRANCH_UPDATE_PUSHED',
+  'BRANCH_UPDATE_GAVE_UP',
   // Roster graph profile (#516). STAGE_FAILED fires when a strict-policy
   // multi-agent stage has at least one failed member after fan-in — the
   // run stops advancing and the changeset surfaces to humans. Payload

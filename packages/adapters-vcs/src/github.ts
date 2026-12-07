@@ -422,6 +422,25 @@ export class GitHubProvider implements VcsProvider {
     return { sha: r.data.sha, merged: r.data.merged };
   }
 
+  /**
+   * GitHub's REST `mergeable_state` for one PR (`behind`, `dirty`,
+   * `clean`, `blocked`, `unstable`, `unknown`, ...), or null when the PR
+   * doesn't exist. `behind` shows only where branch protection requires
+   * branches to be up to date before merging.
+   */
+  async getPullRequestMergeState(repo: ConnectedRepoRef, prNumber: number): Promise<string | null> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) return null;
+    const kit = await this.kit(repo, PERMS.read);
+    const { owner, name } = parseRepo(repo.repoFullName);
+    try {
+      const r = await kit.pulls.get({ owner, repo: name, pull_number: prNumber });
+      return typeof r.data.mergeable_state === 'string' ? r.data.mergeable_state : null;
+    } catch (err: any) {
+      if (err?.status === 404) return null;
+      throw err;
+    }
+  }
+
   async revertPullRequest(
     repo: ConnectedRepoRef,
     prNumber: number,
@@ -852,12 +871,12 @@ const PERMS = {
 
 function prSnapshotFields(withChecks: boolean): string {
   const checks = withChecks
-    ? `commits(last: 1) { nodes { commit { oid checkSuites(first: 20) { nodes {
+    ? `commits(last: 1) { nodes { commit { oid author { email } checkSuites(first: 20) { nodes {
          workflowRun { workflow { name } }
          checkRuns(first: 30) { nodes { name status conclusion detailsUrl startedAt completedAt } }
        } } } } }`
-    : 'commits(last: 1) { nodes { commit { oid } } }';
-  return `number title url state isDraft createdAt mergedAt closedAt
+    : 'commits(last: 1) { nodes { commit { oid author { email } } } }';
+  return `number title url state isDraft createdAt mergedAt closedAt mergeable
     additions deletions changedFiles headRefName baseRefName ${checks}`;
 }
 
@@ -925,7 +944,18 @@ function toSnapshot(node: any, withChecks: boolean): PullRequestSnapshot {
     deletions: Number(node.deletions ?? 0),
     changedFiles: Number(node.changedFiles ?? 0),
     ci,
+    mergeable: mergeableOf(node.mergeable),
+    headAuthorEmail: typeof head?.author?.email === 'string' ? head.author.email : null,
   };
+}
+
+/** GraphQL `MergeableState` (MERGEABLE / CONFLICTING / UNKNOWN), lower-cased. */
+function mergeableOf(v: unknown): PullRequestSnapshot['mergeable'] {
+  const s = typeof v === 'string' ? v.toUpperCase() : '';
+  if (s === 'MERGEABLE') return 'mergeable';
+  if (s === 'CONFLICTING') return 'conflicting';
+  if (s === 'UNKNOWN') return 'unknown';
+  return null;
 }
 
 /** A snapshot's state as list views show it: an open draft is `draft`. */

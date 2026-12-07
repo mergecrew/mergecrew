@@ -298,7 +298,7 @@ function prLinks(input: StoryInput): StoryLink[] {
     });
   }
   for (const e of input.events ?? []) {
-    if (e.type !== 'CHANGESET_OPENED') continue;
+    if (e.type !== 'CHANGESET_OPENED' && e.type !== 'BRANCH_UPDATE_STARTED') continue;
     const p = (e.payload ?? {}) as { prUrl?: unknown; prNumber?: unknown };
     const href = safeVcsUrl(p.prUrl);
     if (!href || seen.has(href)) continue;
@@ -484,6 +484,8 @@ function outcomeOf(
     const reason = (gate.payload as { reason?: unknown } | undefined)?.reason;
     return `Waiting for approval${typeof reason === 'string' ? `: ${truncate(reason, 140)}` : '.'}`;
   }
+  const update = branchUpdateOutcome(events, review?.verdict ?? null);
+  if (update) return update;
   const exhausted = [...events].reverse().find((e) => e.type === 'REVIEW_LOOP_EXHAUSTED');
   const failedStep = steps.find((s) => s.failure);
   const prPart =
@@ -546,6 +548,45 @@ function outcomeOf(
   if (hasPlan && !steps.some((s) => s.kind === 'Coder'))
     return 'Finished with a plan; no code was changed.';
   return 'Finished without opening a pull request.';
+}
+
+/** Why a branch update stopped, in words (BRANCH_UPDATE_GAVE_UP `reason`). */
+const BRANCH_UPDATE_REASONS: Record<string, string> = {
+  plan_gap: 'the Coder could not resolve the conflicts without guessing',
+  checks_failed: 'the checks still failed on the merged code',
+  checks_not_run: 'the checks were not run on the merged code',
+  merge_incomplete: 'the merge was not finished',
+  nothing_to_push: 'there was nothing to push',
+  head_moved: 'someone pushed to the branch in the meantime',
+  blocked: 'the merged change hit a guardrail',
+  push_failed: 'the push was refused',
+  unsupported_runner: 'this runner can’t update branches',
+  prepare_failed: 'the branch could not be checked out and merged',
+  review_not_approved: 'the reviewers didn’t approve the merge',
+  step_failed: 'an agent step failed',
+};
+
+/** The outcome of a branch update run, or null for any other run. */
+function branchUpdateOutcome(events: StoryEvent[], verdict: string | null): string | null {
+  const started = events.find((e) => e.type === 'BRANCH_UPDATE_STARTED');
+  if (!started) return null;
+  const p = (started.payload ?? {}) as { prNumber?: unknown; baseBranch?: unknown };
+  const pr = typeof p.prNumber === 'number' ? `pull request #${p.prNumber}` : 'the pull request';
+  const base = typeof p.baseBranch === 'string' ? p.baseBranch : 'its base branch';
+  const gaveUp = [...events].reverse().find((e) => e.type === 'BRANCH_UPDATE_GAVE_UP');
+  const pushed = events.some((e) => e.type === 'BRANCH_UPDATE_PUSHED');
+  if (gaveUp) {
+    const g = (gaveUp.payload ?? {}) as { reason?: unknown; handedBack?: unknown };
+    const why = BRANCH_UPDATE_REASONS[String(g.reason)] ?? 'it gave up';
+    const back = g.handedBack === true ? ' The owner was asked to update it.' : '';
+    return `${pushed ? `Merged ${base} into ${pr}, but` : `Could not update ${pr} with ${base}:`} ${why}.${back}`;
+  }
+  if (pushed) {
+    return verdict === 'approved'
+      ? `Merged ${base} into ${pr} and the reviewer approved the update.`
+      : `Merged ${base} into ${pr}.`;
+  }
+  return null;
 }
 
 function lowerFirst(s: string): string {

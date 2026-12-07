@@ -49,6 +49,8 @@ export async function changedPathsForRun(opts: {
   projectId: string;
   runId: string;
   workspacePath: string;
+  /** The branch to diff (a branch update run's PR branch); else the run's changeset branch. */
+  branch?: string;
 }): Promise<string[] | null> {
   const { organizationId, projectId, runId, workspacePath } = opts;
   try {
@@ -56,14 +58,16 @@ export async function changedPathsForRun(opts: {
       tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
     );
     if (!repo) return null;
-    const cs = await withTenant(organizationId, (tx) =>
-      tx.changeset.findFirst({
-        where: { dailyRunId: runId },
-        orderBy: { updatedAt: 'desc' },
-        select: { branch: true },
-      }),
-    );
-    const branch = cs?.branch ?? runBranchName(runId);
+    const cs = opts.branch
+      ? null
+      : await withTenant(organizationId, (tx) =>
+          tx.changeset.findFirst({
+            where: { dailyRunId: runId },
+            orderBy: { updatedAt: 'desc' },
+            select: { branch: true },
+          }),
+        );
+    const branch = opts.branch ?? cs?.branch ?? runBranchName(runId);
     const stats = await gitDiffNumstat(workspacePath, effectiveBaseBranch(repo), branch);
     return stats.map((s) => s.path);
   } catch {
