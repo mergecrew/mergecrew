@@ -649,6 +649,31 @@ describe('issue dependencies', () => {
     expect(issueDependencies(body, REPO, 7)).toEqual([4, 12, 30]);
   });
 
+  it('reads only the sentence after "Depends on", not the rest of its line', () => {
+    expect(
+      issueDependencies(
+        'Part of the plan (epic #155). Depends on: nothing. Who: mergecrew.',
+        REPO,
+        249,
+      ),
+    ).toEqual([]);
+    expect(
+      issueDependencies(
+        'Epic #332. Depends on: #333 (HT-01); #129 (MW-03, closed). Who: #9.',
+        REPO,
+      ),
+    ).toEqual([129, 333]);
+    expect(
+      issueDependencies(
+        'Depends on: #216 (CB-04), #186 (FS-06), all closed. See #400. Depends on #12 too',
+        REPO,
+      ),
+    ).toEqual([12, 186, 216]);
+    expect(
+      issueDependencies('Depends on https://github.com/acme/widgets/issues/30. Not #31.', REPO),
+    ).toEqual([30]);
+  });
+
   it("ignores other repos' references, the issue itself, and bodies without the phrase", () => {
     expect(
       issueDependencies(

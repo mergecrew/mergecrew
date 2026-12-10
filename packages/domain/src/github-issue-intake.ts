@@ -295,10 +295,12 @@ function escapeRegExp(s: string): string {
 
 /**
  * Issues of `repoFullName` that an issue says it depends on: the `#12`
- * references and same-repo issue URLs on every line containing
- * "Depends on" (any case, markdown emphasis allowed). Other repos'
- * references, the issue itself and anything after the cap are ignored.
- * Sorted, unique.
+ * references and same-repo issue URLs after each "Depends on" (any case,
+ * markdown emphasis allowed), up to the end of that sentence or line.
+ * References earlier on the line or in a later sentence ("(epic #155).
+ * Depends on: nothing. Who: …") don't count. Other repos' references,
+ * the issue itself and anything after the cap are ignored. Sorted,
+ * unique.
  */
 export function issueDependencies(
   body: string | null | undefined,
@@ -311,12 +313,17 @@ export function issueDependencies(
     'gi',
   );
   for (const line of (body ?? '').split(/\r?\n/)) {
-    if (!/depends\s+on/i.test(line)) continue;
-    // Same-repo URLs first, then strip every URL so `other/repo#3` style
-    // links and other repos' URLs don't contribute bare numbers.
-    for (const m of line.matchAll(urlRe)) out.add(Number(m[1]));
-    const bare = line.replace(/https?:\/\/\S+/gi, ' ');
-    for (const m of bare.matchAll(/(^|[^\w/#])#(\d+)\b/g)) out.add(Number(m[2]));
+    for (const phrase of line.matchAll(/depends\s+on/gi)) {
+      // The list runs to the end of its sentence: a '.' before a space or the line end.
+      const rest = line.slice((phrase.index ?? 0) + phrase[0].length);
+      const end = rest.search(/\.(?=\s|$)/);
+      const part = end < 0 ? rest : rest.slice(0, end);
+      // Same-repo URLs first, then strip every URL so `other/repo#3` style
+      // links and other repos' URLs don't contribute bare numbers.
+      for (const m of part.matchAll(urlRe)) out.add(Number(m[1]));
+      const bare = part.replace(/https?:\/\/\S+/gi, ' ');
+      for (const m of bare.matchAll(/(^|[^\w/#])#(\d+)\b/g)) out.add(Number(m[2]));
+    }
   }
   return [...out]
     .filter((n) => Number.isSafeInteger(n) && n > 0 && n !== self)
@@ -342,12 +349,7 @@ export type IssueQueueVerdict =
   | {
       queue: false;
       reason:
-        | 'pull_request'
-        | 'closed'
-        | 'claimed'
-        | 'app_proposed'
-        | 'auto_queue_off'
-        | 'not_approved';
+        'pull_request' | 'closed' | 'claimed' | 'app_proposed' | 'auto_queue_off' | 'not_approved';
     }
   /** Approved, but an issue it depends on is still open. */
   | { queue: false; reason: 'waiting'; openDependencies: number[] };
