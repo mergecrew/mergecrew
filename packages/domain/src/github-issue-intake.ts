@@ -349,12 +349,7 @@ export type IssueQueueVerdict =
   | {
       queue: false;
       reason:
-        | 'pull_request'
-        | 'closed'
-        | 'claimed'
-        | 'app_proposed'
-        | 'auto_queue_off'
-        | 'not_approved';
+        'pull_request' | 'closed' | 'claimed' | 'app_proposed' | 'auto_queue_off' | 'not_approved';
     }
   /** Approved, but an issue it depends on is still open. */
   | { queue: false; reason: 'waiting'; openDependencies: number[] };

@@ -658,7 +658,10 @@ describe('issue dependencies', () => {
       ),
     ).toEqual([]);
     expect(
-      issueDependencies('Epic #332. Depends on: #333 (HT-01); #129 (MW-03, closed). Who: #9.', REPO),
+      issueDependencies(
+        'Epic #332. Depends on: #333 (HT-01); #129 (MW-03, closed). Who: #9.',
+        REPO,
+      ),
     ).toEqual([129, 333]);
     expect(
       issueDependencies(
