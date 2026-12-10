@@ -19,7 +19,11 @@ export interface AutoMergeProject {
   projectId: string;
 }
 
-/** Projects with `autoMergePullRequests` on, not deleted, archived or paused, on an enabled GitHub repo. */
+/**
+ * Projects with `autoMergePullRequests` on, not deleted or archived, on an
+ * enabled GitHub repo. Paused projects are included: a merge makes no model
+ * calls, and the orchestrator starts no branch update runs for them.
+ */
 export async function listAutoMergeProjects(): Promise<AutoMergeProject[]> {
   const rows = await withSystem((tx) =>
     tx.project.findMany({
@@ -27,8 +31,7 @@ export async function listAutoMergeProjects(): Promise<AutoMergeProject[]> {
         autoMergePullRequests: true,
         deletedAt: null,
         archivedAt: null,
-        runsPausedAt: null,
-        organization: { deletedAt: null, runsPausedAt: null },
+        organization: { deletedAt: null },
         connectedRepo: { is: { vcsProvider: 'github', disabledAt: null } },
       },
       select: { organizationId: true, id: true },

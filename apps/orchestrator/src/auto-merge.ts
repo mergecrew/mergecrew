@@ -56,6 +56,12 @@ export interface AutoMergeTarget {
    * that conflict, or whose CI failed while behind their base).
    */
   updateBranches?: BranchUpdateMode;
+  /**
+   * The project or its organization has runs paused (e.g. a spend
+   * checkpoint). Merging costs no model calls, so approved PRs still
+   * merge; branch updates start runs, so they wait for the resume.
+   */
+  paused?: boolean;
 }
 
 export interface AutoMergeCandidate {
@@ -137,10 +143,11 @@ export const prismaAutoMergeStore: AutoMergeStore = {
           autoMergePullRequests: true,
           deletedAt: null,
           archivedAt: null,
-          runsPausedAt: null,
-          organization: { deletedAt: null, runsPausedAt: null },
+          organization: { deletedAt: null },
         },
         select: {
+          runsPausedAt: true,
+          organization: { select: { runsPausedAt: true } },
           autoMergeThreshold: true,
           sensitivePaths: true,
           connectedRepo: {
@@ -179,6 +186,7 @@ export const prismaAutoMergeStore: AutoMergeStore = {
       threshold: project.autoMergeThreshold,
       sensitivePaths: sensitive.filter((p): p is string => typeof p === 'string' && p.length > 0),
       updateBranches: branchUpdateModeOf(lifecycle?.parsed),
+      paused: project.runsPausedAt != null || project.organization.runsPausedAt != null,
     };
   },
 
@@ -385,8 +393,9 @@ async function autoMergeProject(
   }
   // PRs that conflict with their base never get CI or a merge, and PRs
   // whose CI failed after their base moved stay red: update them
-  // (branch-update.ts). A PR merged in this pass is closed now.
-  if (deps.startBranchUpdate && store.listBranchUpdates) {
+  // (branch-update.ts). A PR merged in this pass is closed now. An
+  // update is a run, so none starts while runs are paused.
+  if (deps.startBranchUpdate && store.listBranchUpdates && !target.paused) {
     const listBranchUpdates = store.listBranchUpdates.bind(store);
     const startBranchUpdate = deps.startBranchUpdate;
     try {
