@@ -340,6 +340,16 @@ describe('runAutoMergeJob: branch updates', () => {
     ]);
   });
 
+  it('while runs are paused, still merges approved PRs but starts no update run', async () => {
+    const paused = { ...target, paused: true };
+    const gh = fakeVcs({ snapshots: [conflicting(5), snapshot(6)] });
+    const d = withStarts(updateStore([candidate(5), candidate(6)], {}, paused), gh.vcs);
+    const r = await runAutoMergeJob(JOB, d.deps);
+    expect(gh.merges.map((m) => m.prNumber)).toEqual([6]);
+    expect(d.started).toEqual([]);
+    expect(r?.updates).toBeUndefined();
+  });
+
   it('never updates unfinished work held for a later run to continue', async () => {
     const gh = fakeVcs({ snapshots: [conflicting(5)] });
     const d = withStarts(
