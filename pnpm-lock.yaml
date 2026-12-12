@@ -148,8 +148,8 @@ importers:
         specifier: ^8.0.1
         version: 8.0.1
       ioredis:
-        specifier: ^5.4.1
-        version: 5.10.1(supports-color@10.2.2)
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@10.2.2)
       otplib:
         specifier: ^12.0.1
         version: 12.0.1
@@ -333,8 +333,8 @@ importers:
         specifier: ^5.77.1
         version: 5.77.1(supports-color@10.2.2)
       ioredis:
-        specifier: ^5.4.1
-        version: 5.10.1(supports-color@10.2.2)
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@10.2.2)
       pino:
         specifier: ^10.3.1
         version: 10.3.1
@@ -412,8 +412,8 @@ importers:
         specifier: ^5.77.1
         version: 5.77.1(supports-color@10.2.2)
       ioredis:
-        specifier: ^5.4.1
-        version: 5.10.1(supports-color@10.2.2)
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@10.2.2)
       pino:
         specifier: ^10.3.1
         version: 10.3.1
@@ -600,8 +600,8 @@ importers:
         specifier: ^5.10.7
         version: 5.10.7
       ioredis:
-        specifier: ^5.4.1
-        version: 5.10.1(supports-color@10.2.2)
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@10.2.2)
       pino:
         specifier: ^10.3.1
         version: 10.3.1
@@ -852,8 +852,8 @@ importers:
         specifier: ^5.77.1
         version: 5.77.1(supports-color@10.2.2)
       ioredis:
-        specifier: ^5.4.1
-        version: 5.10.1(supports-color@10.2.2)
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@10.2.2)
     devDependencies:
       typescript:
         specifier: ^5.6.2
@@ -1977,6 +1977,9 @@ packages:
 
   '@ioredis/commands@1.5.1':
     resolution: {integrity: sha512-JH8ZL/ywcJyR9MmJ5BNqZllXNZQqQbnVZOqpPQqE1vHiFgAw4NHbvE0FOduNU8IX9babitBT46571OnPTT0Zcw==}
+
+  '@ioredis/commands@2.4.0':
+    resolution: {integrity: sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -4576,6 +4579,10 @@ packages:
   ioredis@5.10.1:
     resolution: {integrity: sha512-HuEDBTI70aYdx1v6U97SbNx9F1+svQKBDo30o0b9fw055LMepzpOOd0Ccg9Q6tbqmBSJaMuY0fB7yw9/vjBYCA==}
     engines: {node: '>=12.22.0'}
+
+  ioredis@6.1.0:
+    resolution: {integrity: sha512-0ooWUoxEiWEcCA0FFBsmCnYHnjiFgWPQwA144NxpQzLIVkW20JUjAoKtMg+7spFn+6OAI68XwpcLcGKW5xe4UA==}
+    engines: {node: '>=20.0.0'}
 
   ip-address@10.7.7:
     resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
@@ -8152,6 +8159,8 @@ snapshots:
 
   '@ioredis/commands@1.5.1': {}
 
+  '@ioredis/commands@2.4.0': {}
+
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
   '@istanbuljs/load-nyc-config@1.1.0':
@@ -11134,6 +11143,16 @@ snapshots:
       lodash.isarguments: 3.1.0
       redis-errors: 1.2.0
       redis-parser: 3.0.0
+      standard-as-callback: 2.1.0
+    transitivePeerDependencies:
+      - supports-color
+
+  ioredis@6.1.0(supports-color@10.2.2):
+    dependencies:
+      '@ioredis/commands': 2.4.0
+      debug: 4.4.3(supports-color@10.2.2)
+      denque: 2.1.0
+      redis-errors: 1.2.0
       standard-as-callback: 2.1.0
     transitivePeerDependencies:
       - supports-color
