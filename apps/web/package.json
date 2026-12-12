@@ -16,7 +16,7 @@
     "clsx": "^2.1.1",
     "cron-parser": "^5.10.7",
     "driver.js": "^1.14.0",
-    "lucide-react": "^0.452.0",
+    "lucide-react": "^1.84.0",
     "next": "^16.4.6",
     "next-auth": "5.0.0-beta.32",
     "qrcode": "^1.5.4",
