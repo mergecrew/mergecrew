@@ -5,7 +5,7 @@
     "outDir": "dist",
     "tsBuildInfoFile": "./dist/.tsbuildinfo",
     "module": "CommonJS",
-    "moduleResolution": "Node",
+    "moduleResolution": "Bundler",
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
     "target": "ES2022",
