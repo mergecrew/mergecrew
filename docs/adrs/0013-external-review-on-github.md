@@ -2,6 +2,8 @@
 
 **Status:** Proposed — 2026-12-16. Tracking: #1108.
 
+**Scope:** one run per project at a time, as today. Parallel runs ([ADR-0014](0014-parallel-runs-scheduler-and-groomer.md)) are deferred until this loop runs without failures.
+
 ## Context
 
 **Today's review loop.** In the `careful` graph profile (`CAREFUL_GRAPH` in `packages/domain/src/graph-profile.ts`) a run chains Planner → Coder → Reviewer. The Reviewer's verdict routes the chain: `approve` ends it, anything else goes back to the Coder. The orchestrator does this routing between steps (`dispatchGraphNext` in `apps/orchestrator/src/orchestrator.ts`), from the project's graph profile and each step's stored output. LangGraph only runs inside a single agent step (`packages/agent-runtime/src/loop.ts`). The loop relies on:
@@ -197,7 +199,7 @@ A `request_changes` verdict takes the existing reviewer → coder edge in the sa
 
 **Bad.**
 
-- With one run per project, the project's queue waits while a review round runs: a few minutes per round with the Action, and at most `waitMinutes`. That is like a slow Reviewer step, but it isn't free. With several runs in parallel ([ADR-0014](0014-parallel-runs-scheduler-and-groomer.md)), the waiting run holds one slot and the others keep working.
+- With one run per project, the project's queue waits while a review round runs: a few minutes per round with the Action, and at most `waitMinutes`. That is like a slow Reviewer step, but it isn't free. We accept that for now. Parallel runs, where a waiting run holds one slot and the others keep working, are planned in [ADR-0014](0014-parallel-runs-scheduler-and-groomer.md), deferred until this loop is solid.
 - The repo's owner has to set things up outside Mergecrew:
   - install the Claude GitHub App;
   - save `CLAUDE_CODE_OAUTH_TOKEN` as a secret;

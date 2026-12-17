@@ -40,4 +40,4 @@ Keep each ADR short — one page is the goal, two is the limit. If you need more
 | 0011 | [Sandbox containers through a restricted Docker API proxy](0011-docker-api-proxy.md)                           | Accepted |
 | 0012 | [Sandbox create requests checked by a policy proxy](0012-docker-policy-proxy.md)                               | Accepted |
 | 0013 | [A review posted on GitHub drives the review loop](0013-external-review-on-github.md)                          | Proposed |
-| 0014 | [Parallel runs, a conflict-aware scheduler and a backlog groomer](0014-parallel-runs-scheduler-and-groomer.md) | Proposed |
+| 0014 | [Parallel runs, a conflict-aware scheduler and a backlog groomer](0014-parallel-runs-scheduler-and-groomer.md) | Deferred |

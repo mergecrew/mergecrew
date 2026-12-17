@@ -1,6 +1,8 @@
 # ADR-0014: Parallel runs per project, a conflict-aware scheduler and a backlog groomer
 
-**Status:** Proposed — 2026-12-16.
+**Status:** Deferred — 2026-12-16. Tracking: #1088.
+
+> **Deferred until the GitHub review loop ([ADR-0013](0013-external-review-on-github.md)) is solid.** That loop is built and proven first, with one run per project at a time, until it runs without failures. Nothing in this ADR is built before then. When it is, this plan is reviewed again against what that work taught us, and only then moves to Proposed.
 
 ## Context
 
