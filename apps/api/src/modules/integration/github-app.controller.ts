@@ -11,11 +11,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsString, MaxLength } from 'class-validator';
-import { roleAtLeast } from '@mergecrew/domain';
+import { MergecrewError, roleAtLeast } from '@mergecrew/domain';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { PrismaService } from '../../common/prisma.service.js';
 import { RequireRole, RoleGuard } from '../../common/role.guard.js';
+import { githubAppSetup, manualRepoAllowed } from './github-app-setup.js';
 import {
+  expiredInstallState,
   signInstallGrant,
   signInstallState,
   verifyInstallState,
@@ -40,7 +42,9 @@ import { GitHubInstallationService } from './github-installation.service.js';
  *   1. GET /v1/integrations/github/install?org=<slug>&project=<slug>&from=wizard|settings
  *      Authenticated. The caller must be an operator+ member of `org`.
  *      Mints a signed `state` {userId, orgId, orgSlug, projectSlug, from}
- *      and redirects to GitHub's installation page.
+ *      and redirects to GitHub's installation page. 409
+ *      GITHUB_APP_NOT_CONFIGURED when this instance has no App of its own
+ *      (#873): never someone else's App.
  *
  *   2. GET /v1/integrations/github/install/callback?installation_id=N&state=…[&code=…]
  *      Public (GitHub redirects the browser here). `installation_id` is
@@ -68,6 +72,19 @@ export class GitHubAppController {
     private prisma: PrismaService,
   ) {}
 
+  /**
+   * What connecting a repo can use on this instance (#873): whether a
+   * GitHub App is configured (and which variables are still missing), and
+   * whether a repo may be typed in by hand. The wizard and the project's
+   * Repository settings show "Install GitHub App" only when it can work.
+   * Any signed-in user; it names environment variables, never values.
+   */
+  @Get('status')
+  status() {
+    if (!this.tenant.user()) throw new UnauthorizedException();
+    return { app: githubAppSetup(), manualRepos: manualRepoAllowed() };
+  }
+
   @Get('install')
   @UseGuards(RoleGuard)
   @Redirect()
@@ -93,7 +110,16 @@ export class GitHubAppController {
     if (!orgRow || !membership || !roleAtLeast(membership.role, 'operator')) {
       throw new ForbiddenException('not allowed to install the GitHub App for this organization');
     }
-    const slug = process.env.GITHUB_APP_SLUG ?? 'mergecrew';
+    const app = githubAppSetup();
+    if (!app.configured) {
+      throw new MergecrewError(
+        'GITHUB_APP_NOT_CONFIGURED',
+        `No GitHub App is configured on this server. Set ${app.missing.join(', ')} on the API and restart it.`,
+        { missing: app.missing },
+        409,
+      );
+    }
+    const slug = process.env.GITHUB_APP_SLUG!.trim();
     const state = signInstallState({
       userId: u.userId,
       orgId: orgRow.id,
@@ -121,6 +147,10 @@ export class GitHubAppController {
     }
     const claims = verifyInstallState(state);
     if (!claims) {
+      // An install link we signed that only ran out still says where the
+      // user started, so the error shows there.
+      const expired = expiredInstallState(state);
+      if (expired) return errorRedirect(webBase, expired, 'bad_state');
       return { url: `${webBase}/?github_install_error=bad_state`, statusCode: 302 };
     }
     // Once pinned in the signed state, the installation id can't change.

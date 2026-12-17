@@ -85,7 +85,12 @@ function sign<T extends object>(kind: Kind, claims: T, ttlMs: number, now = Date
   return `${payload}.${sig}`;
 }
 
-function verify(kind: Kind, token: string, now = Date.now()): Record<string, unknown> | null {
+function verify(
+  kind: Kind,
+  token: string,
+  now = Date.now(),
+  opts: { allowExpired?: boolean } = {},
+): Record<string, unknown> | null {
   if (typeof token !== 'string' || token.length > 4096) return null;
   const dot = token.indexOf('.');
   if (dot <= 0 || dot !== token.lastIndexOf('.')) return null;
@@ -110,7 +115,8 @@ function verify(kind: Kind, token: string, now = Date.now()): Record<string, unk
   if (!parsed || typeof parsed !== 'object') return null;
   const obj = parsed as Record<string, unknown>;
   if (obj.v !== VERSION[kind]) return null;
-  if (typeof obj.exp !== 'number' || !Number.isFinite(obj.exp) || obj.exp < now) return null;
+  if (typeof obj.exp !== 'number' || !Number.isFinite(obj.exp)) return null;
+  if (obj.exp < now && !opts.allowExpired) return null;
   return obj;
 }
 
@@ -134,7 +140,21 @@ export function signInstallState(claims: InstallStateClaims, now?: number): stri
 }
 
 export function verifyInstallState(token: string, now?: number): InstallStateClaims | null {
-  const obj = verify('state', token, now);
+  return stateClaims(verify('state', token, now));
+}
+
+/**
+ * The claims of a state we signed that has expired; null when it is
+ * still valid, forged or malformed. Only good for sending the user back
+ * to where the install started, never for completing one.
+ */
+export function expiredInstallState(token: string, now = Date.now()): InstallStateClaims | null {
+  const obj = verify('state', token, now, { allowExpired: true });
+  if (!obj || (obj.exp as number) >= now) return null;
+  return stateClaims(obj);
+}
+
+function stateClaims(obj: Record<string, unknown> | null): InstallStateClaims | null {
   if (!obj) return null;
   const base = baseClaims(obj);
   if (!base) return null;

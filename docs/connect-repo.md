@@ -73,11 +73,15 @@ WEB_BASE_URL=https://app.example.com
 
 ### Install the App and pick a repo
 
-1. In Mergecrew, open the project setup wizard's repo step, or **Project → Settings → Repository**, and click **Install GitHub App**. You need the operator role or higher in the org.
+1. In Mergecrew, open the project setup wizard's repo step, or **Project → Settings → Repository**, and click **Install GitHub App**. You need the operator role or higher in the org. The button only shows once the App's variables above are set on the API; until then the repo step lists the ones still missing. Mergecrew never falls back to another deployment's App.
 2. On GitHub, choose the account and the repositories to grant, then click **Install**.
 3. GitHub sends you back through the API. If you haven't authorized the App before, GitHub asks you to, once.
 4. Mergecrew checks that your GitHub user can administer the account the App was installed on, binds the installation to your org, and returns you to the page you started from.
 5. Pick the repository from the dropdown and click **Connect**.
+
+If your session expired on the way, sign in again and Mergecrew takes you back to the install.
+
+On a local [development setup](development.md) without an App you can type `owner/repo` and connect it by hand. Runs can't clone that repo or open pull requests, so it's only for trying the UI. It's refused outside development and when demo mode is on.
 
 An installation belongs to one Mergecrew org. Installing it from a second org fails with `installation_bound_to_other_org`; connect from the owning org or uninstall it there first.
 
@@ -89,16 +93,24 @@ Agents only treat issues and PRs as input when someone with write access to the 
 
 ### If the install doesn't finish
 
-| What you see                                               | Fix                                                                                  |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| You stay on GitHub's installation settings page            | Set the App's Setup URL to the API callback and install again                        |
-| `?github_install_error=oauth_not_configured`               | Set `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` on the API and restart it  |
-| "The redirect_uri is not associated with this application" | Add the API callback under the App's Callback URLs                                   |
-| `?github_install_error=bad_state`                          | The install link expired; click **Install GitHub App** again                         |
-| `?github_install_error=installation_not_accessible`        | Authorize with a GitHub account that can see that installation                       |
-| `?github_install_error=installation_admin_required`        | Install as an admin of that GitHub org, and give the App the Members read permission |
-| Repo dropdown is empty                                     | `GITHUB_APP_ID` or the private key is missing on the API                             |
-| 403 "installation is not connected to this organization"   | Run **Install GitHub App** again from this org                                       |
+When the install fails, Mergecrew sends you back to the page you started from (the wizard, the project's settings or the org's **Today** page) with `?github_install_error=<code>` in the address, and a banner says what happened.
+
+| What you see                                                    | Fix                                                                                                |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| No **Install GitHub App** button; the repo step lists variables | Register the App and set those variables on the API, then restart it                               |
+| `?github_install_error=app_not_configured`                      | Same: no App is configured on this server                                                          |
+| You stay on GitHub's installation settings page                 | Set the App's Setup URL to the API callback and install again                                      |
+| `?github_install_error=oauth_not_configured`                    | Set `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` on the API and restart it                |
+| "The redirect_uri is not associated with this application"      | Add the API callback under the App's Callback URLs                                                 |
+| `?github_install_error=bad_state`                               | The install link expired; click **Install GitHub App** again                                       |
+| `?github_install_error=bad_callback`                            | You installed from GitHub directly, or the link was changed; start from **Install GitHub App**     |
+| `?github_install_error=installation_not_accessible`             | Authorize with a GitHub account that can see that installation                                     |
+| `?github_install_error=installation_admin_required`             | Install as an admin of that GitHub org, and give the App the Members read permission               |
+| `?github_install_error=installation_bound_to_other_org`         | Connect from the Mergecrew org that owns the installation, or uninstall it there first             |
+| `?github_install_error=github_verify_failed`                    | GitHub didn't answer while Mergecrew checked the installation; try again                           |
+| `?github_install_error=upstream_<status>` or `confirm_<status>` | The API refused the step; check its logs. `confirm_403` means you need the operator role or higher |
+| Repo dropdown is empty                                          | `GITHUB_APP_ID` or the private key is missing on the API, or the installation has no repos         |
+| 403 "installation is not connected to this organization"        | Run **Install GitHub App** again from this org                                                     |
 
 More in [troubleshooting](troubleshooting.md).
 

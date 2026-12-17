@@ -1,4 +1,5 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { MergecrewError } from '@mergecrew/domain';
 import { GitHubAppController } from './github-app.controller';
 import {
   signInstallState,
@@ -103,6 +104,9 @@ describe('GitHubAppController', () => {
     process.env.GITHUB_APP_CLIENT_ID = 'Iv1.client';
     process.env.GITHUB_APP_CLIENT_SECRET = 'client-secret';
     process.env.GITHUB_APP_SLUG = 'mergecrew-test';
+    process.env.GITHUB_APP_ID = '123456';
+    process.env.GITHUB_APP_PRIVATE_KEY = 'test-key';
+    delete process.env.GITHUB_APP_PRIVATE_KEY_FILE;
     delete process.env.GITHUB_APP_INSTALL_REDIRECT_URI;
     delete process.env.MERGECREW_PUBLIC_API_BASE_URL;
   });
@@ -125,6 +129,74 @@ describe('GitHubAppController', () => {
       await expect(makeController({ role: 'viewer' }).install('acme')).rejects.toBeInstanceOf(ForbiddenException);
       await expect(makeController({ org: null }).install('nope')).rejects.toBeInstanceOf(ForbiddenException);
     });
+
+    it("never sends a self-host without its own App to someone else's App (#873)", async () => {
+      delete process.env.GITHUB_APP_SLUG;
+      delete process.env.GITHUB_APP_ID;
+      const err = await makeController()
+        .install('acme', 'shop', 'wizard')
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MergecrewError);
+      expect(err).toMatchObject({
+        code: 'GITHUB_APP_NOT_CONFIGURED',
+        httpStatus: 409,
+        details: { missing: ['GITHUB_APP_SLUG', 'GITHUB_APP_ID'] },
+      });
+      expect((err as Error).message).toMatch(/Set GITHUB_APP_SLUG, GITHUB_APP_ID on the API/);
+    });
+
+    it('refuses an App without the key that lists its repos', async () => {
+      delete process.env.GITHUB_APP_PRIVATE_KEY;
+      await expect(makeController().install('acme', 'shop')).rejects.toMatchObject({
+        code: 'GITHUB_APP_NOT_CONFIGURED',
+        details: { missing: ['GITHUB_APP_PRIVATE_KEY_FILE'] },
+      });
+    });
+  });
+
+  describe('status', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      process.env = { ...saved };
+    });
+
+    it('reports the App setup and whether repos may be typed in', () => {
+      process.env.NODE_ENV = 'development';
+      process.env.MERGECREW_DEV_AUTO_LOGIN = 'true';
+      delete process.env.MERGECREW_DEMO_MODE;
+      expect(makeController().status()).toEqual({
+        app: { configured: true, missing: [] },
+        manualRepos: true,
+      });
+      // The trial stack: no App, demo mode on.
+      for (const k of [
+        'GITHUB_APP_SLUG',
+        'GITHUB_APP_ID',
+        'GITHUB_APP_PRIVATE_KEY',
+        'GITHUB_APP_CLIENT_ID',
+        'GITHUB_APP_CLIENT_SECRET',
+      ]) {
+        delete process.env[k];
+      }
+      process.env.MERGECREW_DEMO_MODE = '1';
+      expect(makeController().status()).toEqual({
+        app: {
+          configured: false,
+          missing: [
+            'GITHUB_APP_SLUG',
+            'GITHUB_APP_ID',
+            'GITHUB_APP_PRIVATE_KEY_FILE',
+            'GITHUB_APP_CLIENT_ID',
+            'GITHUB_APP_CLIENT_SECRET',
+          ],
+        },
+        manualRepos: false,
+      });
+    });
+
+    it('needs a signed-in user', () => {
+      expect(() => makeController({ user: undefined }).status()).toThrow(UnauthorizedException);
+    });
   });
 
   describe('callback', () => {
@@ -139,9 +211,18 @@ describe('GitHubAppController', () => {
       expect((await c.callback('1', `${forged}.${sig}`)).url).toBe(`${WEB}/?github_install_error=bad_state`);
     });
 
-    it('rejects expired state', async () => {
+    it('sends an expired install link back to where the install started', async () => {
       const old = signInstallState(baseClaims, Date.now() - 16 * 60 * 1000);
-      expect((await makeController().callback('1', old)).url).toBe(`${WEB}/?github_install_error=bad_state`);
+      expect((await makeController().callback('1', old)).url).toBe(
+        `${WEB}/orgs/acme/projects/shop/settings?github_install_error=bad_state`,
+      );
+      const fromWizard = signInstallState(
+        { ...baseClaims, from: 'wizard' },
+        Date.now() - 16 * 60 * 1000,
+      );
+      expect((await makeController().callback('1', fromWizard)).url).toBe(
+        `${WEB}/orgs/acme/onboarding?github_install_error=bad_state`,
+      );
     });
 
     it('without a code, pins the installation and sends the user through GitHub OAuth', async () => {

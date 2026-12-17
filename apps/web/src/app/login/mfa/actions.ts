@@ -1,17 +1,20 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { signOut } from '@/auth';
 import { forwardedClientIpHeader, getPendingMfa } from '@/lib/session';
 import { loginCookieWrites, signOutCookieWrites } from '@/lib/login-cookies';
 import { applyCookieWrites, requestUsesSecureCookies } from '@/lib/server-cookies';
+import { LOGIN_NEXT_COOKIE, safeNextPath } from '@/lib/safe-next';
 
 const API_BASE = () => process.env.API_BASE_URL ?? 'http://localhost:4000';
 
 /**
  * Finish an MFA-gated sign-in: trade the pre-MFA token + a TOTP (or
  * recovery code) for a full session at /v1/me/mfa/challenge, then set
- * the session cookies. Works for both magic-link and OAuth sign-ins.
+ * the session cookies, and go to the `next` saved at sign-in (#873).
+ * Works for both magic-link and OAuth sign-ins.
  */
 export async function completeMfaSignIn(formData: FormData): Promise<void> {
   const code = String(formData.get('code') ?? '').trim();
@@ -44,10 +47,11 @@ export async function completeMfaSignIn(formData: FormData): Promise<void> {
         token: string;
         user: { id: string; email: string; name: string | null };
       };
+      const saved = (await cookies()).get(LOGIN_NEXT_COOKIE)?.value;
       await applyCookieWrites(
         loginCookieWrites({ token: j.token, user: j.user }, await requestUsesSecureCookies()),
       );
-      next = '/';
+      next = safeNextPath(saved) ?? '/';
     }
   } catch {
     next = '/login/mfa?error=failed';

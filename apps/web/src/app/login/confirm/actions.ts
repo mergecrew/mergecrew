@@ -1,9 +1,11 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { forwardedClientIpHeader } from '@/lib/session';
 import { loginCookieWrites, postLoginPath } from '@/lib/login-cookies';
 import { verifyMagicLink } from '@/lib/magic-link';
+import { LOGIN_NEXT_COOKIE } from '@/lib/safe-next';
 import { applyCookieWrites, requestUsesSecureCookies } from '@/lib/server-cookies';
 
 /**
@@ -17,6 +19,7 @@ export async function confirmMagicLink(formData: FormData): Promise<void> {
   if (!email || !token) redirect('/login?error=missing_token');
   const v = await verifyMagicLink(email, token, await forwardedClientIpHeader());
   if (!v.ok) redirect(`/login?error=${v.error}`);
+  const next = (await cookies()).get(LOGIN_NEXT_COOKIE)?.value;
   await applyCookieWrites(loginCookieWrites(v.result, await requestUsesSecureCookies()));
-  redirect(postLoginPath(v.result));
+  redirect(postLoginPath(v.result, next));
 }

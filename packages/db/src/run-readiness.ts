@@ -23,6 +23,16 @@ import {
  * from `@mergecrew/db/run-readiness`.
  */
 
+/**
+ * How recently a self-hosted runner must have checked in to count as
+ * online. A healthy runner calls the API at least every ~35 s while idle
+ * (the 30 s `/v1/runner-agent/poll` long-poll, plus a 5 s backoff after
+ * an error) and after every sandbox op while it works on a step. Every
+ * call bumps `lastSeenAt`. The longest op the API waits for is 15
+ * minutes, so a runner quiet for longer than that is offline.
+ */
+export const RUNNER_ONLINE_WINDOW_MS = 15 * 60_000;
+
 export interface LoadedRunReadinessOrgFacts {
   org: { runsPausedAt: Date | null; runsPauseReason: string | null };
   /**
@@ -32,7 +42,13 @@ export interface LoadedRunReadinessOrgFacts {
    * agree with the runner and orchestrator.
    */
   spendLimit: { reached: boolean; message?: string };
-  runner: { kind: string; checkedInAgents: number };
+  runner: {
+    kind: string;
+    /** Runners that checked in within `RUNNER_ONLINE_WINDOW_MS`. */
+    checkedInAgents: number;
+    /** The latest check-in of any runner, when none is online; else null. */
+    lastCheckInAt: Date | null;
+  };
   llm: {
     providers: Array<{
       id: string;
@@ -88,9 +104,24 @@ export async function loadRunReadinessOrgFacts(
     where: { organizationId },
     select: { kind: true },
   });
+  // Admin-enrolled runners only: a per-step token (GitHub Actions,
+  // Fargate) is retired with its step and says nothing about a runner.
+  const enrolled = { organizationId, revokedAt: null, boundStepId: null };
   const checkedInAgents = await tx.runnerAgent.count({
-    where: { organizationId, revokedAt: null, lastSeenAt: { not: null } },
+    where: {
+      ...enrolled,
+      lastSeenAt: { gte: new Date(now.getTime() - RUNNER_ONLINE_WINDOW_MS) },
+    },
   });
+  // None online: when did one last check in? ("runner offline since …")
+  const lastSeen =
+    checkedInAgents > 0
+      ? null
+      : await tx.runnerAgent.findFirst({
+          where: { ...enrolled, lastSeenAt: { not: null } },
+          orderBy: { lastSeenAt: 'desc' },
+          select: { lastSeenAt: true },
+        });
   const providers = await tx.llmProvider.findMany({
     where: { organizationId },
     select: {
@@ -110,7 +141,11 @@ export async function loadRunReadinessOrgFacts(
     spendLimit: spend.reached
       ? { reached: true, message: spendLimitReachedMessage(spend) }
       : { reached: false },
-    runner: { kind: profile?.kind ?? 'none', checkedInAgents },
+    runner: {
+      kind: profile?.kind ?? 'none',
+      checkedInAgents,
+      lastCheckInAt: lastSeen?.lastSeenAt ?? null,
+    },
     llm: {
       providers: providers.map((p) => ({
         id: p.id,

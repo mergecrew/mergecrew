@@ -4,6 +4,10 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { signIn } from '@/auth';
 import { isDevAutoLogin, SIGNED_OUT_COOKIE } from '@/lib/session';
+import { loginNextCookieWrite } from '@/lib/login-cookies';
+import { MAGIC_LINK_STATE_MAX_AGE_S } from '@/lib/auth-cookies';
+import { safeNextPath } from '@/lib/safe-next';
+import { applyCookieWrites, requestUsesSecureCookies } from '@/lib/server-cookies';
 import { Wordmark, Label, Arrow } from '@/components/ui';
 import { Mast } from '@/components/landing/mast';
 import { requestMagicLink } from './actions';
@@ -25,6 +29,16 @@ const ERROR_MESSAGES: Record<string, string> = {
 async function clearSignedOutCookie() {
   const c = await cookies();
   c.set(SIGNED_OUT_COOKIE, '', { path: '/', maxAge: 0 });
+}
+
+/**
+ * Before an OAuth redirect: remember `next` for the MFA challenge, which
+ * runs after the provider sends the user back (#873).
+ */
+async function rememberNext(next: string | null) {
+  await applyCookieWrites([
+    loginNextCookieWrite(next, await requestUsesSecureCookies(), MAGIC_LINK_STATE_MAX_AGE_S),
+  ]);
 }
 
 async function sendMagicLinkAction(formData: FormData) {
@@ -181,9 +195,16 @@ function OAuthRow({
   );
 }
 
-function MagicLinkForm({ errorMessage }: { errorMessage: string | null }) {
+function MagicLinkForm({
+  errorMessage,
+  next,
+}: {
+  errorMessage: string | null;
+  next: string | null;
+}) {
   return (
     <form action={sendMagicLinkAction} className="space-y-3">
+      {next && <input type="hidden" name="next" value={next} />}
       <label className="block">
         <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted">Email</span>
         <input
@@ -210,11 +231,11 @@ function MagicLinkForm({ errorMessage }: { errorMessage: string | null }) {
   );
 }
 
-function DemoCallout() {
+function DemoCallout({ next }: { next: string | null }) {
   const continueDemo = async () => {
     'use server';
     await clearSignedOutCookie();
-    redirect('/');
+    redirect(next ?? '/');
   };
   return (
     <form action={continueDemo} className="border-l-[3px] border-accent bg-accent-tint px-[18px] py-[16px]">
@@ -242,14 +263,16 @@ function DemoCallout() {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; sent?: string }>;
+  searchParams: Promise<{ error?: string; sent?: string; next?: string }>;
 }) {
   const c = await cookies();
   const manuallySignedOut = c.get(SIGNED_OUT_COOKIE)?.value === '1';
   const sp = await searchParams;
   const errorMessage = sp.error ? (ERROR_MESSAGES[sp.error] ?? 'Sign-in failed.') : null;
+  // Where to go after signing in (#873): only a same-origin path.
+  const next = safeNextPath(sp.next);
 
-  if (isDevAutoLogin() && !manuallySignedOut && !sp.error && !sp.sent) redirect('/');
+  if (isDevAutoLogin() && !manuallySignedOut && !sp.error && !sp.sent) redirect(next ?? '/');
 
   if (sp.sent) {
     return (
@@ -286,7 +309,7 @@ export default async function LoginPage({
             action={async () => {
               'use server';
               await clearSignedOutCookie();
-              redirect('/');
+              redirect(next ?? '/');
             }}
             className="mt-6"
           >
@@ -331,7 +354,8 @@ export default async function LoginPage({
                 action={async () => {
                   'use server';
                   await clearSignedOutCookie();
-                  await signIn('github', { redirectTo: '/' });
+                  await rememberNext(next);
+                  await signIn('github', { redirectTo: next ?? '/' });
                 }}
               />
               <OAuthRow
@@ -342,7 +366,8 @@ export default async function LoginPage({
                 action={async () => {
                   'use server';
                   await clearSignedOutCookie();
-                  await signIn('google', { redirectTo: '/' });
+                  await rememberNext(next);
+                  await signIn('google', { redirectTo: next ?? '/' });
                 }}
               />
             </div>
@@ -351,10 +376,10 @@ export default async function LoginPage({
               or
               <span className="h-px flex-1 bg-hair-2" />
             </div>
-            <MagicLinkForm errorMessage={errorMessage} />
+            <MagicLinkForm errorMessage={errorMessage} next={next} />
             {showDemoCallout && (
               <div className="mt-6">
-                <DemoCallout />
+                <DemoCallout next={next} />
               </div>
             )}
             <p className="mt-8 text-[12px] leading-[1.6] text-muted">

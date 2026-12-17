@@ -26,6 +26,8 @@ import { SlosForm } from './slos-form';
 import type { SloListResponse } from './slos-actions';
 import { LocalTime } from '@/components/local-time';
 import { DeleteDemoProjectButton } from '@/components/demo-project-buttons';
+import { GitHubInstallError } from '@/components/github-install-error';
+import { UNKNOWN_REPO_CONNECTION, type RepoConnectionStatus } from '@/lib/repo-connection';
 
 const NAV = [
   {
@@ -85,7 +87,13 @@ export default async function ProjectSettings({
   searchParams,
 }: {
   params: Promise<{ slug: string; projectSlug: string }>;
-  searchParams: Promise<{ installation_id?: string; from?: string; tab?: string; returnTo?: string }>;
+  searchParams: Promise<{
+    installation_id?: string;
+    from?: string;
+    tab?: string;
+    returnTo?: string;
+    github_install_error?: string;
+  }>;
 }) {
   const { slug, projectSlug } = await params;
   const sp = await searchParams;
@@ -191,6 +199,11 @@ export default async function ProjectSettings({
     typeof RunnerSummary
   >[0]['runner'];
 
+  // What connecting a repo can use on this instance (#873).
+  const repoConnection = await api<RepoConnectionStatus>('/v1/integrations/github/status', {
+    session,
+  }).catch(() => UNKNOWN_REPO_CONNECTION);
+
   let availableRepos: Array<{
     repoId: string;
     repoFullName: string;
@@ -270,6 +283,7 @@ export default async function ProjectSettings({
       />
 
       {returnTo && <ContinueSetupBanner href={returnTo} />}
+      <GitHubInstallError code={sp.github_install_error} />
 
       <SettingsLayout nav={NAV}>
         <Section
@@ -299,6 +313,7 @@ export default async function ProjectSettings({
             initial={project.connectedRepo ?? null}
             installedInstallationId={installedInstallationId}
             availableRepos={availableRepos}
+            connection={repoConnection}
           />
         </Section>
 

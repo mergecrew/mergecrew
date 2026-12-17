@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Tx } from '../src/client.js';
-import { loadRunReadinessFacts, loadRunReadinessOrgFacts } from '../src/run-readiness.js';
+import {
+  RUNNER_ONLINE_WINDOW_MS,
+  loadRunReadinessFacts,
+  loadRunReadinessOrgFacts,
+} from '../src/run-readiness.js';
 
 const ORG = '00000000-0000-4000-8000-0000000000a1';
 const PROJECT = '00000000-0000-4000-8000-0000000000b1';
@@ -11,6 +15,8 @@ function fakeTx(rows: {
   project?: Record<string, unknown> | null;
   profileKind?: string | null;
   agents?: number;
+  /** The latest `lastSeenAt` of any runner (returned when none is online). */
+  lastSeenAt?: Date | null;
   providers?: Array<Record<string, unknown>>;
   profiles?: Array<Record<string, unknown>>;
   /** Sum of `llm_invocations.usd_estimate` this month. */
@@ -39,7 +45,12 @@ function fakeTx(rows: {
         rows.profileKind ? { kind: rows.profileKind } : null,
       ),
     },
-    runnerAgent: { count: op('runnerAgent.count', () => rows.agents ?? 0) },
+    runnerAgent: {
+      count: op('runnerAgent.count', () => rows.agents ?? 0),
+      findFirst: op('runnerAgent.findFirst', () =>
+        rows.lastSeenAt ? { lastSeenAt: rows.lastSeenAt } : null,
+      ),
+    },
     llmProvider: { findMany: op('llmProvider.findMany', () => rows.providers ?? []) },
     llmProfile: { findMany: op('llmProfile.findMany', () => rows.profiles ?? []) },
     llmInvocation: {
@@ -77,10 +88,11 @@ describe('loadRunReadinessOrgFacts', () => {
       ],
       profiles: [{ preferenceOrder: ['p1/m1'] }],
     });
-    expect(await loadRunReadinessOrgFacts(tx, ORG)).toEqual({
+    const now = new Date('2026-12-16T12:00:00Z');
+    expect(await loadRunReadinessOrgFacts(tx, ORG, now)).toEqual({
       org: { runsPausedAt: pausedAt, runsPauseReason: 'incident' },
       spendLimit: { reached: false },
-      runner: { kind: 'agent', checkedInAgents: 2 },
+      runner: { kind: 'agent', checkedInAgents: 2, lastCheckInAt: null },
       llm: {
         providers: [
           {
@@ -101,12 +113,33 @@ describe('loadRunReadinessOrgFacts', () => {
         profiles: [{ preferenceOrder: ['p1/m1'] }],
       },
     });
-    // Only runners that are live and have checked in count.
+    // Only enrolled runners that aren't revoked and checked in within the
+    // last 15 minutes count.
     const count = calls.find(([n]) => n === 'runnerAgent.count')![1];
     expect(count.where).toEqual({
       organizationId: ORG,
       revokedAt: null,
-      lastSeenAt: { not: null },
+      boundStepId: null,
+      lastSeenAt: { gte: new Date('2026-12-16T11:45:00Z') },
+    });
+    expect(RUNNER_ONLINE_WINDOW_MS).toBe(15 * 60_000);
+    // Runners are online: no need to look up the last check-in.
+    expect(calls.some(([n]) => n === 'runnerAgent.findFirst')).toBe(false);
+  });
+
+  it('reports when a runner last checked in when none is online', async () => {
+    const seen = new Date('2026-12-15T08:03:00Z');
+    const { tx, calls } = fakeTx({ profileKind: 'agent', agents: 0, lastSeenAt: seen });
+    expect((await loadRunReadinessOrgFacts(tx, ORG))!.runner).toEqual({
+      kind: 'agent',
+      checkedInAgents: 0,
+      lastCheckInAt: seen,
+    });
+    const last = calls.find(([n]) => n === 'runnerAgent.findFirst')![1];
+    expect(last).toEqual({
+      where: { organizationId: ORG, revokedAt: null, boundStepId: null, lastSeenAt: { not: null } },
+      orderBy: { lastSeenAt: 'desc' },
+      select: { lastSeenAt: true },
     });
   });
 
@@ -114,6 +147,7 @@ describe('loadRunReadinessOrgFacts', () => {
     expect((await loadRunReadinessOrgFacts(fakeTx({}).tx, ORG))!.runner).toEqual({
       kind: 'none',
       checkedInAgents: 0,
+      lastCheckInAt: null,
     });
     expect(await loadRunReadinessOrgFacts(fakeTx({ org: null }).tx, ORG)).toBeNull();
   });

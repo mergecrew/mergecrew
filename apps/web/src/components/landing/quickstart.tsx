@@ -22,8 +22,9 @@ export function Quickstart() {
             the full multi-agent loop against a deterministic stub.
           </p>
           <p>
-            No LLM provider required to see the loop end-to-end. When you&apos;re ready, plug in
-            Anthropic, OpenAI, Bedrock, or local Ollama and flip{' '}
+            No LLM provider required to see the loop end-to-end. For real pull requests on your
+            repo, run a development setup or a self-hosted install with your own GitHub App, an LLM
+            provider (Anthropic, OpenAI, Bedrock, or local Ollama) and{' '}
             <code className="font-mono text-[14px] text-ink">MERGECREW_DEMO_MODE=0</code>.
           </p>
         </div>

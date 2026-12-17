@@ -8,6 +8,8 @@ const PROJECT = '00000000-0000-4000-8000-0000000000b1';
 function fakeWithTenant(rows: {
   runnerKind?: string;
   agents?: number;
+  /** When a runner last checked in (returned when none is online). */
+  lastSeenAt?: Date;
   llm?: boolean;
   project?: Partial<Record<string, unknown>> | null;
   /** The org's own monthly limit (null = the $100 default) and this month's spend. */
@@ -27,7 +29,10 @@ function fakeWithTenant(rows: {
     },
     llmInvocation: { aggregate: async () => ({ _sum: { usdEstimate: rows.monthToDateUsd ?? 0 } }) },
     runnerProfile: { findUnique: async () => (rows.runnerKind ? { kind: rows.runnerKind } : null) },
-    runnerAgent: { count: async () => rows.agents ?? 0 },
+    runnerAgent: {
+      count: async () => rows.agents ?? 0,
+      findFirst: async () => (rows.lastSeenAt ? { lastSeenAt: rows.lastSeenAt } : null),
+    },
     llmProvider: {
       findMany: async () =>
         rows.llm === false
@@ -92,6 +97,16 @@ describe('scheduledRunReadiness', () => {
     expect((await run({ runnerKind: 'agent', agents: 0 }))!.blockers.map((b) => b.code)).toEqual([
       'runner_not_checked_in',
     ]);
+  });
+
+  it('skips when the self-hosted runner is offline', async () => {
+    const r = await run({
+      runnerKind: 'agent',
+      agents: 0,
+      lastSeenAt: new Date('2026-12-15T08:03:00Z'),
+    });
+    expect(r!.blockers.map((b) => b.code)).toEqual(['runner_offline']);
+    expect(scheduleSkipLog(PROJECT, r).msg).toMatch(/runner offline since Dec 15, 08:03 UTC/);
   });
 
   it('skips when no LLM provider is configured, unless steps run the stub agent', async () => {

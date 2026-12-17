@@ -7,11 +7,19 @@ import { UserMenu } from '@/components/user-menu';
 import { InlineLlmStep } from '@/components/onboarding-inline-llm';
 import { CreateProjectForm } from '@/components/onboarding/create-project-form';
 import { SeedGoalCard } from '@/components/onboarding/seed-goal-card';
+import { RealWorkNotice } from '@/components/onboarding/real-work-notice';
+import { GitHubInstallError } from '@/components/github-install-error';
 import { WizardRow, type WizardRowStatus } from '@/components/onboarding/wizard-row';
 import { canReopenStep, wizardRowStates, wizardStepHref } from '@/lib/setup-nav';
 import { RunnerStep } from '@/components/onboarding/runner-step';
 import { publicApiBaseUrl } from '@/lib/public-url';
 import { sentence } from '@/lib/run-readiness';
+import {
+  UNKNOWN_REPO_CONNECTION,
+  realWorkNotice,
+  type RepoConnectionStatus,
+} from '@/lib/repo-connection';
+import { firstRunNotes } from '@/lib/first-run';
 import { RepoForm } from '../projects/[projectSlug]/settings/repo-form';
 import {
   DeployTargetForm,
@@ -60,9 +68,9 @@ const STEP_HELP: Record<StepKey, string> = {
   first_project:
     'A project is the unit a daily run targets. Each project has its own repo, deploy target, lifecycle, and changeset list.',
   connected_repo:
-    'Mergecrew opens its PRs here. Install the Mergecrew GitHub App on the repo, then pick it from the list.',
+    "Mergecrew opens its PRs here. Install this server's GitHub App on the repo, then pick it from the list.",
   deploy_target:
-    "Where merged PRs land. Most teams already have CI/CD wired up — paste the URL it deploys to and we're done. Need a different adapter (Vercel, Netlify, GitHub Actions dispatch, …)? Switch in project settings later.",
+    "Where merged PRs land. Most teams already have CI/CD wired up — paste the URL it deploys to and we're done. To have Mergecrew follow or start a GitHub Actions workflow instead, switch in project settings later; other adapters depend on what this instance allows.",
   promotion_strategy:
     'How does dev graduate to prod? Pick the shape that matches your existing pipeline. The cookbook has a worked example for each — link beside every option.',
 };
@@ -113,12 +121,19 @@ export default async function OnboardingPage({
       ? sp.installation_id
       : null;
   const session = await requireSession();
-  const [state, projects] = await Promise.all([
+  // Same switch as the top bar's DEMO MODE pill.
+  const demoMode = process.env.MERGECREW_DEMO_MODE === '1';
+  const [state, projects, repoConnection] = await Promise.all([
     api<OnboardingState>(`/v1/orgs/${slug}/onboarding`, { session }),
     api<{ items: ProjectListItem[] }>(`/v1/orgs/${slug}/projects`, { session }).catch(() => ({
       items: [] as ProjectListItem[],
     })),
+    // Whether this instance has a GitHub App, and whether a repo may be
+    // typed in by hand (#873).
+    safe(() => api<RepoConnectionStatus>('/v1/integrations/github/status', { session })),
   ]);
+  const repoStatus = repoConnection ?? UNKNOWN_REPO_CONNECTION;
+  const notice = realWorkNotice({ demoMode, status: repoStatus });
 
   const demoProject = projects.items.find((p) => p.demo) ?? null;
   // Edit the project the onboarding state evaluates (#872): with two or
@@ -162,6 +177,42 @@ export default async function OnboardingPage({
       ])
     : [null, null, null];
 
+  // What the first run will do, from the project's own settings (cap,
+  // agents, schedule), shown on the first-task card.
+  const firstRun =
+    state.complete && projectSlug
+      ? await Promise.all([
+          safe(() =>
+            api<{ budgetProfiles: Array<{ name: string; runUsd: number | null }> }>(
+              `/v1/orgs/${slug}/projects/${projectSlug}/runs/options`,
+              { session },
+            ),
+          ),
+          safe(() =>
+            api<{ name?: string | null; parsed?: { agents?: Record<string, unknown> } | null }>(
+              `/v1/orgs/${slug}/projects/${projectSlug}/lifecycle`,
+              { session },
+            ),
+          ),
+          safe(() =>
+            api<{ cron: string; timezone: string; enabled: boolean } | null>(
+              `/v1/orgs/${slug}/projects/${projectSlug}/schedule`,
+              { session },
+            ),
+          ),
+        ]).then(([options, lifecycle, schedule]) =>
+          firstRunNotes({
+            demoMode,
+            runCapUsd: options?.budgetProfiles.find((p) => p.name === 'default')?.runUsd ?? null,
+            agentCount: lifecycle?.parsed?.agents
+              ? Object.keys(lifecycle.parsed.agents).length
+              : null,
+            lifecycleName: lifecycle?.name ?? null,
+            schedule: schedule ?? null,
+          }),
+        )
+      : [];
+
   const connectedRepo = projectDetail?.connectedRepo ?? null;
   const deployTargets = deployTargetsRes?.items ?? [];
 
@@ -196,7 +247,7 @@ export default async function OnboardingPage({
 
   return (
     <div className="min-h-screen bg-bg text-ink">
-      <TopBar orgSlug={slug} userMenu={<UserMenu currentOrgSlug={slug} />} />
+      <TopBar orgSlug={slug} demoMode={demoMode} userMenu={<UserMenu currentOrgSlug={slug} />} />
       <main className="mx-auto max-w-[860px] px-4 py-5 sm:px-9 sm:py-9">
         <PageHead
           crumb={[{ label: slug, href: `/orgs/${slug}` }, { label: 'Onboarding' }]}
@@ -212,12 +263,17 @@ export default async function OnboardingPage({
           actions={<Label accent>{activeLabel}</Label>}
         />
 
+        <GitHubInstallError code={sp.github_install_error} />
+        {notice && <RealWorkNotice notice={notice} />}
+
         {state.complete && projectSlug && (
           <div className="mb-6">
             <SeedGoalCard
               orgSlug={slug}
               projectSlug={projectSlug}
               action={createSeedGoalAndRunAction}
+              notes={firstRun}
+              demoMode={demoMode}
             />
           </div>
         )}
@@ -302,6 +358,7 @@ export default async function OnboardingPage({
                       installedInstallationId={installedInstallationId}
                       availableRepos={availableRepos}
                       installFrom="wizard"
+                      connection={repoStatus}
                     />
                   ) : (
                     <BlockedBecauseNoProject />

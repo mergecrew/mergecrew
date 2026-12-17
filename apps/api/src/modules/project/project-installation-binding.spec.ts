@@ -195,6 +195,34 @@ describe('installation binding checks in ProjectService', () => {
     expect(dev.tables()).toContain('connectedRepo');
   });
 
+  it("refuses the 'manual' placeholder in demo mode, even in dev mode", async () => {
+    // The trial stack: dev auto-login and demo mode both on.
+    process.env.NODE_ENV = 'development';
+    process.env.MERGECREW_DEV_AUTO_LOGIN = 'true';
+    process.env.MERGECREW_DEMO_MODE = '1';
+    try {
+      const demo = makeService(ORG_A, bindings);
+      const err = await demo.svc.connectRepo('p', repoInput('manual')).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ForbiddenError);
+      expect((err as ForbiddenError).message).toMatch(/demo mode is on/);
+      expect((err as ForbiddenError).details).toEqual({ reason: 'MANUAL_REPO_REFUSED' });
+      expect(demo.writes).toEqual([]);
+
+      // A real installation still connects in demo mode.
+      const real = makeService(ORG_A, bindings);
+      await real.svc.connectRepo('p', repoInput('111'));
+      expect(real.tables()).toContain('connectedRepo');
+
+      // Demo mode off: the dev shortcut works again.
+      process.env.MERGECREW_DEMO_MODE = '0';
+      const dev = makeService(ORG_A, bindings);
+      await dev.svc.connectRepo('p', repoInput('manual'));
+      expect(dev.tables()).toContain('connectedRepo');
+    } finally {
+      delete process.env.MERGECREW_DEMO_MODE;
+    }
+  });
+
   it('refuses github-actions deploy targets with an unbound installation', async () => {
     const { svc, writes } = makeService(ORG_B, bindings);
     await expect(

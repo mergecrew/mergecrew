@@ -143,7 +143,7 @@ export function DemoProjectTour({ orgSlug }: { orgSlug: string }) {
           popover: {
             title: 'Ready to wire your own repo?',
             description:
-              'Set up your own project from the wizard: connect an LLM provider and a runner, then your repo and a dev deploy target. It walks you through each step to your first real run.',
+              'Set up your own project from the wizard: connect an LLM provider and a runner, then your repo and a dev deploy target. If this stack can’t do real work yet (demo mode, or no GitHub App), the wizard says what to change.',
           },
           onHighlightStarted: () => {
             // Final step — scroll the CTA into view in case the user
