@@ -113,13 +113,13 @@ import {
   selectDevDeployProvider,
 } from './dev-deploy.js';
 import {
-  LinearProvider,
   GitHubIssuesProvider,
   type TrackerProvider,
 } from '@mergecrew/adapters-tracker';
 
 import { skillOutput } from './skill-output.js';
 import { mintTrackerInstallationToken } from './tracker-token.js';
+import { unsupportedTracker } from './unsupported-tracker.js';
 import { intakePolicyForRun } from './intake.js';
 import {
   allApplicableReviewersApproved,
@@ -1034,8 +1034,14 @@ async function runStepInner(args: StepArgs): Promise<StepOutcome> {
           });
         }
       }
-    } else if (trackerTarget.adapterId === 'linear' && storedToken) {
-      tracker = new LinearProvider({ apiKey: storedToken });
+    } else if (trackerTarget.adapterId === 'linear') {
+      // Saved before Linear was withdrawn: tracker skills say it isn't
+      // supported rather than half working (see unsupported-tracker.ts).
+      tracker = unsupportedTracker('linear');
+      logger.warn(
+        { projectId, adapterId: trackerTarget.adapterId },
+        "linear tracker isn't supported by runs; tracker skills refuse for this step",
+      );
     }
   }
 
@@ -2872,11 +2878,13 @@ async function openPendingChangesetPrs(opts: {
     issueTasks.map((i) => i.sourceKey),
     repo.repoFullName,
   );
-  // With a tracker configured, follow-ups belong in issues: flag edits
-  // to backlog / TODO / roadmap files for reviewers in the PR body.
+  // With a tracker runs use (GitHub Issues), follow-ups belong in issues:
+  // flag edits to backlog / TODO / roadmap files for reviewers in the PR body.
   const hasTracker =
     (await withTenant(organizationId, (tx) =>
-      tx.trackerTarget.count({ where: { projectId, disabledAt: null } }),
+      tx.trackerTarget.count({
+        where: { projectId, disabledAt: null, adapterId: 'github-issues' },
+      }),
     )) > 0;
 
   // For branch-per-env teams the integration branch differs from

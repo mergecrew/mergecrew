@@ -35,7 +35,6 @@ export const STOCK_SKILL_SIDE_EFFECTS: Readonly<Record<string, SideEffectClass>>
   'deploy.logs': 'read',
   'deploy.url_for_branch': 'read',
   'design.review_screenshot': 'read',
-  'slack.post': 'write_external',
   'email.send_to_org_owner': 'write_external',
   'memory.store': 'write_workspace',
   'memory.recall': 'read',
@@ -69,6 +68,19 @@ export const STOCK_SKILL_SIDE_EFFECTS: Readonly<Record<string, SideEffectClass>>
 };
 
 /**
+ * Built-in skills that exist in code but aren't registered, because runs
+ * can't serve them yet, with the reason. A lifecycle that binds one gets
+ * a warning and the agent never sees it, like an unknown skill; the name
+ * stays reserved so a custom skill can't take it.
+ *
+ * `slack.post`: runs have no Slack connection for agents (org alerts and
+ * digests use Slack separately).
+ */
+export const UNSUPPORTED_STOCK_SKILLS: Readonly<Record<string, string>> = {
+  'slack.post': 'runs have no Slack connection for agents yet',
+};
+
+/**
  * Skills the model provider runs itself (no client executor). `web.search`
  * is Anthropic's server-side search: it reaches any kind that binds it
  * when the step routes to Anthropic, and is ignored on other providers.
@@ -95,6 +107,7 @@ export const RESERVED_SKILL_PREFIXES: readonly string[] = [
 export function customSkillNameProblem(name: string): string | null {
   if (
     Object.prototype.hasOwnProperty.call(STOCK_SKILL_SIDE_EFFECTS, name) ||
+    Object.prototype.hasOwnProperty.call(UNSUPPORTED_STOCK_SKILLS, name) ||
     PROVIDER_NATIVE_SKILLS.has(name)
   ) {
     return `custom skill "${name}" has the name of a built-in skill; custom skills can't replace built-in ones. Rename it (for example "custom.${name}")`;
@@ -212,6 +225,11 @@ export const DEFAULT_MAX_TOOL_CALLS_PER_STEP = 40;
 export interface LifecycleWarning {
   /** Dot path into the config, e.g. `agents.pm.skills.2`. */
   path: string;
+  /**
+   * The same path as keys, when a key contains dots (custom skill names
+   * like `acme.lookup`), so callers can still find its line.
+   */
+  segments?: ReadonlyArray<string | number>;
   message: string;
 }
 
@@ -242,6 +260,13 @@ export function lifecycleSkillWarnings(
       const name = bindingName(binding);
       const path = `agents.${ref}.skills.${i}`;
       if (PROVIDER_NATIVE_SKILLS.has(name)) return;
+      if (Object.prototype.hasOwnProperty.call(UNSUPPORTED_STOCK_SKILLS, name)) {
+        warnings.push({
+          path,
+          message: `agent "${ref}" binds "${name}", which isn't supported yet (${UNSUPPORTED_STOCK_SKILLS[name]}); it is ignored at run time`,
+        });
+        return;
+      }
       const sideEffectClass = custom[name]?.sideEffectClass ?? STOCK_SKILL_SIDE_EFFECTS[name];
       if (!sideEffectClass) {
         warnings.push({
@@ -263,4 +288,28 @@ export function lifecycleSkillWarnings(
     });
   }
   return warnings;
+}
+
+/**
+ * Non-blocking checks on custom skill definitions. `authRef` still
+ * parses, so existing YAML keeps validating, but no credential is sent
+ * yet: a call to a skill that sets it fails with a tool error instead of
+ * reaching the endpoint unauthenticated (`http-skill.ts` in
+ * `@mergecrew/skills`).
+ */
+export function customSkillWarnings(cfg: Pick<MergecrewConfig, 'skills'>): LifecycleWarning[] {
+  return Object.entries(cfg.skills ?? {})
+    .filter(([, def]) => Boolean(def.authRef))
+    .map(([name]) => ({
+      path: `skills.${name}.authRef`,
+      segments: ['skills', name, 'authRef'],
+      message: `custom skill "${name}" sets authRef, but auth for custom skills isn't supported yet, so calls to it fail. Remove authRef to call the endpoint without credentials`,
+    }));
+}
+
+/** Every non-blocking lifecycle check, for editors and the API's save response. */
+export function lifecycleWarnings(
+  cfg: Pick<MergecrewConfig, 'agents' | 'skills'>,
+): LifecycleWarning[] {
+  return [...lifecycleSkillWarnings(cfg), ...customSkillWarnings(cfg)];
 }

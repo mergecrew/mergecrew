@@ -84,7 +84,7 @@ export function ErrorTargetForm({
             value={adapterId}
             onChange={(e) => setAdapterId(e.target.value)}
           >
-            <option value="sentry">Sentry</option>
+            <option value="sentry">Sentry (sentry.io)</option>
           </select>
         </label>
 
@@ -108,6 +108,11 @@ export function ErrorTargetForm({
           />
         </label>
       </div>
+
+      <p className="text-xs text-muted">
+        Only Sentry&apos;s hosted service at sentry.io is supported for now. Self-hosted Sentry
+        isn&apos;t: Mergecrew always calls sentry.io.
+      </p>
 
       <label className="block text-sm">
         <span className="block text-ink-2">

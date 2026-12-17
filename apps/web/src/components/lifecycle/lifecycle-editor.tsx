@@ -900,6 +900,11 @@ function SkillsTab({
                         </>
                       ) : null}
                     </div>
+                    {def.authRef ? (
+                      <div className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        {CUSTOM_SKILL_AUTH_NOTE} Edit it to remove authRef.
+                      </div>
+                    ) : null}
                   </div>
                   {!readOnly && (
                     <div className="flex gap-2">
@@ -928,6 +933,13 @@ function SkillsTab({
     </div>
   );
 }
+
+/**
+ * `authRef` parses but isn't sent yet, so the editor doesn't offer it; a
+ * skill that already sets it fails when called (http-skill.ts).
+ */
+const CUSTOM_SKILL_AUTH_NOTE =
+  "Sets authRef, but auth for custom skills isn't supported yet, so calls to this skill fail.";
 
 function SkillForm({
   mode, name0, initial, onSubmit, onCancel,
@@ -1033,15 +1045,15 @@ function SkillForm({
           />
         </label>
       </div>
-      <label className="block text-sm">
-        <span className="block text-zinc-600 dark:text-zinc-400">Auth secret name (optional)</span>
-        <input
-          className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
-          placeholder="e.g. MY_API_TOKEN"
-          value={authRef}
-          onChange={(e) => setAuthRef(e.target.value)}
-        />
-      </label>
+      {authRef && (
+        <div className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-200">
+          {CUSTOM_SKILL_AUTH_NOTE}{' '}
+          <button type="button" className="underline" onClick={() => setAuthRef('')}>
+            Remove authRef ({authRef})
+          </button>{' '}
+          to call the endpoint without credentials.
+        </div>
+      )}
       <label className="block text-sm">
         <span className="block text-zinc-600 dark:text-zinc-400">Input schema (JSON Schema)</span>
         <textarea

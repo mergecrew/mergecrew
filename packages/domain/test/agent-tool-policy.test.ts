@@ -12,7 +12,10 @@ import {
   STOCK_SKILL_SIDE_EFFECTS,
   agentKindMayUseSkill,
   agentKindWritablePaths,
+  customSkillNameProblem,
+  customSkillWarnings,
   lifecycleSkillWarnings,
+  lifecycleWarnings,
 } from '../src/agent-tool-policy.js';
 import { MergecrewConfig } from '../src/lifecycle.js';
 import { DEFAULT_MERGECREW_YAML } from '../src/default-mergecrew-yaml.js';
@@ -103,6 +106,52 @@ describe('lifecycleSkillWarnings', () => {
           'agent "a" binds unknown skill "repo.raed_file"; it is ignored at run time (define it under skills: or check the name)',
       },
     ]);
+  });
+});
+
+describe('unsupported built-in skills', () => {
+  it('slack.post gets its own warning, stays reserved, and no stock lifecycle binds it', () => {
+    const c = cfg({ notify: { kind: 'Coder', skills: ['repo.read_file', 'slack.post'] } });
+    expect(lifecycleSkillWarnings(c)).toEqual([
+      {
+        path: 'agents.notify.skills.1',
+        message: expect.stringContaining('binds "slack.post", which isn\'t supported yet'),
+      },
+    ]);
+    expect(STOCK_SKILL_SIDE_EFFECTS).not.toHaveProperty('slack.post');
+    expect(customSkillNameProblem('slack.post')).toMatch(/built-in skill/);
+    expect(DEFAULT_MERGECREW_YAML).not.toContain('slack.post');
+    for (const t of STOCK_LIFECYCLE_TEMPLATES) {
+      expect(JSON.stringify(t.parsed), t.id).not.toContain('slack.post');
+    }
+  });
+});
+
+describe('custom skill auth', () => {
+  const skill = { description: 'x', inputSchema: {}, endpoint: 'https://example.com/hook' };
+
+  it('warns about authRef without failing validation', () => {
+    const raw = {
+      version: 1,
+      lifecycle: { workflows: [] },
+      agents: { a: { kind: 'Coder', skills: ['acme.lookup'] } },
+      skills: { 'acme.lookup': { ...skill, authRef: 'ACME_TOKEN' }, 'acme.open': skill },
+    };
+    expect(MergecrewConfig.safeParse(raw).success).toBe(true);
+    const c = MergecrewConfig.parse(raw);
+    expect(customSkillWarnings(c)).toEqual([
+      {
+        path: 'skills.acme.lookup.authRef',
+        segments: ['skills', 'acme.lookup', 'authRef'],
+        message: expect.stringContaining("auth for custom skills isn't supported yet"),
+      },
+    ]);
+    expect(lifecycleSkillWarnings(c)).toEqual([]);
+    expect(lifecycleWarnings(c).map((w) => w.path)).toEqual(['skills.acme.lookup.authRef']);
+  });
+
+  it('an empty authRef is not a warning', () => {
+    expect(customSkillWarnings(cfg({}, { 'acme.lookup': { ...skill, authRef: '' } }))).toEqual([]);
   });
 });
 

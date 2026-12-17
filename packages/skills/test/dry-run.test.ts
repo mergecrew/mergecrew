@@ -148,7 +148,6 @@ describe('stock skills in dry run', () => {
       'repo.git.comment_pr',
       'repo.git.open_pr',
       'repo.git.revert_pr',
-      'slack.post',
       'tracker.comment_issue',
       'tracker.create_issue',
     ]);

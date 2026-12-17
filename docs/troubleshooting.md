@@ -89,13 +89,23 @@ This page lists common problems with runs, runners and a self-hosted stack, each
 
 **Fix.** Check the App is still installed on the account and has this repo selected. After a rename, reconnect the repo from the project settings. See [Connect a repo](connect-repo.md).
 
+### Tracker tools fail, or Test connection fails
+
+<a id="tracker-unavailable"></a>
+
+**Symptom.** Agents' `tracker.*` calls fail with "Linear isn't supported as an issue tracker yet", or **Test connection** under Project settings → Issue tracker fails.
+
+**Cause.** The project saved Linear before it was withdrawn: runs don't use it, and settings no longer saves it. For GitHub Issues, Test connection uses the stored token, or else the GitHub App installation of the connected repository; it fails when neither is available or the tracker names a different repository.
+
+**Fix.** Save GitHub Issues under Project settings → Issue tracker. A Linear API key stored earlier is removed when you switch without entering a new token, and the GitHub App is used instead.
+
 ### Reviewer verdict doesn't reach GitHub
 
 <a id="reviewer-verdict-missing"></a>
 
 **Symptom.** The run page shows the reviewer's verdict, but the pull request on GitHub has no review, or stays a draft after an `approve`.
 
-**Cause.** Mergecrew opens pull requests as drafts, then posts the review and, on `approve`, marks the PR ready. Both calls are best effort: a failure is logged and the run continues. Common causes: the App lacks **Pull requests: read & write**; the repo is on GitLab or Gitea, where these calls aren't implemented yet; the PR was closed in between (`422`).
+**Cause.** Mergecrew opens pull requests as drafts, then posts the review and, on `approve`, marks the PR ready. Both calls are best effort: a failure is logged and the run continues. Common causes: the App lacks **Pull requests: read & write**; the PR was closed in between (`422`).
 
 **Fix.** Search the runner logs for `postReview` or `markReadyForReview`. For a permission error, update the App's permissions and accept the change on the installation; the next run works. The Mergecrew run page is the record either way.
 
