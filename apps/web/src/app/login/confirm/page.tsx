@@ -29,7 +29,7 @@ export default async function ConfirmMagicLinkPage({
       <Mast />
       <main className="mx-auto max-w-md px-6 py-20">
         <Wordmark withTag />
-        <h1 className="mt-10 text-[28px] font-medium tracking-[-0.025em]">Confirm sign-in</h1>
+        <h1 className="mt-10 text-[28px] font-medium tracking-tight">Confirm sign-in</h1>
         <p className="mt-3 text-[14px] leading-[1.6] text-ink-2">
           This link signs you in to Mergecrew as <strong>{sp.email}</strong>. Continue only if this is
           your account and you requested the link.

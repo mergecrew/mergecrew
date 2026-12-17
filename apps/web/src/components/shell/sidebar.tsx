@@ -52,7 +52,7 @@ function NavItem({
     >
       <span
         className={clsx(
-          'h-[14px] w-[14px] flex-shrink-0 border-[1.5px]',
+          'h-[14px] w-[14px] shrink-0 border-[1.5px]',
           active ? 'border-accent bg-accent' : 'border-current opacity-60',
         )}
       />
@@ -62,7 +62,7 @@ function NavItem({
       {item.count && (
         <span
           className={clsx(
-            'ml-auto rounded-[8px] px-[6px] py-[1px] font-mono text-[10.5px]',
+            'ml-auto rounded-[8px] px-[6px] py-px font-mono text-[10.5px]',
             active ? 'bg-accent text-paper' : 'bg-bg text-muted',
           )}
         >
@@ -79,7 +79,7 @@ function NavItem({
 function GroupRender({ group, allHrefs }: { group: Group; allHrefs: string[] }) {
   return (
     <div>
-      <div className="px-[10px] pt-[14px] pb-[6px] font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
+      <div className="px-[10px] pt-[14px] pb-[6px] font-mono text-[10px] uppercase tracking-widest text-muted">
         {group.label}
       </div>
       {group.items.map((it) => (
@@ -151,7 +151,7 @@ export function OrgSidebar({
   return (
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-[22px_14px]">
       <div className="mb-[6px] border-b border-hair-2 pb-[14px]">
-        <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
+        <div className="font-mono text-[10px] uppercase tracking-widest text-muted">
           Organization
         </div>
         <div className="mt-1 text-[15.5px] font-semibold tracking-[-0.015em]">
@@ -234,7 +234,7 @@ export function ProjectSidebar({
   return (
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-[22px_14px]">
       <div className="mb-[6px] border-b border-hair-2 pb-[14px]">
-        <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
+        <div className="font-mono text-[10px] uppercase tracking-widest text-muted">
           Project · {orgSlug}
         </div>
         <div className="mt-1 text-[15.5px] font-semibold tracking-[-0.015em]">

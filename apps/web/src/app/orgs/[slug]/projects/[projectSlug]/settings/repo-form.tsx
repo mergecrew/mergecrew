@@ -213,7 +213,7 @@ export function RepoForm({
             <span className="block text-ink-2">Repository (owner/repo)</span>
             {hasDropdown ? (
               <select
-                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
                 value={repoFullName}
                 onChange={(e) => onPickRepo(e.target.value)}
               >
@@ -227,7 +227,7 @@ export function RepoForm({
               </select>
             ) : (
               <input
-                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
                 placeholder="acme/webapp"
                 value={repoFullName}
                 onChange={(e) => setRepoFullName(e.target.value)}
@@ -237,7 +237,7 @@ export function RepoForm({
           <label className="text-sm">
             <span className="block text-ink-2">Default branch</span>
             <input
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
               placeholder="main"
               value={defaultBranch}
               onChange={(e) => setDefaultBranch(e.target.value)}
@@ -252,7 +252,7 @@ export function RepoForm({
               <span className="text-xs text-muted-2">(defaults to default branch)</span>
             </span>
             <input
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
               placeholder={defaultBranch || 'main'}
               value={basePrBranch}
               onChange={(e) => setBasePrBranch(e.target.value)}
@@ -276,7 +276,7 @@ export function RepoForm({
                   )}
                 </span>
                 <input
-                  className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+                  className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
                   placeholder={view.manualShortcut ? 'manual' : '12345678'}
                   value={installationId}
                   onChange={(e) => setInstallationId(e.target.value)}
@@ -287,7 +287,7 @@ export function RepoForm({
                   Repo numeric ID <span className="text-xs text-muted-2">(optional)</span>
                 </span>
                 <input
-                  className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+                  className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
                   placeholder="leave blank"
                   value={repoId}
                   onChange={(e) => setRepoId(e.target.value)}

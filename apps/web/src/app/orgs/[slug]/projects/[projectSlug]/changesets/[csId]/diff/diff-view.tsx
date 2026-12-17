@@ -166,7 +166,7 @@ function FileBlock({
             // makes every row as wide as the widest line, so row colours
             // span the whole line. The container is a size container so
             // comment threads can pin to its visible width (100cqw).
-            <div className="overflow-x-auto bg-paper-2 [container-type:inline-size]">
+            <div className="overflow-x-auto bg-paper-2 @container">
               <div className="w-max min-w-full">
                 {file.hunks.map((h, i) => (
                   <HunkBlock
@@ -473,7 +473,7 @@ function Composer({
   return (
     <div className="space-y-1">
       <textarea
-        className="w-full border border-hair bg-paper-2 px-3 py-2 text-[12.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+        className="w-full border border-hair bg-paper-2 px-3 py-2 text-[12.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
         rows={2}
         placeholder={placeholder}
         value={value}

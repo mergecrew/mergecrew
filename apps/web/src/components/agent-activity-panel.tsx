@@ -194,7 +194,7 @@ export function AgentActivityPanel({
         if (e.target === e.currentTarget) ref.current?.close();
       }}
       className={clsx(
-        'fixed inset-y-0 left-auto right-0 m-0 h-[100dvh] max-h-none w-full max-w-none border-0 bg-paper p-0 text-ink',
+        'fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-none border-0 bg-paper p-0 text-ink',
         'backdrop:bg-black/40 sm:w-[min(680px,92vw)] sm:border-l sm:border-hair',
       )}
     >
@@ -263,7 +263,10 @@ function PanelHeader({
           <Bot className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="m-0 break-words text-[16px] font-semibold tracking-[-0.01em]">
+          <h2
+            id={titleId}
+            className="m-0 wrap-break-word text-[16px] font-semibold tracking-[-0.01em]"
+          >
             {target.label}
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-muted">
@@ -313,7 +316,7 @@ function PanelHeader({
         <button
           type="button"
           onClick={onClose}
-          className="-mr-1 -mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center text-muted hover:bg-bg-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="-mr-1 -mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center text-muted hover:bg-bg-2 hover:text-ink focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent"
           aria-label="Close"
         >
           <X className="h-4 w-4" aria-hidden />
@@ -338,7 +341,7 @@ function PanelBody({ data, error }: { data: StepActivity | null; error: LoadErro
     <div className="space-y-6">
       {error === 'failed' && <Note>Lost touch with the server. Retrying…</Note>}
       {step.failureReason && (
-        <p className="m-0 border border-energy bg-energy-soft px-3 py-2 text-[13px] text-energy-deep">
+        <p className="border border-energy bg-energy-soft px-3 py-2 text-[13px] text-energy-deep">
           <span className="font-medium">Failed:</span> {step.failureReason.replace(/_/g, ' ')}
         </p>
       )}
@@ -388,7 +391,7 @@ function PanelBody({ data, error }: { data: StepActivity | null; error: LoadErro
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
-      <h3 className="m-0 mb-2 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+      <h3 className="m-0 mb-2 font-mono text-[10.5px] uppercase tracking-widest text-muted">
         {title}
       </h3>
       {children}
@@ -397,7 +400,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function Note({ children }: { children: ReactNode }) {
-  return <p className="m-0 text-[13.5px] text-ink-2">{children}</p>;
+  return <p className="text-[13.5px] text-ink-2">{children}</p>;
 }
 
 const KIND_ICONS: Record<ActivityKind, LucideIcon> = {
@@ -426,7 +429,7 @@ function ToolCallRow({ call }: { call: ActivityToolCall }) {
         aria-expanded={open}
         aria-controls={detailId}
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-start gap-2 bg-transparent px-3 py-2 text-left hover:bg-bg-2 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        className="flex w-full items-start gap-2 bg-transparent px-3 py-2 text-left hover:bg-bg-2 focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
       >
         <ChevronRight
           className={clsx(
@@ -499,7 +502,7 @@ function ToolIo({ call }: { call: ActivityToolCall }) {
         truncated={call.outputTruncated}
         empty={call.finishedAt ? 'No output.' : 'Still running.'}
       />
-      <p className="m-0 font-mono text-[10.5px] text-muted">
+      <p className="font-mono text-[10.5px] text-muted">
         #{call.sequence} · {call.sideEffectClass} · started{' '}
         {new Date(call.startedAt).toLocaleTimeString()}
       </p>
@@ -580,18 +583,18 @@ function Messages({ data }: { data: StepActivity }) {
   return (
     <div className="space-y-2">
       {data.messagesOmitted > 0 && (
-        <p className="m-0 font-mono text-[11px] text-muted">
+        <p className="font-mono text-[11px] text-muted">
           {data.messagesOmitted} earlier {data.messagesOmitted === 1 ? 'message' : 'messages'} not
           shown.
         </p>
       )}
-      <ol className="m-0 list-none space-y-2 p-0">
+      <ol className="list-none space-y-2 p-0">
         {data.messages.map((m, i) => (
           <li
             key={i}
             className="min-w-0 border border-hair-2 bg-paper px-3 py-2 text-[13.5px] text-ink"
           >
-            <p className="m-0 whitespace-pre-wrap break-words">{m.text}</p>
+            <p className="m-0 whitespace-pre-wrap wrap-break-word">{m.text}</p>
             {m.truncated && (
               <p className="m-0 mt-1 font-mono text-[11px] text-muted">Message cut to fit.</p>
             )}
@@ -621,7 +624,7 @@ function FinalOutput({ data }: { data: StepActivity }) {
     case 'markdown':
       return (
         <Section title={`Final output · ${view.title}`}>
-          <MarkdownView text={view.markdown} bodyClassName="max-h-[32rem]" />
+          <MarkdownView text={view.markdown} bodyClassName="max-h-128" />
           {view.rest && (
             <pre className="m-0 mt-2 max-h-60 overflow-auto whitespace-pre border border-hair-2 bg-paper-2 px-2 py-1.5 font-mono text-[11px] text-ink">
               {view.rest}
@@ -646,13 +649,13 @@ function FinalOutput({ data }: { data: StepActivity }) {
               {v.label}
             </span>
           </p>
-          {view.reasoning && <MarkdownView text={view.reasoning} bodyClassName="max-h-[24rem]" />}
+          {view.reasoning && <MarkdownView text={view.reasoning} bodyClassName="max-h-96" />}
           {view.requestedChanges.length > 0 && (
             <div className="mt-3">
               <h4 className="m-0 mb-1 text-[13px] font-semibold">Requested changes</h4>
               <ol className="m-0 list-decimal space-y-1 pl-5 text-[13.5px] text-ink">
                 {view.requestedChanges.map((c, i) => (
-                  <li key={i} className="break-words">
+                  <li key={i} className="wrap-break-word">
                     <span className="whitespace-pre-wrap">{c}</span>
                   </li>
                 ))}
@@ -666,7 +669,7 @@ function FinalOutput({ data }: { data: StepActivity }) {
     case 'text':
       return (
         <Section title="Final output">
-          <MarkdownView text={view.text} bodyClassName="max-h-[32rem]" />
+          <MarkdownView text={view.text} bodyClassName="max-h-128" />
           {cut}
         </Section>
       );
@@ -711,7 +714,7 @@ export function StepActivityButton({
         onClick={() => setTarget({ runId, stepId, label })}
         aria-haspopup="dialog"
         className={clsx(
-          'inline-flex items-center gap-1.5 border border-hair bg-paper px-[8px] py-[4px] font-mono text-[11.5px] text-accent hover:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+          'inline-flex items-center gap-1.5 border border-hair bg-paper px-[8px] py-[4px] font-mono text-[11.5px] text-accent hover:border-accent focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent',
           className,
         )}
       >

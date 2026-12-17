@@ -87,7 +87,7 @@ export function SlackWebhookForm({
                 </span>
               )}
             </div>
-            <p className="m-0 text-[12.5px] text-muted">
+            <p className="text-[12.5px] text-muted">
               The URL is stored encrypted; we never display it back. To rotate, paste a new
               URL below and save.
             </p>
@@ -150,7 +150,7 @@ export function SlackWebhookForm({
       {msg && (
         <p
           className={
-            'm-0 font-mono text-[11.5px] ' +
+            'font-mono text-[11.5px] ' +
             (msg.kind === 'ok' ? 'text-positive-deep' : 'text-energy-deep')
           }
         >
@@ -158,7 +158,7 @@ export function SlackWebhookForm({
         </p>
       )}
 
-      <p className="m-0 text-[12px] text-muted">
+      <p className="text-[12px] text-muted">
         How to get a URL: in Slack, add the{' '}
         <a
           href="https://api.slack.com/messaging/webhooks"
@@ -171,9 +171,7 @@ export function SlackWebhookForm({
         to a channel and copy the generated URL.
       </p>
 
-      {!canEdit && (
-        <p className="m-0 text-[12px] text-muted">Only admins can change this.</p>
-      )}
+      {!canEdit && <p className="text-[12px] text-muted">Only admins can change this.</p>}
     </div>
   );
 }

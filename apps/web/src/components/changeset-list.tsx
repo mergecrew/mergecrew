@@ -129,7 +129,7 @@ export function ChangesetList({
                 </div>
                 <Link
                   href={`/orgs/${slug}/projects/${projectSlug}/changesets/${cs.id}`}
-                  className={`block font-medium leading-snug tracking-[-0.005em] text-ink no-underline after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-accent ${
+                  className={`block font-medium leading-snug tracking-[-0.005em] text-ink no-underline after:absolute after:inset-0 after:content-[''] focus-visible:outline-hidden focus-visible:after:outline-solid focus-visible:after:outline-2 focus-visible:after:outline-accent ${
                     compact ? 'text-[13.5px]' : 'text-[14.5px]'
                   } line-clamp-2`}
                 >

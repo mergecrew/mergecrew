@@ -123,7 +123,7 @@ export default async function EvalsPage({
         </p>
       </Card>
 
-      <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+      <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">
         Recent runs
       </div>
       <Card>

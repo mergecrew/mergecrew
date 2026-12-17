@@ -130,7 +130,10 @@ export default async function TasksPage({
 
         <section aria-labelledby="queue-heading">
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 id="queue-heading" className="m-0 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted">
+            <h2
+              id="queue-heading"
+              className="m-0 font-mono text-[11px] font-normal uppercase tracking-widest text-muted"
+            >
               Up next · {queued.length} queued
             </h2>
             <div className="flex flex-wrap items-center gap-3">
@@ -171,7 +174,10 @@ export default async function TasksPage({
 
         {history.length > 0 && (
           <section aria-labelledby="history-heading">
-            <h2 id="history-heading" className="m-0 mb-3 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted">
+            <h2
+              id="history-heading"
+              className="m-0 mb-3 font-mono text-[11px] font-normal uppercase tracking-widest text-muted"
+            >
               Earlier tasks
             </h2>
             <Card className="p-0">
@@ -231,7 +237,7 @@ function TaskRow({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div className="break-words text-[14px] font-medium leading-[1.4] text-ink">
+          <div className="wrap-break-word text-[14px] font-medium leading-[1.4] text-ink">
             {position !== undefined && <span className="mr-1 font-mono text-[12px] text-muted sm:hidden">{position}.</span>}
             {title || <span className="text-muted">(no title)</span>}
           </div>
@@ -272,8 +278,12 @@ function TaskRow({
           )}
           {details && (
             <details className="mt-2 text-[13px]">
-              <summary className="cursor-pointer text-accent">{clipped ? 'Show full text' : 'Show details'}</summary>
-              <div className="mt-2 whitespace-pre-wrap break-words border-l-2 border-hair pl-3 text-ink-2">{details}</div>
+              <summary className="cursor-pointer text-accent">
+                {clipped ? 'Show full text' : 'Show details'}
+              </summary>
+              <div className="mt-2 whitespace-pre-wrap wrap-break-word border-l-2 border-hair pl-3 text-ink-2">
+                {details}
+              </div>
             </details>
           )}
         </div>

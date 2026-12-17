@@ -77,11 +77,11 @@ export function OrgSetupCard({
               {`${doneSteps} of ${totalSteps} done`}
             </span>
           </div>
-          <p className="m-0 text-sm text-ink-2">
+          <p className="text-sm text-ink-2">
             mergecrew&apos;s agents work on your repo on a schedule and open pull requests for your
             review. Finish these steps to get your first run.
           </p>
-          <ol className="m-0 list-none space-y-1.5 p-0 text-sm">
+          <ol className="list-none space-y-1.5 p-0 text-sm">
             {steps.map((step) => {
               const done = step.status === 'complete';
               return (

@@ -7,7 +7,7 @@
 
 /** Classes added while highlighted (kept literal so Tailwind generates them). */
 export const HASH_HIGHLIGHT_CLASSES = [
-  'outline',
+  'outline-solid',
   'outline-2',
   'outline-offset-4',
   'outline-accent',

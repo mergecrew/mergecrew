@@ -104,7 +104,7 @@ export function Crew() {
             )}
           >
             <div className="flex items-center justify-between">
-              <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              <span className="font-mono text-[11px] uppercase tracking-widest text-muted">
                 CREW · {c.idx}
               </span>
               <span
@@ -124,16 +124,16 @@ export function Crew() {
             >
               <span
                 className={clsx(
-                  'font-mono text-[64px] font-light leading-none tracking-[-0.05em]',
+                  'font-mono text-[64px] font-light leading-none tracking-tighter',
                   c.gate ? 'text-paper' : c.accent ? 'text-accent' : 'text-ink',
                 )}
               >
                 {c.glyph}
               </span>
             </div>
-            <div className="text-[26px] font-medium leading-none tracking-[-0.025em]">{c.role}</div>
+            <div className="text-[26px] font-medium leading-none tracking-tight">{c.role}</div>
             <div className="text-[13.5px] leading-[1.55] text-ink-2">{c.desc}</div>
-            <div className="mt-auto flex gap-4 border-t border-hair pt-[14px] font-mono text-[10.5px] tracking-[0.05em] text-muted">
+            <div className="mt-auto flex gap-4 border-t border-hair pt-[14px] font-mono text-[10.5px] tracking-wider text-muted">
               {c.stats.map(([b, l]) => (
                 <span key={l}>
                   <b className="font-semibold text-ink">{b}</b> {l}

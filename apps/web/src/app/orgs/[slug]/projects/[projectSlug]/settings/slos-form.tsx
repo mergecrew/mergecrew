@@ -121,9 +121,7 @@ export function SlosForm({
         />
       )}
 
-      {!canEdit && (
-        <p className="m-0 text-[12px] text-muted">Only operators can edit SLOs.</p>
-      )}
+      {!canEdit && <p className="text-[12px] text-muted">Only operators can edit SLOs.</p>}
     </div>
   );
 }

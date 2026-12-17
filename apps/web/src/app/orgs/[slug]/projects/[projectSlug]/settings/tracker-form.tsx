@@ -18,7 +18,7 @@ const DEFAULT_MAX_ISSUES_PER_RUN = 5;
 const MAX_ISSUES_PER_RUN_LIMIT = 50;
 
 const INPUT_CLASS =
-  'mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono';
+  'mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono';
 
 interface TrackerState {
   id: string;
@@ -156,7 +156,7 @@ export function TrackerForm({
         <label className="text-sm">
           <span className="block text-ink-2">Adapter</span>
           <select
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
             value={adapterId}
             onChange={(e) => setAdapterId(e.target.value)}
           >
@@ -172,7 +172,7 @@ export function TrackerForm({
           <label className="text-sm">
             <span className="block text-ink-2">Repository (owner/repo)</span>
             <input
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
               placeholder={connectedRepoFullName ?? 'acme/webapp'}
               value={repoFullName}
               onChange={(e) => setRepoFullName(e.target.value)}
@@ -186,7 +186,7 @@ export function TrackerForm({
           <label className="block text-sm">
             <span className="block text-ink-2">Approval label (trusted-only intake)</span>
             <input
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono sm:w-1/2"
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono sm:w-1/2"
               placeholder={DEFAULT_APPROVAL_LABEL}
               maxLength={50}
               value={approvalLabel}
@@ -345,7 +345,7 @@ export function TrackerForm({
         </span>
         <input
           type="password"
-          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
           placeholder={initial?.hasToken && savedOffered ? '••••••••' : 'paste token here'}
           value={token}
           onChange={(e) => setToken(e.target.value)}

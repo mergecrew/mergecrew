@@ -289,7 +289,7 @@ export default async function OrgHomePage({
                                 {p.demo && <Chip kind="medium">DEMO</Chip>}
                               </div>
                               {p.description && (
-                                <p className="mt-2 line-clamp-2 text-[13px] leading-[1.5] text-ink-2">
+                                <p className="mt-2 line-clamp-2 text-[13px] leading-normal text-ink-2">
                                   {p.description}
                                 </p>
                               )}
@@ -372,7 +372,7 @@ export default async function OrgHomePage({
         <div className="space-y-6">
           {inbox.length > 0 && (
             <Card className="border-energy p-5">
-              <Label className="!text-energy-deep">Approval inbox</Label>
+              <Label className="text-energy-deep!">Approval inbox</Label>
               <div className="mt-2 text-[14px] font-medium">
                 {inbox.length} pending decision{inbox.length === 1 ? '' : 's'}
               </div>
@@ -437,7 +437,7 @@ export default async function OrgHomePage({
                 {latestEval.source} · {relativeTime(latestEval.startedAt)}
               </div>
               <div
-                className={`mt-2 text-[32px] font-medium tracking-[-0.025em] ${
+                className={`mt-2 text-[32px] font-medium tracking-tight ${
                   evalPassRate != null && evalPassRate >= 0.95
                     ? 'text-positive-deep'
                     : evalPassRate != null && evalPassRate >= 0.8

@@ -115,7 +115,7 @@ export function WizardRow({
             )}
           </div>
           {status === 'locked' && (
-            <p className="m-0 text-[12.5px] text-muted">Opens once the project exists.</p>
+            <p className="text-[12.5px] text-muted">Opens once the project exists.</p>
           )}
           {status === 'active' && description && (
             <p className="text-[13.5px] leading-[1.55] text-ink-2">{description}</p>

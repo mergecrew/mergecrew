@@ -157,7 +157,7 @@ function StoryHeader({ story, streamUrl }: { story: RunStory; streamUrl: string 
 
       {story.task && (
         <div className="mt-4">
-          <div className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+          <div className="font-mono text-[10.5px] uppercase tracking-widest text-muted">
             The task
           </div>
           <ExpandableText text={story.task} limit={420} className="mt-1 text-[14px] text-ink-2" />
@@ -201,7 +201,7 @@ function StoryHeader({ story, streamUrl }: { story: RunStory; streamUrl: string 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
-      <dt className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">{label}</dt>
+      <dt className="font-mono text-[10.5px] uppercase tracking-widest text-muted">{label}</dt>
       <dd className="mt-1 text-[14px] text-ink">{children}</dd>
     </div>
   );
@@ -326,7 +326,7 @@ function StepCard({
 
         {step.activity.length > 0 && (
           <div className="mt-4">
-            <h4 className="m-0 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+            <h4 className="m-0 font-mono text-[10.5px] uppercase tracking-widest text-muted">
               What {step.live ? 'it has done so far' : 'it did'}
             </h4>
             <ul className="mt-2 space-y-1.5">
@@ -378,7 +378,7 @@ function ActivityRow({ line }: { line: ActivityLine }) {
   const summary = (
     <>
       <Icon className="mt-[3px] h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
-      <span className="min-w-0 break-words">
+      <span className="min-w-0 wrap-break-word">
         {line.href ? (
           <a
             href={line.href}
@@ -431,7 +431,10 @@ function ActivityRow({ line }: { line: ActivityLine }) {
         )}
         <ul className="max-h-72 space-y-0.5 overflow-y-auto">
           {line.items.map((it, i) => (
-            <li key={i} className="break-words font-mono text-[12px] leading-relaxed text-ink-2">
+            <li
+              key={i}
+              className="wrap-break-word font-mono text-[12px] leading-relaxed text-ink-2"
+            >
               {it.href ? (
                 <a
                   href={it.href}
@@ -567,7 +570,7 @@ function ResultBlock({
   return (
     <div className="border border-hair-2 bg-bg-2 px-3 py-3 sm:px-4">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <h4 className="m-0 font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+        <h4 className="m-0 font-mono text-[10.5px] uppercase tracking-widest text-muted">
           {title}
         </h4>
         {badge}
@@ -603,7 +606,7 @@ function FailureBox({ failure }: { failure: { title: string; fix: string | null;
       )}
       <details className="mt-1.5 pl-6">
         <summary className="cursor-pointer text-[12.5px] text-ink-2">Details</summary>
-        <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">
+        <pre className="mt-1 whitespace-pre-wrap wrap-break-word font-mono text-[12px] text-ink-2">
           {failure.raw}
         </pre>
       </details>
@@ -655,7 +658,7 @@ function CostBreakdown({ costs: all, total }: { costs: CostRow[]; total: number 
                   <td className="py-1.5 pr-3">
                     <div className="h-2 w-full bg-bg-2" aria-hidden>
                       <div
-                        className="h-2 rounded-r-[4px] bg-accent"
+                        className="h-2 rounded-r-sm bg-accent"
                         style={{ width: `${max > 0 ? Math.max(1, (c.usd / max) * 100) : 0}%` }}
                       />
                     </div>
@@ -714,7 +717,7 @@ function InlineText({ text }: { text: string }) {
         p.length > 2 && p.startsWith('`') && p.endsWith('`') ? (
           <code
             key={i}
-            className="break-words bg-paper-2 px-1 py-[1px] font-mono text-[0.9em] text-ink"
+            className="wrap-break-word bg-paper-2 px-1 py-px font-mono text-[0.9em] text-ink"
           >
             {p.slice(1, -1)}
           </code>
@@ -737,20 +740,20 @@ function ExpandableText({
   className?: string;
 }) {
   if (text.length <= limit) {
-    return <p className={clsx('whitespace-pre-wrap break-words', className)}>{text}</p>;
+    return <p className={clsx('whitespace-pre-wrap wrap-break-word', className)}>{text}</p>;
   }
   const cut = text.slice(0, limit);
   const at = cut.lastIndexOf(' ');
   return (
     <details className={clsx('group', className)}>
       <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-        <span className="whitespace-pre-wrap break-words group-open:hidden">
+        <span className="whitespace-pre-wrap wrap-break-word group-open:hidden">
           {at > limit * 0.6 ? cut.slice(0, at) : cut}…{' '}
         </span>
         <span className="text-[13px] text-accent group-open:hidden">Show all</span>
         <span className="hidden text-[13px] text-accent group-open:inline">Show less</span>
       </summary>
-      <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
+      <p className="mt-1 whitespace-pre-wrap wrap-break-word">{text}</p>
     </details>
   );
 }

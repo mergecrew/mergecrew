@@ -249,8 +249,8 @@ export default async function ProjectSettings({
         </Card>
         {canEdit && (
           <Card className="mt-6 space-y-3 p-5">
-            <h2 className="m-0 text-[15px] font-medium">Done exploring?</h2>
-            <p className="m-0 text-[13.5px] text-ink-2">
+            <h2 className="text-[15px] font-medium">Done exploring?</h2>
+            <p className="text-[13.5px] text-ink-2">
               Delete the demo project to keep your project list tidy. Only the demo is removed.
             </p>
             <DeleteDemoProjectButton orgSlug={slug} />

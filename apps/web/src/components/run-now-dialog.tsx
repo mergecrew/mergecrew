@@ -138,7 +138,9 @@ export function RunNowDialog({
             {options && (
               <>
                 <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-                  <legend className="mb-2 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">Tasks</legend>
+                  <legend className="mb-2 font-mono text-[11px] uppercase tracking-widest text-muted">
+                    Tasks
+                  </legend>
                   <label className="flex items-center gap-2">
                     <input
                       type="radio"
@@ -187,7 +189,7 @@ export function RunNowDialog({
                                   })
                                 }
                               />
-                              <span className="min-w-0 break-words">
+                              <span className="min-w-0 wrap-break-word">
                                 {q.title || <span className="text-muted">(no title)</span>}
                                 {q.budgetTag && <span className="ml-1 font-mono text-[11.5px] text-muted">[{q.budgetTag}]</span>}
                               </span>
@@ -204,7 +206,10 @@ export function RunNowDialog({
                 </fieldset>
 
                 <div className="flex flex-col gap-1">
-                  <label htmlFor={ids.instruction} className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+                  <label
+                    htmlFor={ids.instruction}
+                    className="font-mono text-[11px] uppercase tracking-widest text-muted"
+                  >
                     Instruction (optional)
                   </label>
                   <textarea
@@ -224,7 +229,10 @@ export function RunNowDialog({
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1">
-                    <label htmlFor={ids.profile} className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+                    <label
+                      htmlFor={ids.profile}
+                      className="font-mono text-[11px] uppercase tracking-widest text-muted"
+                    >
                       Budget profile
                     </label>
                     <select
@@ -246,7 +254,10 @@ export function RunNowDialog({
                     </select>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <label htmlFor={ids.cap} className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+                    <label
+                      htmlFor={ids.cap}
+                      className="font-mono text-[11px] uppercase tracking-widest text-muted"
+                    >
                       Hard cap per run (USD)
                     </label>
                     <input

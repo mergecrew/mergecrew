@@ -33,7 +33,7 @@ export function RunnerStep({
   if (state === 'connect' && builtinAvailable) {
     return (
       <div className="space-y-3 text-[13.5px] text-ink-2">
-        <p className="m-0">
+        <p className="">
           This organization can use the built-in runner. Pick <strong>Built-in runner</strong> on
           the runner page and save; you&apos;ll come straight back here.
         </p>
@@ -47,7 +47,7 @@ export function RunnerStep({
   if (state === 'other') {
     return (
       <div className="space-y-3 text-[13.5px] text-ink-2">
-        {blocker && <p className="m-0">{sentence(blocker.message)}.</p>}
+        {blocker && <p className="">{sentence(blocker.message)}.</p>}
         <LinkButton href={actionUrl} variant="accent" size="sm">
           Open the runner profile →
         </LinkButton>
@@ -58,24 +58,24 @@ export function RunnerStep({
   return (
     <div className="space-y-3 text-[13.5px] text-ink-2">
       {state === 'connect' ? (
-        <p className="m-0">
+        <p className="">
           <strong className="text-ink">Connect your own runner.</strong> Agents edit your code and
           run its tests on a runner you control: one container on any machine with Docker and
           outbound HTTPS (a laptop, a cloud VM, a CI box). Nothing connects in to it.
         </p>
       ) : blocker?.code === 'runner_offline' ? (
-        <p className="m-0" role="status">
+        <p className="" role="status">
           <strong className="text-ink">Your runner is offline.</strong> {sentence(blocker.message)}.
           This step completes once a runner checks in again; reload this page to check.
         </p>
       ) : (
-        <p className="m-0" role="status">
+        <p className="" role="status">
           <strong className="text-ink">Waiting for your runner to check in.</strong> Start it with a
           token from Agent tokens. This step completes once it has checked in; reload this page to
           check.
         </p>
       )}
-      <ol className="m-0 list-decimal space-y-1 pl-5">
+      <ol className="list-decimal space-y-1 pl-5">
         {state === 'connect' && (
           <li>
             On the{' '}
@@ -94,10 +94,10 @@ export function RunnerStep({
         </li>
         <li>Run it on your machine. It looks like this:</li>
       </ol>
-      <pre className="m-0 overflow-x-auto border border-hair bg-paper-2 p-3 font-mono text-[11.5px] leading-[1.5] text-ink">
+      <pre className="overflow-x-auto border border-hair bg-paper-2 p-3 font-mono text-[11.5px] leading-normal text-ink">
         {command}
       </pre>
-      <p className="m-0 text-[12.5px] text-muted">
+      <p className="text-[12.5px] text-muted">
         The image is published for amd64 and arm64. Docker Compose and systemd examples, network
         requirements and troubleshooting are in the{' '}
         <a

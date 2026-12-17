@@ -11,7 +11,7 @@ export function FormError({ message, className }: { message: string | null | und
     <p
       role="alert"
       className={clsx(
-        'm-0 border border-energy bg-energy-soft px-3 py-2 text-[13px] leading-[1.5] text-energy-deep',
+        'border border-energy bg-energy-soft px-3 py-2 text-[13px] leading-normal text-energy-deep',
         className,
       )}
     >

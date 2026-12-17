@@ -33,7 +33,7 @@ export function TopBar({
           href={`/orgs/${orgSlug}`}
           className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-[8px] py-[6px] no-underline text-ink hover:border-hair hover:bg-bg md:px-[10px]"
         >
-          <span className="flex h-[22px] w-[22px] flex-shrink-0 items-center justify-center rounded-sm bg-accent font-mono text-[11px] font-semibold text-paper">
+          <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-sm bg-accent font-mono text-[11px] font-semibold text-paper">
             {initial}
           </span>
           <span className="truncate text-[13.5px] font-medium">{label}</span>
@@ -42,7 +42,7 @@ export function TopBar({
               {projectName ?? projectSlug}
             </span>
           )}
-          <span className="ml-1 flex-shrink-0 text-muted">▾</span>
+          <span className="ml-1 shrink-0 text-muted">▾</span>
         </Link>
         {demoMode && (
           <span className="hidden items-center gap-2 rounded-sm bg-energy-soft px-[10px] py-[5px] font-mono text-[11px] font-medium tracking-[0.04em] text-energy-deep md:inline-flex">
@@ -54,13 +54,13 @@ export function TopBar({
             without taking up the whole bar. */}
         {demoMode && (
           <span
-            className="inline-flex h-[10px] w-[10px] flex-shrink-0 items-center justify-center rounded-full bg-energy md:hidden"
+            className="inline-flex h-[10px] w-[10px] shrink-0 items-center justify-center rounded-full bg-energy md:hidden"
             title="Demo mode — zero LLM keys"
             aria-label="Demo mode"
           />
         )}
       </div>
-      <div className="flex flex-shrink-0 items-center gap-[14px]">{userMenu}</div>
+      <div className="flex shrink-0 items-center gap-[14px]">{userMenu}</div>
     </header>
   );
 }

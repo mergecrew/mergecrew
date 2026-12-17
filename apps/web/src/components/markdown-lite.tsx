@@ -6,7 +6,10 @@ function Inline({ parts }: { parts: MdInline[] }) {
     <>
       {parts.map((p, i) =>
         p.kind === 'code' ? (
-          <code key={i} className="break-words bg-paper-2 px-[4px] py-[1px] font-mono text-[0.92em] text-ink">
+          <code
+            key={i}
+            className="wrap-break-word bg-paper-2 px-[4px] py-px font-mono text-[0.92em] text-ink"
+          >
             {p.text}
           </code>
         ) : p.kind === 'strong' ? (
@@ -54,7 +57,7 @@ export function MarkdownLite({ text, className }: { text: string; className?: st
         return (
           <pre
             key={i}
-            className="my-2 overflow-x-auto border border-hair bg-paper-2 p-3 font-mono text-[12px] leading-[1.5] text-ink"
+            className="my-2 overflow-x-auto border border-hair bg-paper-2 p-3 font-mono text-[12px] leading-normal text-ink"
           >
             {b.text}
           </pre>
@@ -67,5 +70,9 @@ export function MarkdownLite({ text, className }: { text: string; className?: st
         );
     }
   });
-  return <div className={`break-words text-[13.5px] leading-[1.6] text-ink-2 ${className ?? ''}`}>{out}</div>;
+  return (
+    <div className={`wrap-break-word text-[13.5px] leading-[1.6] text-ink-2 ${className ?? ''}`}>
+      {out}
+    </div>
+  );
 }

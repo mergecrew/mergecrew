@@ -194,7 +194,7 @@ function KindRow({
             <label className="block text-sm">
               <span className="text-ink-2">Adapter</span>
               <select
-                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
+                className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
                 value={adapterId}
                 onChange={(e) => {
                   const next = e.target.value as AdapterId;

@@ -442,10 +442,12 @@ function HeadTile({
 }) {
   return (
     <div className="min-w-0 border border-hair bg-paper px-[16px] py-[14px]">
-      <span className="mb-[8px] block font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">{label}</span>
+      <span className="mb-[8px] block font-mono text-[10.5px] uppercase tracking-widest text-muted">
+        {label}
+      </span>
       <div
         className={clsx(
-          'truncate text-[22px] font-medium leading-none tracking-[-0.025em] sm:text-[26px]',
+          'truncate text-[22px] font-medium leading-none tracking-tight sm:text-[26px]',
           tone === 'energy' && 'text-energy-deep',
         )}
         aria-live={live ? 'polite' : undefined}
@@ -677,7 +679,7 @@ function Lane({
               <StatusDot status={dot} />
             </span>
             <div className="min-w-0">
-              <h3 className="m-0 break-words text-[15px] font-semibold leading-snug tracking-[-0.01em]">
+              <h3 className="m-0 wrap-break-word text-[15px] font-semibold leading-snug tracking-[-0.01em]">
                 {href ? (
                   <Link href={href} className="text-ink no-underline hover:underline">
                     {title}
@@ -818,7 +820,7 @@ function QuietState({
                     <StatusDot status={r.status === 'failed' ? 'failed' : r.status === 'done' ? 'done' : 'idle'} />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="break-words text-[13.5px] text-ink">
+                    <div className="wrap-break-word text-[13.5px] text-ink">
                       {demo ? (
                         r.title ?? 'Untitled run'
                       ) : (
@@ -871,7 +873,7 @@ function QuietState({
               {snap.queued.items.map((q, i) => (
                 <li key={q.id} className="flex gap-3 px-[18px] py-[10px] text-[13.5px]">
                   <span className="w-4 shrink-0 font-mono text-[11px] text-muted">{i + 1}</span>
-                  <span className="min-w-0 break-words text-ink">
+                  <span className="min-w-0 wrap-break-word text-ink">
                     {q.title}
                     {q.issue && (
                       <span className="ml-2 font-mono text-[11px]">

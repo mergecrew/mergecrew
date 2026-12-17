@@ -97,7 +97,7 @@ export default async function ProjectsPage({
                   href={`/orgs/${slug}/projects/${p.slug}`}
                   className="block h-full no-underline"
                 >
-                  <div className="flex h-full flex-col gap-3 border border-hair bg-paper p-5 transition-all hover:-translate-y-[2px] hover:border-accent hover:bg-paper-2">
+                  <div className="flex h-full flex-col gap-3 border border-hair bg-paper p-5 transition-all hover:translate-y-[-2px] hover:border-accent hover:bg-paper-2">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">

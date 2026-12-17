@@ -80,7 +80,7 @@ export function ErrorTargetForm({
         <label className="text-sm">
           <span className="block text-ink-2">Adapter</span>
           <select
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
             value={adapterId}
             onChange={(e) => setAdapterId(e.target.value)}
           >
@@ -91,7 +91,7 @@ export function ErrorTargetForm({
         <label className="text-sm">
           <span className="block text-ink-2">Sentry org slug</span>
           <input
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
             placeholder="acme"
             value={org}
             onChange={(e) => setOrg(e.target.value)}
@@ -101,7 +101,7 @@ export function ErrorTargetForm({
         <label className="text-sm">
           <span className="block text-ink-2">Sentry project slug</span>
           <input
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
             placeholder="webapp"
             value={project}
             onChange={(e) => setProject(e.target.value)}
@@ -123,7 +123,7 @@ export function ErrorTargetForm({
         </span>
         <input
           type="password"
-          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
           placeholder={initial?.hasToken ? '••••••••' : 'paste token here'}
           value={token}
           onChange={(e) => setToken(e.target.value)}

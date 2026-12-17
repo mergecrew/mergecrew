@@ -88,7 +88,7 @@ export function MarkdownView({
   title,
   storageKey = DEFAULT_STORAGE_KEY,
   className,
-  bodyClassName = 'max-h-[28rem]',
+  bodyClassName = 'max-h-112',
 }: {
   text: string;
   /** Left side of the header row; defaults to the line count. */
@@ -104,7 +104,7 @@ export function MarkdownView({
   return (
     <div className={clsx('min-w-0 border border-hair-2 bg-paper', className)}>
       <div className="flex min-h-[34px] items-center gap-2 border-b border-hair-2 py-1 pl-3 pr-1.5">
-        <span className="min-w-0 truncate font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+        <span className="min-w-0 truncate font-mono text-[10.5px] uppercase tracking-widest text-muted">
           {title ?? `${lines} ${lines === 1 ? 'line' : 'lines'}`}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -116,7 +116,7 @@ export function MarkdownView({
         {mode === 'formatted' ? (
           <MarkdownFormatted text={text} className="px-3 py-3 sm:px-4" />
         ) : (
-          <pre className="m-0 whitespace-pre-wrap break-words p-3 font-sans text-[13px] leading-relaxed text-ink">
+          <pre className="m-0 whitespace-pre-wrap wrap-break-word p-3 font-sans text-[13px] leading-relaxed text-ink">
             {text}
           </pre>
         )}
@@ -149,7 +149,7 @@ function ViewToggle({
             onClick={() => onChange(m.id)}
             className={clsx(
               'px-2 py-[3px] font-mono text-[10.5px] uppercase leading-[1.4] tracking-[0.06em] transition-colors',
-              'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+              'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
               active ? 'bg-ink text-paper' : 'text-muted hover:text-ink',
             )}
           >
@@ -185,7 +185,7 @@ function CopyButton({ text }: { text: string }) {
         aria-label="Copy Markdown source"
         className={clsx(
           'inline-flex h-[26px] w-[26px] items-center justify-center text-muted transition-colors hover:text-ink',
-          'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+          'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
           state === 'copied' && 'text-positive-deep hover:text-positive-deep',
         )}
       >
@@ -339,7 +339,10 @@ const COMPONENTS: Components = {
   ),
   code: ({ className, children }) => (
     <code
-      className={clsx('break-words bg-bg px-1 py-[1px] font-mono text-[0.9em] text-ink', className)}
+      className={clsx(
+        'wrap-break-word bg-bg px-1 py-px font-mono text-[0.9em] text-ink',
+        className,
+      )}
     >
       {/* Fenced blocks end in a newline; drop it so the box has even padding. */}
       {typeof children === 'string' ? children.replace(/\n$/, '') : children}
@@ -370,7 +373,9 @@ const COMPONENTS: Components = {
 /** The Markdown itself, without the header row. Safe for untrusted text. */
 export function MarkdownFormatted({ text, className }: { text: string; className?: string }) {
   return (
-    <div className={clsx('min-w-0 break-words text-[13.5px] leading-[1.6] text-ink-2', className)}>
+    <div
+      className={clsx('min-w-0 wrap-break-word text-[13.5px] leading-[1.6] text-ink-2', className)}
+    >
       <Markdown
         remarkPlugins={[remarkGfm]}
         components={COMPONENTS}

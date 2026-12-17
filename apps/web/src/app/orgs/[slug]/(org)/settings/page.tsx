@@ -614,7 +614,7 @@ export default async function OrgSettingsPage({
                     name="dailyBudgetUsd"
                     defaultValue={budget.dailyBudgetUsd ?? ''}
                     placeholder="(no cap)"
-                    className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+                    className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
                   />
                 </label>
                 <Button variant="accent" size="sm" type="submit">
@@ -747,7 +747,7 @@ export default async function OrgSettingsPage({
                       defaultValue={
                         spendCap.monthlySpendCapUsd ?? spendCap.limitUsd ?? defaultMonthlyCap
                       }
-                      className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+                      className="mt-2 h-[36px] w-full border border-hair bg-paper-2 px-3 font-mono text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
                     />
                   </label>
                   <Button variant="accent" size="sm" type="submit">

@@ -109,7 +109,7 @@ export function NewTaskForm({
           aria-describedby={ids.descHelp}
           disabled={pending}
           placeholder={'- One row per report, same columns as the table\n- Add a test for the empty report'}
-          className="w-full resize-y border border-hair bg-paper-2 px-3 py-2 font-mono text-[13px] leading-[1.5] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+          className="w-full resize-y border border-hair bg-paper-2 px-3 py-2 font-mono text-[13px] leading-normal text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
         />
       </div>
 
@@ -151,7 +151,7 @@ export function NewTaskForm({
             value={profile}
             onChange={(e) => setProfile(e.target.value)}
             disabled={pending}
-            className="h-[36px] w-full max-w-[320px] border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+            className="h-[36px] w-full max-w-[320px] border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           >
             <option value="">
               {budgetProfiles.includes('default') ? 'Default profile' : 'No profile (agent budgets as configured)'}
@@ -175,7 +175,7 @@ export function NewTaskForm({
             checked={runNow && canRunNow}
             onChange={(e) => setRunNow(e.target.checked)}
             disabled={pending || !canRunNow}
-            className="h-[16px] w-[16px] accent-[var(--accent)]"
+            className="h-[16px] w-[16px] accent-(--accent)"
           />
           Start a run now
         </label>

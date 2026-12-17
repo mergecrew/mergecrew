@@ -181,9 +181,7 @@ function SeriesCard({
   const max = maxOverride ?? Math.max(0, ...rows.map((r) => r.value));
   return (
     <div>
-      <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
-        {title}
-      </div>
+      <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">{title}</div>
       <Card className="p-5">
         {rows.length === 0 ? (
           <p className="m-0 text-[13px] text-muted">No data.</p>

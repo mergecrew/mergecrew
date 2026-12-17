@@ -267,7 +267,7 @@ function Timeline({ events }: { events: StoryEvent[] }) {
             )}
             <span
               aria-hidden
-              className={`relative z-[1] mt-[2px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-hair bg-paper ${tone}`}
+              className={`relative z-1 mt-[2px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-hair bg-paper ${tone}`}
             >
               <Icon className="h-[14px] w-[14px]" />
             </span>
@@ -294,15 +294,19 @@ function Timeline({ events }: { events: StoryEvent[] }) {
                   </span>
                 )}
               </div>
-              {e.detail && <p className="m-0 mt-1 break-words text-[13px] leading-[1.55] text-ink-2">{e.detail}</p>}
+              {e.detail && (
+                <p className="m-0 mt-1 wrap-break-word text-[13px] leading-[1.55] text-ink-2">
+                  {e.detail}
+                </p>
+              )}
               {e.requestedChanges && e.requestedChanges.length > 0 && (
                 <div className="mt-2 border-l-2 border-energy pl-3">
                   <div className="text-[12px] font-medium text-energy-deep">
                     Asked for {plural(e.requestedChanges.length, 'change')}:
                   </div>
-                  <ul className="m-0 mt-1 list-disc space-y-1 pl-4 text-[12.5px] leading-[1.5] text-ink-2">
+                  <ul className="m-0 mt-1 list-disc space-y-1 pl-4 text-[12.5px] leading-normal text-ink-2">
                     {e.requestedChanges.map((c, j) => (
-                      <li key={j} className="break-words">
+                      <li key={j} className="wrap-break-word">
                         {c}
                       </li>
                     ))}
@@ -314,7 +318,7 @@ function Timeline({ events }: { events: StoryEvent[] }) {
                   {e.ci.checks.map((c, j) => {
                     const href = safeVcsUrl(c.url);
                     return (
-                      <li key={j} className="break-words">
+                      <li key={j} className="wrap-break-word">
                         {href ? (
                           <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-dotted">
                             {checkLabel(c)} ↗
@@ -420,7 +424,7 @@ export default async function ChangesetDetail({
                 </a>
               )}
             </div>
-            <p className="m-0 text-[13px] text-ink-2">{status.explain}</p>
+            <p className="text-[13px] text-ink-2">{status.explain}</p>
             {/* In the meta block, not PageHead's actions slot, so the title keeps the full width on phones. */}
             {(pr || canRollback || cs.prNumber) && (
               <div className="flex flex-wrap items-center gap-[10px] pt-1">

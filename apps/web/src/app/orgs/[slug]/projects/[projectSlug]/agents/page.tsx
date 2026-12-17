@@ -117,7 +117,7 @@ export default async function AgentsPage({
                     {a.systemPrompt?.trim() && (
                       <section>
                         <details>
-                          <summary className="cursor-pointer font-mono text-[11px] uppercase tracking-[0.1em] text-muted hover:text-ink">
+                          <summary className="cursor-pointer font-mono text-[11px] uppercase tracking-widest text-muted hover:text-ink">
                             System prompt
                           </summary>
                           <pre className="mt-2 whitespace-pre-wrap border-l-[3px] border-accent bg-bg-2 p-3 font-mono text-[12px] leading-[1.55] text-ink-2">
@@ -182,7 +182,7 @@ export default async function AgentsPage({
                           )}
                           {guards.length > 0 && (
                             <div className="col-span-2 pt-2">
-                              <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+                              <div className="font-mono text-[11px] uppercase tracking-widest text-muted">
                                 Do-not-touch patterns
                               </div>
                               <ul className="mt-2 flex flex-wrap gap-2 m-0 list-none p-0">

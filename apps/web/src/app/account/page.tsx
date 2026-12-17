@@ -113,7 +113,7 @@ export default async function AccountSettingsPage() {
           >
             <Card className="p-6">
               <div className="mb-6 flex items-center gap-4">
-                <div className="flex h-[56px] w-[56px] items-center justify-center bg-gradient-to-br from-accent to-accent-deep text-[18px] font-semibold text-paper">
+                <div className="flex h-[56px] w-[56px] items-center justify-center bg-linear-to-br from-accent to-accent-deep text-[18px] font-semibold text-paper">
                   {initials}
                 </div>
                 <div>

@@ -422,7 +422,7 @@ export default async function ProjectOverview({
 
         {approvals.length > 0 && (
           <section>
-            <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+            <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">
               Awaiting your decision
             </div>
             <Card>
@@ -482,7 +482,7 @@ export default async function ProjectOverview({
         <section className="grid grid-cols-1 gap-6 md:grid-cols-2">
           <div>
             <div className="mb-3 flex items-center justify-between">
-              <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              <div className="font-mono text-[11px] uppercase tracking-widest text-muted">
                 Recent runs
               </div>
               <LinkButton
@@ -529,7 +529,7 @@ export default async function ProjectOverview({
 
           <div data-tour="changesets">
             <div className="mb-3 flex items-center justify-between">
-              <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              <div className="font-mono text-[11px] uppercase tracking-widest text-muted">
                 Recent changesets
               </div>
               <LinkButton
@@ -556,7 +556,7 @@ export default async function ProjectOverview({
         </section>
 
         <section>
-          <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+          <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">
             Manage
           </div>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

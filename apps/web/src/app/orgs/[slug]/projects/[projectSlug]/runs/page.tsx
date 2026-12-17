@@ -64,7 +64,7 @@ const PR_STATE_CLASS: Record<string, string> = {
 };
 
 const selectCls =
-  'h-[36px] border border-hair bg-paper-2 px-2 text-[13px] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]';
+  'h-[36px] border border-hair bg-paper-2 px-2 text-[13px] text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]';
 
 export default async function RunsListPage({
   params,
@@ -138,7 +138,7 @@ export default async function RunsListPage({
         <section aria-labelledby="efficiency-heading" className="mb-6">
           <h2
             id="efficiency-heading"
-            className="m-0 mb-2 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted"
+            className="m-0 mb-2 font-mono text-[11px] font-normal uppercase tracking-widest text-muted"
           >
             Efficiency · last {efficiency.runs} {efficiency.runs === 1 ? 'run' : 'runs'}
           </h2>
@@ -159,17 +159,21 @@ export default async function RunsListPage({
         className="mb-4 flex flex-wrap items-end gap-2"
       >
         <label className="flex min-w-[200px] flex-1 flex-col gap-1">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">Search</span>
+          <span className="font-mono text-[10.5px] uppercase tracking-widest text-muted">
+            Search
+          </span>
           <input
             type="search"
             name="q"
             defaultValue={filters.q ?? ''}
             placeholder="Task, change title or PR number"
-            className="h-[36px] w-full border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+            className="h-[36px] w-full border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">Status</span>
+          <span className="font-mono text-[10.5px] uppercase tracking-widest text-muted">
+            Status
+          </span>
           <select name="status" defaultValue={filters.status ?? ''} className={selectCls}>
             <option value="">Any status</option>
             {RUN_STATUS_FILTERS.map((s) => (
@@ -180,7 +184,9 @@ export default async function RunsListPage({
           </select>
         </label>
         <label className="flex flex-col gap-1">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">Pull request</span>
+          <span className="font-mono text-[10.5px] uppercase tracking-widest text-muted">
+            Pull request
+          </span>
           <select name="pr" defaultValue={filters.pr ?? ''} className={selectCls}>
             <option value="">With or without</option>
             <option value="yes">Opened a PR</option>
@@ -286,14 +292,16 @@ function RunRow({ run: r, href, last }: { run: RunListItem; href: string; last: 
             {/* The title link covers the whole row (after:inset-0); PR and issue links sit above it. */}
             <Link
               href={href}
-              className={`min-w-0 break-words text-[14.5px] font-medium tracking-[-0.005em] no-underline after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:shadow-[inset_0_0_0_2px_var(--accent)] ${
+              className={`min-w-0 wrap-break-word text-[14.5px] font-medium tracking-[-0.005em] no-underline after:absolute after:inset-0 after:content-[''] focus-visible:outline-hidden focus-visible:after:shadow-[inset_0_0_0_2px_var(--accent)] ${
                 r.title ? 'text-ink' : 'text-ink-2'
               }`}
             >
               {title}
             </Link>
           </div>
-          {r.goal && <p className="mt-0.5 line-clamp-1 break-words text-[13px] text-ink-2">{r.goal}</p>}
+          {r.goal && (
+            <p className="mt-0.5 line-clamp-1 wrap-break-word text-[13px] text-ink-2">{r.goal}</p>
+          )}
           {/* Outcome line. When the run opened PRs, the PRs themselves are the outcome: linked, with their state. */}
           <div className="relative z-10 mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]">
             {prs.length > 0 ? (

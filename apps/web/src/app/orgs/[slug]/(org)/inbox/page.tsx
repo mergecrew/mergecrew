@@ -96,7 +96,7 @@ export default async function InboxPage({
               <li
                 key={a.id}
                 id={approvalAnchorId(a.id)}
-                className="scroll-mt-6 target:outline target:outline-2 target:outline-accent"
+                className="scroll-mt-6 target:outline-solid target:outline-2 target:outline-accent"
               >
                 <Card>
                   <div className="grid grid-cols-[56px_1fr_auto] gap-4 px-5 py-5">
@@ -155,7 +155,7 @@ function GenericItem({ item }: { item: InboxItem }) {
           {pr.label} →
         </a>
       )}
-      <pre className="mt-2 m-0 max-h-[140px] overflow-auto border-l-[3px] border-hair bg-bg-2 p-2 font-mono text-[11.5px] leading-[1.5] text-ink-2 whitespace-pre-wrap">
+      <pre className="mt-2 m-0 max-h-[140px] overflow-auto border-l-[3px] border-hair bg-bg-2 p-2 font-mono text-[11.5px] leading-normal text-ink-2 whitespace-pre-wrap">
         {JSON.stringify(item.details, null, 2)}
       </pre>
     </div>

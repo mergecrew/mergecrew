@@ -75,14 +75,12 @@ export function AlertRoutesForm({
           </tbody>
         </table>
       </Card>
-      <p className="m-0 text-[12px] text-muted">
+      <p className="text-[12px] text-muted">
         Changes apply on the next event — no restart needed. Rows still on the
         seeded default are marked with a small chip; toggling any channel writes
         an explicit route.
       </p>
-      {!canEdit && (
-        <p className="m-0 text-[12px] text-muted">Only admins can edit alert routes.</p>
-      )}
+      {!canEdit && <p className="text-[12px] text-muted">Only admins can edit alert routes.</p>}
     </div>
   );
 }
@@ -124,7 +122,7 @@ function RouteRow({
         <div className="flex items-center gap-2">
           <span className="font-medium">{meta?.label}</span>
           {row.isDefault && (
-            <span className="border border-hair px-[6px] py-[1px] font-mono text-[10px] uppercase tracking-[0.08em] text-muted">
+            <span className="border border-hair px-[6px] py-px font-mono text-[10px] uppercase tracking-[0.08em] text-muted">
               default
             </span>
           )}

@@ -191,7 +191,7 @@ function PassRateTile({
 }) {
   return (
     <div className="border border-hair bg-paper px-[18px] py-[16px]">
-      <span className="mb-[10px] flex items-center justify-between font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+      <span className="mb-[10px] flex items-center justify-between font-mono text-[10.5px] uppercase tracking-widest text-muted">
         <span>Step pass rate</span>
         {projectRate != null && orgRate != null && (
           <OrgCompareChip diff={projectRate - orgRate} unit="pp" />
@@ -199,7 +199,7 @@ function PassRateTile({
       </span>
       <div
         className={
-          'text-[26px] font-medium leading-none tracking-[-0.025em] whitespace-nowrap ' +
+          'text-[26px] font-medium leading-none tracking-tight whitespace-nowrap ' +
           (projectRate != null && projectRate >= 95
             ? 'text-positive-deep'
             : '')
@@ -240,13 +240,13 @@ function LatencyTile({
     orgP95 > 0 && p95 > 0 ? ((p95 - orgP95) / orgP95) * 100 : null;
   return (
     <div className="border border-hair bg-paper px-[18px] py-[16px]">
-      <span className="mb-[10px] flex items-center justify-between font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+      <span className="mb-[10px] flex items-center justify-between font-mono text-[10.5px] uppercase tracking-widest text-muted">
         <span>p95 step latency</span>
         {diffPct != null && (
           <OrgCompareChip diff={diffPct} unit="pct" invert />
         )}
       </span>
-      <div className="text-[26px] font-medium leading-none tracking-[-0.025em] whitespace-nowrap">
+      <div className="text-[26px] font-medium leading-none tracking-tight whitespace-nowrap">
         {p95 > 0 ? formatMs(p95) : '—'}
       </div>
       <div className="mt-[6px] truncate text-[12.5px] text-ink-2">
@@ -308,9 +308,7 @@ function SeriesCard({
   const max = maxOverride ?? Math.max(0, ...rows.map((r) => r.value));
   return (
     <div>
-      <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
-        {title}
-      </div>
+      <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">{title}</div>
       <Card className="p-5">
         {rows.length === 0 ? (
           <p className="m-0 text-[13px] text-muted">No data.</p>

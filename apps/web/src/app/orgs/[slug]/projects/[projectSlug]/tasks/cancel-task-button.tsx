@@ -64,7 +64,7 @@ export function CancelTaskButton({
         </Button>
       </div>
       {error && (
-        <p role="alert" className="m-0 max-w-[22rem] text-right text-[12px] text-energy-deep">
+        <p role="alert" className="m-0 max-w-88 text-right text-[12px] text-energy-deep">
           {error}
         </p>
       )}

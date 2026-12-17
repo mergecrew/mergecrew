@@ -31,8 +31,12 @@ export function ErrorView({
 
   return (
     <main className="mx-auto flex min-h-[60vh] max-w-xl flex-col justify-center px-6 py-16 text-ink">
-      <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">Something went wrong</div>
-      <h1 className="mt-2 text-[26px] font-medium tracking-[-0.02em]">This page couldn&apos;t load</h1>
+      <div className="font-mono text-[11px] uppercase tracking-widest text-muted">
+        Something went wrong
+      </div>
+      <h1 className="mt-2 text-[26px] font-medium tracking-[-0.02em]">
+        This page couldn&apos;t load
+      </h1>
       <p className="mt-3 text-[13.5px] leading-[1.55] text-ink-2">
         The request failed before the page could render. It may be temporary: try again, or go back
         and pick up from there. Nothing you saved before this was lost.

@@ -1,6 +1,49 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+/* The theme (colours, fonts, shadows, radii, animations) stays in the JS
+   config. */
+@config '../../tailwind.config.mts';
+
+/* Tailwind v3 defaults that v4's preflight changed, kept so the UI looks
+   and behaves the same: grey default borders, grey placeholders, pointer
+   cursor on buttons, centred modal dialogs, and the browser's white form
+   fields and 1px table-cell padding, which v3 left alone. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  dialog {
+    margin: auto;
+  }
+
+  input:where(
+    :not([type='button'], [type='reset'], [type='submit'], [type='checkbox'], [type='radio'])
+  ),
+  select,
+  textarea {
+    background-color: Field;
+  }
+
+  td,
+  th {
+    padding: 1px;
+  }
+}
 
 :root {
   /* Neutrals */
@@ -51,7 +94,7 @@ html, body {
 ::selection { background: var(--accent); color: var(--paper); }
 
 /* Hero underline keyframes used by the landing page. The animation
-   utility is wired in tailwind.config.ts. */
+   utility is wired in tailwind.config.mts. */
 @keyframes ul-in {
   to { transform: scaleX(1); }
 }
