@@ -1,5 +1,5 @@
 /**
- * Sandbox mode guard for production.
+ * Sandbox mode guard.
  *
  * `RUNNER_SANDBOX=process` runs build and test commands inside the
  * supervisor's own process tree, with no filesystem, network or
@@ -8,22 +8,28 @@
  * operator sets the explicit opt-in below, which is named so it stands
  * out in any `.env` review.
  *
+ * `kubernetes` and `fargate` are refused in every environment until
+ * their sandboxes get the repository checkout (see
+ * UNSUPPORTED_SANDBOX_MODES in @mergecrew/sandbox-driver).
+ *
  * The default mode (RUNNER_SANDBOX unset) is `docker`.
  */
-import { resolveSandboxMode } from '@mergecrew/sandbox-driver';
+import { resolveSandboxMode, unsupportedSandboxModeError } from '@mergecrew/sandbox-driver';
 
 export const UNSANDBOXED_OPT_IN_ENV = 'MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER';
 
 /** Returns an error message when the sandbox mode is not allowed in this environment, else null. */
 export function sandboxModeError(env: NodeJS.ProcessEnv): string | null {
+  const unsupported = unsupportedSandboxModeError(env.RUNNER_SANDBOX);
+  if (unsupported) return unsupported;
   const mode = resolveSandboxMode(env.RUNNER_SANDBOX);
   if (mode !== 'process') return null;
   if ((env.NODE_ENV ?? '').trim() !== 'production') return null;
   if ((env[UNSANDBOXED_OPT_IN_ENV] ?? '').trim() === '1') return null;
   return (
     'RUNNER_SANDBOX=process runs build steps inside the runner itself and is for local development only; ' +
-    'it is refused when NODE_ENV=production. Unset RUNNER_SANDBOX (the default is docker) or pick another ' +
-    `container driver (kubernetes / fargate). To run unsandboxed anyway, set ${UNSANDBOXED_OPT_IN_ENV}=1.`
+    'it is refused when NODE_ENV=production. Unset RUNNER_SANDBOX (the default is docker). ' +
+    `To run unsandboxed anyway, set ${UNSANDBOXED_OPT_IN_ENV}=1.`
   );
 }
 

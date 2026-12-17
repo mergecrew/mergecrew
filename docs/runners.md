@@ -120,7 +120,7 @@ Run a project's install step (or any run of a Node project) and look for `"event
 - Sandboxes on the network can reach each other's open ports. They only listen while a command runs (a test server, for example), but if you host organizations that must not see each other at all, keep in mind that this is one shared network.
 - A host you allow can be used to send data out (publishing a package, for example). Allow what builds need, nothing more.
 - Without TLS interception the proxy can't stop a client that asks for an allowed name and then talks to another site behind the same CDN.
-- Bring-your-own runners, and the `kubernetes` and `fargate` drivers, don't use the proxy: k8s and Fargate filter by network policy and security group, and a bring-your-own runner's sandboxes have no network.
+- Bring-your-own runners don't use the proxy: their sandboxes have no network.
 
 **Upgrading from `RUNNER_EGRESS_NETWORK`.** Earlier releases documented an nftables script for a host-managed egress network. It is gone: its `forward` policy dropped traffic for every container on the host. `RUNNER_EGRESS_NETWORK` (and `RUNNER_DNS_RESOLVER`) still work and log a deprecation warning, and are ignored once the proxy is configured. To move over, set `RUNNER_EGRESS_PROXY_SECRET`, unset `RUNNER_EGRESS_NETWORK`, redeploy, then undo the script: `sudo nft delete table inet mergecrew`, delete `/etc/nftables.d/mergecrew-egress.conf` and its `include` line in `/etc/sysconfig/nftables.conf`, and `docker network rm mergecrew-egress`.
 
@@ -314,11 +314,15 @@ The built-in runner uses the `docker` driver unless you set `RUNNER_SANDBOX`:
 | `RUNNER_SANDBOX`     | Each step runs as                 | Use                                                                                                 |
 | -------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------- |
 | unset or `docker`    | a container on the runner's host  | The default.                                                                                        |
-| `kubernetes` / `k8s` | a Job in a sandbox namespace      | You already run a cluster.                                                                          |
-| `fargate`            | an ECS task                       | You run on AWS and want a VM boundary per step.                                                     |
+| `kubernetes` / `k8s` | a Job in a sandbox namespace      | Not supported yet: the runner refuses it at startup.                                                |
+| `fargate`            | an ECS task                       | Not supported yet: the runner refuses it at startup.                                                |
 | `process`            | commands inside the runner itself | Local development only. Refused in production unless `MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1`. |
 
+> **Not supported yet.** The `kubernetes` and `fargate` drivers don't work yet: their sandboxes don't receive the repository checkout, so an agent's build and test commands wouldn't see the code it reads and edits. The runner exits at startup with `RUNNER_SANDBOX=… is not supported yet`, and `scripts/check-prod-env.sh` fails on them. Use the `docker` driver. The chart, the Terraform module and the settings below stay for when they're supported.
+
 ### Kubernetes
+
+Not supported yet (see above).
 
 Install the runner with the chart in `infra/k8s/runner`:
 
@@ -340,6 +344,8 @@ Each step's Job runs as uid 1001 with a read-only root, no capabilities, `Runtim
 
 ### Fargate
 
+Not supported yet (see above).
+
 `infra/terraform/fargate-runner` creates the cluster, task definition, security group (egress limited to `egress_cidrs`) and a task role limited to the SSM channels ECS Exec needs and log writes. Wire its outputs into the runner:
 
 ```sh
@@ -351,11 +357,11 @@ RUNNER_FARGATE_SUBNETS=subnet-aaa,subnet-bbb
 RUNNER_FARGATE_SG=sg-0123456789abcdef0
 ```
 
-Region, cluster, task definition and subnets are required. Tasks launch in private subnets without a public IP, so they need a NAT route out. Commands run through ECS Exec, which shells out to the AWS CLI v2 and the `session-manager-plugin` on the runner host; the stock runner image doesn't include them. Expect a 30–60 second cold start per step (the runner logs a `fargate.cold_start_ms` metric), so prefer `docker` or `kubernetes` for short steps.
+Region, cluster, task definition and subnets are required. Tasks launch in private subnets without a public IP, so they need a NAT route out. Commands run through ECS Exec, which shells out to the AWS CLI v2 and the `session-manager-plugin` on the runner host; the stock runner image doesn't include them. Expect a 30–60 second cold start per step (the runner logs a `fargate.cold_start_ms` metric), so prefer `docker` for short steps.
 
 ## Runner workspace images
 
-On the `docker`, `kubernetes` and `fargate` drivers, a step's commands run in a workspace image. A project picks one in `mergecrew.yaml`:
+On the `docker` driver, a step's commands run in a workspace image. A project picks one in `mergecrew.yaml`:
 
 ```yaml
 runner:

@@ -1,5 +1,7 @@
 # AWS deployment (ECS Fargate)
 
+> **The runner service can't run agent steps yet.** It uses the runner's default `docker` sandbox driver, which needs a Docker daemon, and a Fargate task has none. The runner's `fargate` sandbox driver isn't supported yet either ([`infra/terraform/fargate-runner`](../terraform/fargate-runner/README.md)). The other services deploy as described below.
+
 This Terraform module provisions the **service-plane** for Mergecrew on AWS:
 ECS cluster, four Fargate services (api / orchestrator / runner /
 worker-cron), the public ALB for the API, ECR repositories, IAM roles,

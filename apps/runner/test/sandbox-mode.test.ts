@@ -6,9 +6,20 @@ import {
 } from '../src/sandbox-mode.js';
 
 describe('sandboxModeError', () => {
-  it('allows the default (docker) and other container drivers in production', () => {
-    for (const RUNNER_SANDBOX of [undefined, '', 'docker', 'kubernetes', 'k8s', 'fargate']) {
+  it('allows the default (docker) driver in production', () => {
+    for (const RUNNER_SANDBOX of [undefined, '', 'docker', ' Docker ']) {
       expect(sandboxModeError({ NODE_ENV: 'production', RUNNER_SANDBOX })).toBeNull();
+    }
+  });
+
+  it('refuses the kubernetes and fargate drivers in every environment', () => {
+    for (const NODE_ENV of [undefined, 'development', 'production']) {
+      for (const RUNNER_SANDBOX of ['kubernetes', 'k8s', 'fargate']) {
+        const err = sandboxModeError({ NODE_ENV, RUNNER_SANDBOX, [UNSANDBOXED_OPT_IN_ENV]: '1' });
+        expect(err).toMatch(
+          /not supported yet: the sandbox doesn't receive the repository checkout/,
+        );
+      }
     }
   });
 

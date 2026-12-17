@@ -1,0 +1,5 @@
+The Kubernetes sandbox driver is not supported yet. The runner in this
+release refuses RUNNER_SANDBOX=kubernetes at startup and exits, because
+the per-step sandbox Jobs don't receive the repository checkout.
+
+Use the docker sandbox driver instead. See docs/runners.md#kubernetes.

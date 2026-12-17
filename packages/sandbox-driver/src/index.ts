@@ -85,9 +85,11 @@ export {
 } from './safe-fs.js';
 export {
   DEFAULT_SANDBOX_MODE,
+  UNSUPPORTED_SANDBOX_MODES,
   buildSandboxDriver,
   buildSandboxDriverAsync,
   resolveSandboxMode,
+  unsupportedSandboxModeError,
   type SandboxFactoryOpts,
   type SandboxMode,
 } from './factory.js';

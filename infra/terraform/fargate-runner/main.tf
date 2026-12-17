@@ -1,5 +1,8 @@
 // Fargate runner module (#578).
 //
+// Not functional yet: the runner refuses RUNNER_SANDBOX=fargate. See
+// README.md.
+//
 // Provisions:
 //   - ECS cluster (or reuses one passed via var.cluster_name).
 //   - Task definition for the mergecrew runner sandbox: vCPU/memory,
