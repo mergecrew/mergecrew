@@ -203,6 +203,8 @@ sudo pg_dropcluster 16 main                 # once everything checks out
 
 Check that `listen_addresses` and the Docker bridge line in `pg_hba.conf` carried over.
 
+**Queue library upgrades** (BullMQ 5 to 6, for example) need no migration step. The new version reads the jobs the old one left in Redis as they are, so deploy as usual and let `deploy.sh` restart every service together; don't keep old and new services running side by side for longer than the restart. Waiting and delayed jobs run on the new version, and jobs that were running when the old services stopped are retried once their lock expires, as on any restart. BullMQ 6 refuses legacy repeatable-job data, which Mergecrew doesn't create: `redis-cli --scan --pattern 'bull:*:repeat'` prints nothing. Rolling back with `deploy.sh` works too. The Redis client opens connections with RESP3 (`HELLO 3`) and falls back to RESP2 on Redis older than 6; a proxy in front of Redis that rejects `HELLO` with some other error fails the connection.
+
 ## Back up and restore
 
 Back up, off the host:
