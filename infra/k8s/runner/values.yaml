@@ -1,5 +1,9 @@
 # Default values for the mergecrew runner Helm chart.
 # Operators override these via `helm install --set …` or `--values prod.yaml`.
+#
+# NOT SUPPORTED YET: the runner refuses RUNNER_SANDBOX=kubernetes at
+# startup, because the sandbox Jobs don't receive the repository
+# checkout. See README.md and docs/runners.md#kubernetes.
 
 image:
   # Mergecrew runner supervisor (the long-lived workload that consumes
@@ -30,8 +34,9 @@ resources:
 sandboxNamespace: mergecrew-runners
 
 env:
-  # Set to `kubernetes` to enable the K8sDriver. Other supported modes:
-  # process, docker. See packages/sandbox-driver/src/factory.ts.
+  # Selects the K8sDriver, which the runner refuses for now (not
+  # supported yet; see the note at the top). See
+  # packages/sandbox-driver/src/factory.ts.
   RUNNER_SANDBOX: "kubernetes"
   # When the supervisor runs inside the same cluster, use in-cluster auth.
   # Otherwise leave as `default` and mount a kubeconfig as a Secret.

@@ -80,9 +80,12 @@ if (imageError) {
 
 // Production requires a container sandbox: the process driver runs
 // build steps inside this process tree and is for local development.
+// The kubernetes and fargate drivers are refused in every environment
+// until their sandboxes get the repository checkout.
 const sandboxError = sandboxModeError(process.env);
 if (sandboxError) {
   logger.fatal({ event: 'runner.sandbox_mode_refused' }, sandboxError);
+  if (process.env.NODE_ENV !== 'production') process.stderr.write(`FATAL: ${sandboxError}\n`);
   process.exit(1);
 }
 // Operator ceilings for sandbox containers (pids, timeouts, lifetime,
@@ -177,6 +180,7 @@ const SLOT_RETRY_MS = Number(process.env.RUNNER_SLOT_RETRY_MS ?? 5_000);
 // Async path so the k8s driver can lazy-import `@kubernetes/client-node`
 // (#577) — process + docker modes return synchronously and bypass the
 // import. Promise resolution happens before the worker starts consuming.
+// (kubernetes and fargate are refused above for now.)
 const driverFactoryOpts = {
   mode: process.env.RUNNER_SANDBOX,
   defaultImage: process.env.RUNNER_DEFAULT_IMAGE,

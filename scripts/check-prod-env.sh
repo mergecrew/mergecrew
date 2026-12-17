@@ -8,10 +8,10 @@
 #   DATABASE_MIGRATE_URL  mergecrew_migrator  (migrate service only)
 #
 # Also requires SKILL_SIGNING_KEY (runner skill policy HMAC key),
-# REDIS_PASSWORD with a matching REDIS_URL, and a container sandbox
-# driver: RUNNER_SANDBOX unset (docker), docker, kubernetes or fargate.
-# RUNNER_SANDBOX=process is for local development and is refused unless
-# MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
+# REDIS_PASSWORD with a matching REDIS_URL, and the docker sandbox
+# driver: RUNNER_SANDBOX unset or docker. kubernetes and fargate aren't
+# supported yet. RUNNER_SANDBOX=process is for local development and is
+# refused unless MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1.
 # MERGECREW_DEV_AUTO_LOGIN must be off.
 # DOCKER_GID must match the group of /var/run/docker.sock (docker-proxy).
 # MERGECREW_STEP_CREDENTIAL_KEY signs the runner's per-step credentials.
@@ -100,19 +100,22 @@ fi
 # Sandbox driver. Unset means docker. The process driver runs build
 # steps inside the runner container with no isolation; the runner itself
 # refuses it in production, and failing here keeps the running stack
-# untouched.
+# untouched. The runner refuses kubernetes and fargate too, for now.
 sandbox_mode="$(env_value RUNNER_SANDBOX | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 unsandboxed_opt_in="$(env_value MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER)"
 case "${sandbox_mode:-docker}" in
-  docker | kubernetes | k8s | fargate) ;;
+  docker) ;;
+  kubernetes | k8s | fargate)
+    err "RUNNER_SANDBOX=$sandbox_mode is not supported yet: the sandbox doesn't receive the repository checkout. Use docker (unset RUNNER_SANDBOX)."
+    ;;
   process)
     if [ "$unsandboxed_opt_in" = "1" ]; then
       echo "WARNING: RUNNER_SANDBOX=process with MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1: build steps run unsandboxed inside the runner container." >&2
     else
-      err "RUNNER_SANDBOX=process is for local development only. Unset it (the default is docker) or use kubernetes / fargate. To run unsandboxed in production anyway, set MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1."
+      err "RUNNER_SANDBOX=process is for local development only. Unset it (the default is docker). To run unsandboxed in production anyway, set MERGECREW_UNSAFE_ALLOW_UNSANDBOXED_RUNNER=1."
     fi
     ;;
-  *) err "RUNNER_SANDBOX must be unset, docker, kubernetes or fargate; got '$sandbox_mode'." ;;
+  *) err "RUNNER_SANDBOX must be unset or docker; got '$sandbox_mode'." ;;
 esac
 
 # Sandbox egress proxy (optional): one secret shared by the runner and

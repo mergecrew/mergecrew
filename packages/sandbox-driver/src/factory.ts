@@ -76,10 +76,35 @@ export function resolveSandboxMode(mode: string | undefined): string {
 }
 
 /**
+ * Sandbox modes the factory recognises but refuses for now. Their
+ * sandboxes don't receive the repository checkout: the agent's file
+ * tools edit the runner's own copy of the repo, which a Kubernetes Job
+ * or an ECS task never sees. The drivers and their wiring below stay
+ * for that fix.
+ */
+export const UNSUPPORTED_SANDBOX_MODES: readonly string[] = ['kubernetes', 'fargate'];
+
+/**
+ * The startup error for a RUNNER_SANDBOX value in
+ * UNSUPPORTED_SANDBOX_MODES, or null for any other value.
+ */
+export function unsupportedSandboxModeError(mode: string | undefined): string | null {
+  const raw = resolveSandboxMode(mode);
+  if (!UNSUPPORTED_SANDBOX_MODES.includes(raw)) return null;
+  return (
+    `RUNNER_SANDBOX=${raw} is not supported yet: the sandbox doesn't receive the repository checkout. ` +
+    'Use docker (unset RUNNER_SANDBOX).'
+  );
+}
+
+/**
  * Resolve the configured sandbox driver. Defaults to `docker`. Unknown
- * modes throw so a typo doesn't silently fall back to another driver.
+ * modes throw so a typo doesn't silently fall back to another driver,
+ * and so do the modes that aren't supported yet.
  */
 export async function buildSandboxDriverAsync(opts: SandboxFactoryOpts = {}): Promise<SandboxDriver> {
+  const unsupported = unsupportedSandboxModeError(opts.mode);
+  if (unsupported) throw new Error(unsupported);
   const raw = resolveSandboxMode(opts.mode);
   if (raw === 'kubernetes') {
     if (!opts.k8sNamespace) {
@@ -126,6 +151,8 @@ function splitCsv(v: string): string[] {
 }
 
 export function buildSandboxDriver(opts: SandboxFactoryOpts = {}): SandboxDriver {
+  const unsupported = unsupportedSandboxModeError(opts.mode);
+  if (unsupported) throw new Error(unsupported);
   const raw = resolveSandboxMode(opts.mode);
   if (raw === 'kubernetes') {
     throw new Error(

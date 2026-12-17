@@ -260,6 +260,6 @@ Each event carries a random install id, a timestamp and the Mergecrew version. N
 
 ## Kubernetes
 
-There's a Helm chart for the five services in [`infra/helm/mergecrew`](../infra/helm/mergecrew/README.md). Bring your own Postgres, Redis and Ingress; the chart doesn't run migrations, so run the `ghcr.io/mergecrew/api:<tag>-migrate` image with `DATABASE_MIGRATE_URL` before each upgrade. It is less exercised than the single-host path above, so compare its settings with the [required settings](#required-settings). To run agent steps as Kubernetes Jobs, see [Runners § Kubernetes](runners.md#kubernetes).
+There's a Helm chart for the five services in [`infra/helm/mergecrew`](../infra/helm/mergecrew/README.md). Bring your own Postgres, Redis and Ingress; the chart doesn't run migrations, so run the `ghcr.io/mergecrew/api:<tag>-migrate` image with `DATABASE_MIGRATE_URL` before each upgrade. It is less exercised than the single-host path above, so compare its settings with the [required settings](#required-settings). The chart's runner uses the default `docker` sandbox driver, which needs a Docker daemon that the chart doesn't give the pod, so it can't run agent steps yet. Running steps as Kubernetes Jobs (`RUNNER_SANDBOX=kubernetes`, the `infra/k8s/runner` chart) isn't supported yet either: the sandbox doesn't receive the repository checkout ([Runners § Kubernetes](runners.md#kubernetes)).
 
 When something breaks, start with [Troubleshooting](troubleshooting.md).

@@ -14,7 +14,7 @@
 #                 openssh-client, git, ...).
 #   runtime-slim  node:26-bookworm-slim + git, ca-certificates, gosu and
 #                 the docker CLI. Only for container sandbox drivers
-#                 (RUNNER_SANDBOX=docker, kubernetes, fargate), where
+#                 (RUNNER_SANDBOX=docker), where
 #                 builds run in separate sandbox containers and the
 #                 runner process itself only needs node, git and the
 #                 docker CLI. Sets MERGECREW_RUNNER_IMAGE_VARIANT=slim;

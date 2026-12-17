@@ -3,6 +3,8 @@ name: mergecrew-runner
 description: |
   Mergecrew runner supervisor deployed onto Kubernetes, with per-step Jobs
   dispatched into an isolated namespace by the in-process K8sDriver (#577).
+  Not supported yet: the runner refuses RUNNER_SANDBOX=kubernetes because
+  the sandbox Jobs don't receive the repository checkout.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

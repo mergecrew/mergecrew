@@ -3,7 +3,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ProcessDriver } from '../src/process-driver.js';
-import { DEFAULT_SANDBOX_MODE, buildSandboxDriver, resolveSandboxMode } from '../src/factory.js';
+import {
+  DEFAULT_SANDBOX_MODE,
+  buildSandboxDriver,
+  buildSandboxDriverAsync,
+  resolveSandboxMode,
+  unsupportedSandboxModeError,
+} from '../src/factory.js';
 
 // These tests spawn real processes; shared CI runners can take longer than
 // the 5 s default, so the block gets an explicit timeout.
@@ -183,6 +189,27 @@ describe('buildSandboxDriver', () => {
 
   it('throws for unknown modes', () => {
     expect(() => buildSandboxDriver({ mode: 'firecracker' })).toThrow(/not recognized/);
+  });
+
+  it('refuses the kubernetes and fargate drivers, which are not supported yet', async () => {
+    for (const mode of ['kubernetes', 'k8s', 'K8S', 'fargate', ' Fargate ']) {
+      const err = unsupportedSandboxModeError(mode);
+      expect(err).toMatch(
+        /is not supported yet: the sandbox doesn't receive the repository checkout/,
+      );
+      expect(err).toMatch(/Use docker/);
+      expect(() => buildSandboxDriver({ mode })).toThrow(/not supported yet/);
+      // Before any cluster or AWS client is built, so no settings are needed.
+      await expect(buildSandboxDriverAsync({ mode })).rejects.toThrow(/not supported yet/);
+    }
+    expect(unsupportedSandboxModeError('k8s')).toMatch(/^RUNNER_SANDBOX=kubernetes /);
+  });
+
+  it('accepts the docker and process modes', async () => {
+    for (const mode of [undefined, '', 'docker', 'process', 'firecracker']) {
+      expect(unsupportedSandboxModeError(mode)).toBeNull();
+    }
+    expect((await buildSandboxDriverAsync({ mode: 'docker' })).name).toBe('docker');
   });
 
   it('logs a warning when running in process mode and a logger is supplied', () => {
