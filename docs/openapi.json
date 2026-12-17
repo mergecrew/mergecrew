@@ -2359,6 +2359,20 @@
         ]
       }
     },
+    "/v1/integrations/github/status": {
+      "get": {
+        "operationId": "GitHubAppController_status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "GitHubApp"
+        ]
+      }
+    },
     "/v1/integrations/github/install": {
       "get": {
         "operationId": "GitHubAppController_install",
