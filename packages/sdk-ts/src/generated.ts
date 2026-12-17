@@ -2068,6 +2068,22 @@ export interface paths {
         patch: operations["LlmController_updateProfile"];
         trace?: never;
     };
+    "/v1/integrations/github/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GitHubAppController_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/integrations/github/install": {
         parameters: {
             query?: never;
@@ -5663,6 +5679,23 @@ export interface operations {
         };
     };
     LlmController_updateProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    GitHubAppController_status: {
         parameters: {
             query?: never;
             header?: never;
