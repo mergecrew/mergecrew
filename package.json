@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@next/eslint-plugin-next": "^16.4.6",
+    "@next/eslint-plugin-next": "^16.5.1",
     "@types/node": "^26.6.6",
     "dotenv": "^18.0.10",
     "dotenv-cli": "^8.0.0",
