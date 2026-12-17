@@ -43,6 +43,54 @@ A workflow for the Action can already produce a verdict Mergecrew can read. It:
 
 We will model the external reviewer as a Reviewer-kind agent whose step is completed by GitHub instead of by a runner. After the verdict, everything follows the path a built-in Reviewer takes today.
 
+### Overview
+
+The careful graph is unchanged. Only the Reviewer step is completed differently:
+
+```mermaid
+flowchart LR
+  P[Planner] --> C[Coder]
+  C -->|pushes to the PR branch| W{{"Reviewer step, waiting_external"}}
+  W -->|"request changes, with findings"| C
+  W -->|approve on the current head| RDY["Mark ready, emit CHANGESET_REVIEW_POSTED"]
+  RDY --> AM["Auto-merge pass: CI, risk, head SHA"]
+  W -->|"changes at the round cap"| EX["REVIEW_LOOP_EXHAUSTED, held for the owner"]
+  W -->|"timeout, onTimeout: hold"| HOLD["Draft PR held for the owner"]
+  W -->|"timeout, onTimeout: built_in"| SR[Stock Reviewer]
+  SR -->|approve| RDY
+  SR -->|request changes| C
+```
+
+One round, from the Coder's push to the next step:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant O as Orchestrator
+  participant R as Runner (Coder)
+  participant GH as GitHub PR
+  participant CA as Claude Action (personal plan)
+  participant WC as worker-cron
+  O->>R: dispatch the Coder step
+  R->>GH: push commits to the PR branch (draft PR)
+  R-->>O: step completed
+  O->>O: dispatch the Reviewer: no runner job, step waiting_external with a deadline
+  GH->>CA: pull_request synchronize
+  CA->>GH: inline comments and the sticky summary (Reviewed sha7, Verdict)
+  GH-->>O: webhook, only a poke saying which PR
+  WC-->>O: periodic pass for missed webhooks and the deadline
+  O->>GH: read a fresh snapshot: reviews, threads, comments, checks on the head
+  O->>O: verdict reader: allowlisted logins, current head only
+  alt request changes
+    O->>R: next Coder round on the same branch, with the findings
+  else approve
+    O->>GH: mark ready, emit CHANGESET_REVIEW_POSTED with headSha
+    Note over O,GH: the auto-merge pass merges once CI and risk allow
+  else no verdict yet
+    O->>O: keep waiting until the deadline
+  end
+```
+
 ### 1. Configuration: an `external` block in `mergecrew.yaml`
 
 ```yaml
