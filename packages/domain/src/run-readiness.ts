@@ -31,6 +31,8 @@ export const RUN_BLOCKER_CODES = [
   'runner_profile_unsupported',
   /** A self-hosted runner profile, but no runner has checked in. */
   'runner_not_checked_in',
+  /** A self-hosted runner checked in before, but not recently: it's offline. */
+  'runner_offline',
   /** No LLM provider is configured. */
   'llm_provider_missing',
   /** Providers exist, but none has the credential (or endpoint) it needs. */
@@ -113,8 +115,16 @@ export interface RunReadinessFacts {
     kind: string;
     /** Whether the org may use `instance_builtin` (see trusted-orgs). */
     trustedForBuiltin: boolean;
-    /** Self-hosted runners that are not revoked and have checked in at least once. */
+    /**
+     * Self-hosted runners that are not revoked and checked in recently
+     * (`RUNNER_ONLINE_WINDOW_MS` in `@mergecrew/db`).
+     */
     checkedInAgents: number;
+    /**
+     * When a self-hosted runner last checked in, if one ever did. Only
+     * read when none checked in recently, to say since when it's offline.
+     */
+    lastCheckInAt?: Date | string | null;
   };
   llm: {
     /**
@@ -202,6 +212,22 @@ export function llmRoutable(
 
 const withReason = (base: string, reason: string | null) => (reason ? `${base}: ${reason}` : base);
 
+/** "Dec 16, 08:03 UTC", or null for a missing or unreadable time. */
+function utcTime(at: Date | string | null | undefined): string | null {
+  if (!at) return null;
+  const d = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(d.getTime())) return null;
+  const s = d.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'UTC',
+  });
+  return `${s} UTC`;
+}
+
 /** Evaluate readiness. Pure. */
 export function evaluateRunReadiness(f: RunReadinessFacts): RunReadiness {
   const blockers: RunBlocker[] = [];
@@ -256,12 +282,22 @@ export function evaluateRunReadiness(f: RunReadinessFacts): RunReadiness {
       `runner profile '${kind}' is not yet supported`,
     );
   } else if (CHECK_IN_RUNNER_KINDS.has(kind) && f.runner.checkedInAgents < 1) {
-    add(
-      'runner_not_checked_in',
-      'runner',
-      'org',
-      'no runner has checked in yet — start one with a token from Settings → Agent tokens',
-    );
+    const lastSeen = utcTime(f.runner.lastCheckInAt);
+    if (lastSeen) {
+      add(
+        'runner_offline',
+        'runner',
+        'org',
+        `runner offline since ${lastSeen} — start it again, or start one with a token from Settings → Agent tokens`,
+      );
+    } else {
+      add(
+        'runner_not_checked_in',
+        'runner',
+        'org',
+        'no runner has checked in yet — start one with a token from Settings → Agent tokens',
+      );
+    }
   }
 
   if (f.llm.required) {

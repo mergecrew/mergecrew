@@ -8,6 +8,7 @@ import {
 } from '@/lib/auth-cookies';
 import { loginCookieWrites, postLoginPath } from '@/lib/login-cookies';
 import { verifyMagicLink } from '@/lib/magic-link';
+import { LOGIN_NEXT_COOKIE } from '@/lib/safe-next';
 
 /**
  * Magic-link callback (#1). The email contains a link to
@@ -22,9 +23,11 @@ import { verifyMagicLink } from '@/lib/magic-link';
  *
  * On success we set the API session JWT as the override cookie, or — for
  * MFA-enrolled users — the short-lived pre-MFA cookie and redirect to the
- * TOTP challenge. The API endpoint is single-use: replays return 400. On
- * error we redirect to /login with an error query, never exposing the
- * API response body to the client.
+ * TOTP challenge. A full session goes to the `next` saved when the link
+ * was requested (#873), when it's a safe same-origin path. The API
+ * endpoint is single-use: replays return 400. On error we redirect to
+ * /login with an error query, never exposing the API response body to
+ * the client.
  */
 export async function GET(req: NextRequest) {
   const u = new URL(req.url);
@@ -49,7 +52,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(new URL(`/login?error=${v.error}`, origin));
   }
 
-  const res = NextResponse.redirect(new URL(postLoginPath(v.result), origin));
+  const next = req.cookies.get(LOGIN_NEXT_COOKIE)?.value;
+  const res = NextResponse.redirect(new URL(postLoginPath(v.result, next), origin));
   for (const w of loginCookieWrites(v.result, shouldUseSecureCookies(origin))) {
     res.cookies.set(w.name, w.value, w.opts);
   }

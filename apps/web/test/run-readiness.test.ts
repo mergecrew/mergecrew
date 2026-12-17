@@ -106,6 +106,7 @@ describe('org status', () => {
 describe('blockerHref', () => {
   it('links each blocker to where it is fixed', () => {
     expect(blockerHref('runner_not_checked_in', 'acme')).toBe('/orgs/acme/settings/runner-agents');
+    expect(blockerHref('runner_offline', 'acme')).toBe('/orgs/acme/settings/runner-agents');
     expect(blockerHref('runner_profile_missing', 'acme')).toBe('/orgs/acme/settings/runner');
     expect(blockerHref('llm_provider_missing', 'acme')).toBe('/orgs/acme/settings#providers');
     expect(blockerHref('repo_not_connected', 'acme', 'web')).toBe(

@@ -65,6 +65,7 @@ export function runnerStepState(blockerCode: string | null | undefined): RunnerS
     case null:
       return 'connect';
     case 'runner_not_checked_in':
+    case 'runner_offline':
       return 'waiting';
     default:
       return 'other';

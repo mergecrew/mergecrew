@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { getPendingMfa, getSession } from '@/lib/session';
 import { api, type Session } from '@/lib/api';
 import { landingPath, type LandingTarget } from '@/lib/landing';
+import { githubInstallErrorMessage } from '@/lib/repo-connection';
 import { PreOrgNav } from '@/components/pre-org-nav';
 import { CreateOrgForm } from '@/components/create-org-form';
 import { createOrgAction } from './orgs/new/actions';
@@ -16,7 +17,11 @@ import { Surfaces } from '@/components/landing/surfaces';
 import { Quickstart } from '@/components/landing/quickstart';
 import { Footer } from '@/components/landing/footer';
 
-export default async function RootPage() {
+export default async function RootPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ github_install_error?: string | string[] }>;
+}) {
   const session = await getSession();
   if (!session) {
     // OAuth / magic-link sign-in that still owes the TOTP challenge.
@@ -28,6 +33,13 @@ export default async function RootPage() {
   // project they opened, else their most recently active org, else their
   // oldest one, and only ever an org they still belong to.
   const target = await resolveLanding(session);
+  // A GitHub App install whose link was missing or not ours comes back
+  // here (#873). Show why on the org's home page.
+  const installError = githubInstallErrorMessage((await searchParams)?.github_install_error);
+  if (target && installError) {
+    const org = target.split('/').slice(0, 3).join('/');
+    redirect(`${org}?github_install_error=${encodeURIComponent(installError.code)}`);
+  }
   if (!target) {
     // No orgs yet but someone invited this address: offer the invitation
     // before the create-org flow.

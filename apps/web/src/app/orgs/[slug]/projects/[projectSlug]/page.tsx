@@ -158,6 +158,8 @@ export default async function ProjectOverview({
     : 'Run status is unavailable right now.';
   const statusTile = projectStatusTile(readiness, schedule);
   const isDemo = Boolean(project.demo);
+  // Demo mode: every run, in every project, returns canned output.
+  const demoMode = process.env.MERGECREW_DEMO_MODE === '1';
   // The setup checklist lists every readiness blocker (runner, LLM, repo,
   // dev target, lifecycle), then offers the first run (#874). While the
   // org wizard is unfinished and edits this project, it links back to it.
@@ -285,7 +287,9 @@ export default async function ProjectOverview({
                 <div className="font-medium text-energy-deep">This is a read-only demo project</div>
                 <p className="text-[13px] text-ink-2">
                   Explore the seeded run, agent steps, and changeset. Set up your own project to
-                  trigger real runs.
+                  start runs on your repo.
+                  {demoMode &&
+                    ' Demo mode is on, so those runs return canned output too; the wizard says what to change for real work.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">

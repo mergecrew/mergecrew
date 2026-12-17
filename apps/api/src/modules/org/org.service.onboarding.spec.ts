@@ -138,6 +138,7 @@ describe('OrgService.onboarding completes steps only when they work (#871, #872)
     ['runner_profile_missing', 'no runner is connected'],
     ['runner_not_trusted', 'the built-in runner isn’t available'],
     ['runner_not_checked_in', 'no runner has checked in yet'],
+    ['runner_offline', 'runner offline since Dec 15, 08:03 UTC'],
   ])('keeps the runner step pending on %s, with the reason', async (code, message) => {
     readiness = readinessWith([{ code: code as RunBlocker['code'], area: 'runner', message }]);
     const runner = await step(makeService(null), 'runner_profile');

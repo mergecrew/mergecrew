@@ -63,6 +63,11 @@ export function RunnerStep({
           run its tests on a runner you control: one container on any machine with Docker and
           outbound HTTPS (a laptop, a cloud VM, a CI box). Nothing connects in to it.
         </p>
+      ) : blocker?.code === 'runner_offline' ? (
+        <p className="m-0" role="status">
+          <strong className="text-ink">Your runner is offline.</strong> {sentence(blocker.message)}.
+          This step completes once a runner checks in again; reload this page to check.
+        </p>
       ) : (
         <p className="m-0" role="status">
           <strong className="text-ink">Waiting for your runner to check in.</strong> Start it with a

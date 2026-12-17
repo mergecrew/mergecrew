@@ -24,6 +24,7 @@ This page lists common problems with runs, runners and a self-hosted stack, each
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `runner_profile_missing`, `runner_not_trusted`                                   | Pick a runner profile ([Runners](runners.md#runner-profiles)), or trust the org ([Self-hosting](self-hosting.md#trusted-orgs)). |
 | `runner_not_checked_in`                                                          | Start the org's runner and wait for `agent online` ([below](#bring-your-own-runner-wont-come-online)).                          |
+| `runner_offline`                                                                 | No runner has checked in for 15 minutes. Start it again ([below](#bring-your-own-runner-wont-come-online)).                     |
 | `llm_provider_missing`, `llm_provider_unusable`, `llm_no_routable_model`         | Add or fix an LLM provider, and make sure the LLM profile lists one of its models ([LLM providers](llm-providers.md)).          |
 | `spend_limit_reached`                                                            | Raise or turn off the monthly spend limit, or wait for the 1st of the month (UTC).                                              |
 | `repo_not_connected`, `repo_disabled`, `dev_target_missing`, `lifecycle_missing` | Finish the project's setup checklist ([Connect a repo](connect-repo.md)).                                                       |
@@ -109,6 +110,15 @@ This page lists common problems with runs, runners and a self-hosted stack, each
 
 **Fix.** Search the runner logs for `postReview` or `markReadyForReview`. For a permission error, update the App's permissions and accept the change on the installation; the next run works. The Mergecrew run page is the record either way.
 
+### Setup wizard can't connect a repo
+
+<a id="wizard-repo-step"></a>
+
+- **No Install GitHub App button.** This deployment has no GitHub App of its own, and Mergecrew won't send you to another deployment's App. The repo step lists the variables still missing on the API; set them ([Connect a repo](connect-repo.md#register-the-github-app)) and restart the API.
+- **A banner says the install didn't finish.** The code at the end of the banner is in the table in [Connect a repo](connect-repo.md#if-the-install-doesnt-finish).
+- **The trial stack (`docker-compose.full.yml`) can't finish the repo step.** It has demo mode on and no GitHub App, so there's nothing to install and a repo typed in by hand is refused. For real work, see [Getting started](getting-started.md#pick-a-stack-for-real-work).
+- **Signed out on the way.** Sign in again; you're sent back to the install.
+
 ### "Resource not accessible by integration"
 
 The GitHub App is installed but is missing a permission. Compare its permissions with the list in [Connect a repo](connect-repo.md), save, then accept the updated permissions on the installation (GitHub asks the account owner to review the request). Retry the run.
@@ -118,6 +128,7 @@ The GitHub App is installed but is missing a permission. Compare its permissions
 ### Bring-your-own runner won't come online
 
 - **Setup wizard's runner step stays pending.** It completes once a runner checks in with a valid token. Check the container is running (`docker ps`) and its logs show `agent online`.
+- **"Runner offline since …".** A runner checks in at least every 30 seconds while idle, and after each sandbox command while it works. Once none has checked in for 15 minutes, runs don't start and the wizard's runner step goes back to pending. Start the container again (`docker start`, or your Compose or systemd unit); it's online as soon as it polls.
 - **Runner shows offline.** Look in its logs for DNS, connection or TLS errors reaching `--api-url`. That URL must reach the API's `/v1/` routes; check a proxy isn't cutting the 30-second long-poll (allow 35 s or more).
 - **`401` in the runner logs, container exits with code 4.** The token was revoked or mistyped. Issue a new one on **Settings → Agent tokens** and start a new container with it.
 - **`setup error:` in the logs, container exits with code 2.** The line says what's missing and the fix: the Docker socket mount, `--group-add` with the socket's group, or the workspace directory mounted from the host at the same path. See [Connect a runner](runners.md#connect-a-runner).

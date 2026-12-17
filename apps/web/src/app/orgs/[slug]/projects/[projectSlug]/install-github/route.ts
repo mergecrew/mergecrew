@@ -56,13 +56,22 @@ export async function GET(
   if (r.status >= 300 && r.status < 400 && location) {
     return NextResponse.redirect(location, { status: 302 });
   }
-  // Anything else is a server error from the API's side. Surface it
-  // as a flash query param so the wizard / settings page can show
-  // the operator a hint, then send them back.
+  // Anything else is an error from the API's side. Surface it as a
+  // flash query param so the wizard / settings page can show the
+  // operator a hint, then send them back. An instance without its own
+  // GitHub App gets its own code (#873).
+  let code = `upstream_${r.status}`;
+  try {
+    const j = (await r.json()) as { error?: { code?: string } };
+    if (j?.error?.code === 'GITHUB_APP_NOT_CONFIGURED') code = 'app_not_configured';
+  } catch {
+    /* keep the status-derived code */
+  }
   const fallbackPath =
-    from === 'wizard' ? `/orgs/${slug}/onboarding` : `/orgs/${slug}/projects/${projectSlug}/settings`;
-  return NextResponse.redirect(
-    new URL(`${fallbackPath}?github_install_error=upstream_${r.status}`, origin),
-    { status: 302 },
-  );
+    from === 'wizard'
+      ? `/orgs/${slug}/onboarding`
+      : `/orgs/${slug}/projects/${projectSlug}/settings`;
+  return NextResponse.redirect(new URL(`${fallbackPath}?github_install_error=${code}`, origin), {
+    status: 302,
+  });
 }

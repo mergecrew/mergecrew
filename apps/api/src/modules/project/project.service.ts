@@ -34,6 +34,7 @@ import { EventlogService } from '../../common/eventlog.service.js';
 import { defaultConfig } from '@mergecrew/config-yaml';
 import { DEMO_PROJECT_SLUG, isInstallationBoundToOrg, sameRepoFullName } from '@mergecrew/db';
 import { githubProviderForOrg } from '../../common/github-providers.js';
+import { demoModeEnabled, manualRepoAllowed } from '../integration/github-app-setup.js';
 import { projectRunReadiness } from '../../common/run-readiness.js';
 import { scheduleTimezone } from './schedule-timezone.js';
 
@@ -109,7 +110,8 @@ const DEFAULT_STOCK_TEMPLATE_ID = 'roster';
  * to the calling org via the install flow. Same resolution as the web
  * tier's `isDevAutoLogin()`: MERGECREW_DEV_AUTO_LOGIN wins when set,
  * otherwise dev mode means NODE_ENV !== 'production'. In production dev
- * mode also needs the explicit override (see common/secrets.ts).
+ * mode also needs the explicit override (see common/secrets.ts). Demo
+ * mode refuses it too (`manualRepoAllowed`).
  */
 export function isDevMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return isDevAutoLoginEnabled(env);
@@ -492,8 +494,15 @@ export class ProjectService {
     // on an installation their org owns.
     let repo: { repoId: string; repoFullName: string; defaultBranch: string };
     if (input.installationId === 'manual') {
-      if (!isDevMode()) {
-        throw new ForbiddenError('a GitHub App installation is required to connect a repository');
+      if (!manualRepoAllowed()) {
+        // In demo mode a typed repo would complete the setup step, and
+        // every run would still be canned output with no pull request.
+        throw new ForbiddenError(
+          demoModeEnabled()
+            ? 'a GitHub App installation is required to connect a repository: demo mode is on, so runs here return canned output and never open pull requests'
+            : 'a GitHub App installation is required to connect a repository',
+          { reason: 'MANUAL_REPO_REFUSED' },
+        );
       }
       repo = { repoId: input.repoId, repoFullName: input.repoFullName, defaultBranch: input.defaultBranch };
     } else {

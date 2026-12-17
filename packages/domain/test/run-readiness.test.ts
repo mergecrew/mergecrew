@@ -50,6 +50,12 @@ describe('RUN_BLOCKER_CODES', () => {
       { kind: 'instance_builtin', trustedForBuiltin: false, checkedInAgents: 0 },
       { kind: 'mystery', trustedForBuiltin: false, checkedInAgents: 0 },
       { kind: 'agent', trustedForBuiltin: false, checkedInAgents: 0 },
+      {
+        kind: 'agent',
+        trustedForBuiltin: false,
+        checkedInAgents: 0,
+        lastCheckInAt: '2026-12-15T08:03:00Z',
+      },
     ];
     const llms: RunReadinessFacts['llm'][] = [
       { required: true, providers: [], profiles: [] },
@@ -168,6 +174,33 @@ describe('evaluateRunReadiness', () => {
     f.runner = { kind, trustedForBuiltin: trusted, checkedInAgents: agents };
     expect(codes(f)).toEqual([code]);
     expect(evaluateRunReadiness(f).status).toBe('setup_incomplete');
+  });
+
+  it('says since when a runner that checked in before is offline', () => {
+    const f = ready();
+    f.runner = {
+      kind: 'agent',
+      trustedForBuiltin: false,
+      checkedInAgents: 0,
+      lastCheckInAt: new Date('2026-12-15T08:03:00Z'),
+    };
+    const r = evaluateRunReadiness(f);
+    expect(r.blockers).toEqual([
+      expect.objectContaining({
+        code: 'runner_offline',
+        area: 'runner',
+        message: expect.stringMatching(/^runner offline since Dec 15, 08:03 UTC — /),
+      }),
+    ]);
+    expect(r.status).toBe('setup_incomplete');
+    // An ISO string works the same; an unreadable one counts as never seen.
+    f.runner.lastCheckInAt = '2026-12-15T08:03:00.000Z';
+    expect(codes(f)).toEqual(['runner_offline']);
+    f.runner.lastCheckInAt = 'not a date';
+    expect(codes(f)).toEqual(['runner_not_checked_in']);
+    // A runner online now wins over an older check-in.
+    f.runner.checkedInAgents = 1;
+    expect(codes(f)).toEqual([]);
   });
 
   it.each([

@@ -89,6 +89,7 @@ describe('runnerStepState', () => {
 
   it('waits for a self-hosted runner to check in', () => {
     expect(runnerStepState('runner_not_checked_in')).toBe('waiting');
+    expect(runnerStepState('runner_offline')).toBe('waiting');
   });
 
   it('falls back to the reason for anything else', () => {

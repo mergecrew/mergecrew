@@ -125,6 +125,7 @@ export function blockerHref(code: string, orgSlug: string, projectSlug?: string)
     case 'runner_profile_unsupported':
       return `${org}/settings/runner`;
     case 'runner_not_checked_in':
+    case 'runner_offline':
       return `${org}/settings/runner-agents`;
     case 'llm_provider_missing':
     case 'llm_provider_unusable':

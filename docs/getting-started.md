@@ -53,7 +53,7 @@ Open **Demo SaaS** from **Projects** (or click **Or revisit the demo project →
 2. The latest run
 3. The changesets the run produced, and how production waits for your approval
 4. The **Lifecycle** page, where the agents are configured
-5. **Set up your own project →**, which opens the setup wizard
+5. **Set up your own project →**, which opens the setup wizard. On this stack the wizard says up front that it can't do real work, and why (see [Pick a stack for real work](#pick-a-stack-for-real-work)).
 
 Click **Replay tour** on the demo banner to see it again.
 
@@ -86,6 +86,8 @@ On the Path A stack, two things stop real work:
 
 For real runs, use a setup with a GitHub App: a local [development setup](development.md) or a [self-hosted install](self-hosting.md). [Connect a repo](connect-repo.md) explains how to create the App.
 
+The wizard checks both. While demo mode is on, or no GitHub App is configured, it shows a banner at the top with the next step for real work, and keeps the **DEMO MODE** badge in the top bar. On the Path A stack you can click through the steps, but the repo step can't complete: there's no App to install, and a repo typed in by hand is refused in demo mode.
+
 ### Use a practice repo first
 
 Don't start on your own codebase. Fork [mergecrew-sample-app](https://github.com/mergecrew/mergecrew-sample-app), a small Next.js app with one deliberate bug, and connect the fork. You can then watch the whole loop fix the bug without risking real code.
@@ -95,10 +97,10 @@ Don't start on your own codebase. Fork [mergecrew-sample-app](https://github.com
 The wizard has six steps, in this order. Each row shows its real state, computed from what's saved. You can close the browser and pick up where you left off. To change a finished step, click **Change** on its row.
 
 1. **Add an LLM provider.** Pick Anthropic, OpenAI, AWS Bedrock or Ollama and paste a key (or, for Ollama, an endpoint URL). Saving makes a one-token test call. A key that doesn't work is rejected with the provider's reason, and nothing is saved. See [LLM providers](llm-providers.md).
-2. **Connect a runner.** The runner is where agents edit code and run your tests. If your org may use the built-in runner, pick **Built-in runner** on the runner profile page. Otherwise, run your own runner: one container on any machine with Docker. The wizard shows the command. This step completes only once runs could actually use the runner, so a self-hosted runner has to check in first. See [Runners](runners.md).
+2. **Connect a runner.** The runner is where agents edit code and run your tests. If your org may use the built-in runner, pick **Built-in runner** on the runner profile page. Otherwise, run your own runner: one container on any machine with Docker. The wizard shows the command. This step completes only once runs could actually use the runner, so a self-hosted runner has to check in first. A runner that hasn't checked in for 15 minutes counts as offline: the step goes back to pending and says when it was last seen, and runs don't start until it's back. See [Runners](runners.md).
 3. **Create your first project.** Give it a name and a URL slug.
-4. **Connect a repo.** Click **Install GitHub App**, grant it the repo on GitHub, then pick the repo from the list. Mergecrew opens its pull requests there.
-5. **Add a dev deploy target.** This tells Mergecrew where merged changes land in dev. The wizard defaults to **External CI/CD**: paste the URL your existing pipeline deploys to. GitHub Actions is in project settings, and so are Vercel, Netlify, Render and AWS for orgs the operator trusts (see [deploy targets](connect-repo.md#pick-an-adapter)).
+4. **Connect a repo.** Click **Install GitHub App**, grant it the repo on GitHub, then pick the repo from the list. Mergecrew opens its pull requests there. The button only shows when this deployment has its own GitHub App; otherwise the step lists the variables to set on the API. If the install fails, a banner on the step says why ([Connect a repo](connect-repo.md#if-the-install-doesnt-finish)).
+5. **Add a dev deploy target.** This tells Mergecrew where merged changes land in dev. The wizard defaults to **External CI/CD**: paste the URL your existing pipeline deploys to. GitHub Actions is in project settings; Vercel, Netlify, Render and AWS only for orgs the deployment's operator allows ([Pick an adapter](connect-repo.md#pick-an-adapter)).
 6. **Set the prod promotion strategy.** Pick how dev reaches production: a release branch your CI deploys automatically, a release branch plus a manual workflow, tags, a single environment, or **I'll configure this later**.
 
 The demo org is already allowed to use the built-in runner. An org you create yourself (**New organization** in the user menu) starts with no runner. The deployment's operator has to trust it for the built-in runner, or you connect your own. [Runners](runners.md) covers both.
@@ -108,6 +110,8 @@ If the org has more than one project, the project steps apply to the oldest one,
 ### Give the agents their first task
 
 When all six steps are done, the wizard asks **What should mergecrew work on first?** Describe one small, concrete change, such as "add a /healthz endpoint and a smoke test that hits it". Then click **Save and run**.
+
+Above the button, the card lists what the run will do, read from the project's own settings: the per-run spend cap in its lifecycle (new projects start at $10), how many agents the lifecycle has (the default `roster` lifecycle has ten, and a run can call several of them), and the schedule, which is already on for new projects. In demo mode it says the run returns canned output instead.
 
 The task is queued, the first run starts, and you land on the run page to watch it. If the run can't start, the reason shows under the form. Fix it, then click **Try the run again**; it reuses the task you already saved.
 

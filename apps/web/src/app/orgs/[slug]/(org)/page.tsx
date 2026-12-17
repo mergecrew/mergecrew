@@ -7,6 +7,7 @@ import { FirstRunEmptyState } from '@/components/first-run-empty-state';
 import { OrgSetupCard } from '@/components/org-setup-card';
 import { PauseRunsControl } from '@/components/pause-runs-control';
 import { SpendLimitBanner } from '@/components/spend-limit-banner';
+import { GitHubInstallError } from '@/components/github-install-error';
 import { relativeTime, runStatusToDot } from '@/lib/format';
 import { orgStatusTile, type RunReadiness } from '@/lib/run-readiness';
 
@@ -51,10 +52,14 @@ type TimelineEvent = {
 
 export default async function OrgHomePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams?: Promise<{ github_install_error?: string | string[] }>;
 }) {
   const { slug } = await params;
+  // A GitHub App install that couldn't be tied to a project lands here (#873).
+  const installError = (await searchParams)?.github_install_error;
   const session = await requireSession();
 
   const [
@@ -188,6 +193,8 @@ export default async function OrgHomePage({
           />
         }
       />
+
+      <GitHubInstallError code={installError} />
 
       {orgPaused && (
         <div className="mb-6 border border-energy bg-energy-soft p-4" role="status">

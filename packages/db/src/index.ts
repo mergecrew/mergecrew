@@ -91,6 +91,7 @@ export type {
   ProjectSlo,
 } from '@prisma/client';
 export {
+  RUNNER_ONLINE_WINDOW_MS,
   loadRunReadinessFacts,
   loadRunReadinessOrgFacts,
   type LoadedRunReadinessFacts,

@@ -21,16 +21,22 @@ import type { SeedGoalFailure } from '@/app/orgs/[slug]/onboarding/actions';
  * run again" doesn't queue it twice. "Skip" sends them
  * to the project page; without an intent the planner (#492) falls
  * into discovery mode and proposes three candidate directions
- * instead.
+ * instead. `notes` (from `firstRunNotes`) say what the run will do
+ * before it starts: the per-run cap, how many agents, the schedule.
  */
 export function SeedGoalCard({
   orgSlug,
   projectSlug,
   action,
+  notes = [],
+  demoMode = false,
 }: {
   orgSlug: string;
   projectSlug: string;
   action: (formData: FormData) => Promise<SeedGoalFailure>;
+  notes?: string[];
+  /** Agent steps return canned output: no pull request is opened. */
+  demoMode?: boolean;
 }) {
   const [goal, setGoal] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -60,8 +66,10 @@ export function SeedGoalCard({
         <div className="space-y-1">
           <div className="font-medium">What should mergecrew work on first?</div>
           <p className="text-sm text-ink-2">
-            Give the agents a concrete first task — one paragraph is enough. The agents scope it,
-            implement it and test it, then open a pull request for your review.
+            Give the agents a concrete first task — one paragraph is enough.{' '}
+            {demoMode
+              ? 'In demo mode the run walks through the same steps with canned output.'
+              : 'The agents scope it, implement it and test it, then open a pull request for your review.'}
           </p>
         </div>
         <label className="block">
@@ -84,6 +92,13 @@ export function SeedGoalCard({
             body&rdquo;.
           </span>
         </label>
+        {notes.length > 0 && (
+          <ul className="m-0 list-disc space-y-1 pl-5 text-xs text-ink-2">
+            {notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        )}
         <FormError message={error} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
