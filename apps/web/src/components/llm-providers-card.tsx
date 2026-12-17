@@ -537,6 +537,7 @@ function ProviderForm({
             className="mt-1 w-full rounded border px-2 py-1 font-mono dark:bg-zinc-900 dark:border-zinc-700"
             value={endpoint}
             onChange={(e) => setEndpoint(e.target.value)}
+            placeholder={kind === 'openai' ? 'https://api.openai.com/v1' : undefined}
           />
         </label>
       )}

@@ -2,7 +2,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { Embeddings } from '@langchain/core/embeddings';
 import type { ModelCapability, ProviderKind } from '@mergecrew/domain';
 import { ChatAnthropic } from '@langchain/anthropic';
-import { ChatOpenAI, OpenAIEmbeddings } from '@langchain/openai';
+import { ChatOpenAI, OpenAIEmbeddings, type ClientOptions } from '@langchain/openai';
 import { ChatBedrockConverse, BedrockEmbeddings } from '@langchain/aws';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
@@ -98,6 +98,45 @@ function requireOllamaEndpoint(cfg: ProviderConfig): string {
     throw new ProviderUnavailableError('ollama', `Ollama provider ${cfg.id} has no endpoint configured`);
   }
   return cfg.endpoint;
+}
+
+/**
+ * An OpenAI provider's endpoint override is tenant-chosen too, so its
+ * requests get the same safe fetch as Ollama's. The default endpoint
+ * (api.openai.com) keeps the SDK's own fetch.
+ */
+const openAIEndpointFetch = createSafeFetch({
+  timeoutMs: null,
+  maxResponseBytes: 64 * 1024 * 1024,
+});
+
+/**
+ * Client fields for an OpenAI provider: its key, and its endpoint when it
+ * has one. A provider with an endpoint must bring its own key, because
+ * LangChain and the OpenAI SDK otherwise fill in the deployment's
+ * `OPENAI_API_KEY` and organization/project from the environment, and
+ * would send them to the tenant's host.
+ */
+function openAIClientFields(cfg: ProviderConfig): {
+  apiKey?: string;
+  configuration?: ClientOptions;
+} {
+  if (!cfg.endpoint) return { apiKey: cfg.apiKey };
+  if (!cfg.apiKey) {
+    throw new ProviderUnavailableError(
+      'openai',
+      'This OpenAI provider has an endpoint but no API key. Add the API key for that endpoint.',
+    );
+  }
+  return {
+    apiKey: cfg.apiKey,
+    configuration: {
+      baseURL: cfg.endpoint,
+      fetch: openAIEndpointFetch,
+      organization: null,
+      project: null,
+    },
+  };
 }
 
 export type BedrockAuth =
@@ -259,7 +298,7 @@ export function buildChatModel(
         // statelessly; the encrypted reasoning content lets a tool-calling
         // turn carry its reasoning forward without anything stored.
         return new ChatOpenAI({
-          apiKey: cfg.apiKey,
+          ...openAIClientFields(cfg),
           model: modelId,
           maxTokens: adaptiveMaxTokens(opts.maxTokens ?? defaultMaxTokens('openai', modelId)),
           useResponsesApi: true,
@@ -268,7 +307,7 @@ export function buildChatModel(
         });
       }
       return new ChatOpenAI({
-        apiKey: cfg.apiKey,
+        ...openAIClientFields(cfg),
         model: modelId,
         temperature: opts.temperature ?? 0.2,
         maxTokens: opts.maxTokens ?? defaultMaxTokens('openai', modelId),
@@ -323,7 +362,7 @@ export function buildEmbeddingsModel(
   switch (cfg.kind) {
     case 'openai':
       return new OpenAIEmbeddings({
-        apiKey: cfg.apiKey,
+        ...openAIClientFields(cfg),
         model: modelId,
       });
     case 'bedrock':

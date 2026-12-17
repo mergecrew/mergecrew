@@ -197,6 +197,7 @@ const gpt6 = (thinkingCanBeDisabled: boolean): ModelSpec => ({
 });
 
 const OPENAI: Record<string, ModelSpec> = {
+  'gpt-6.3-astra': gpt6(false),
   'gpt-6.2-astra': gpt6(false),
   'gpt-6.2-sol': gpt6(false),
   'gpt-6.1-terra': gpt6(true),

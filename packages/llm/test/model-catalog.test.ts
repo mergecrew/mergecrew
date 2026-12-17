@@ -100,12 +100,14 @@ describe('capabilitiesFor', () => {
   });
 
   it('describes GPT-6 and only matches o-series IDs, not every model starting with "o"', () => {
-    expect(capabilitiesFor(cfg('openai'), 'gpt-6.2-astra')).toMatchObject({
-      tools: true,
-      vision: true,
-      reasoning: true,
-      longContext: 1_000_000,
-    });
+    for (const id of ['gpt-6.3-astra', 'gpt-6.2-astra']) {
+      expect(capabilitiesFor(cfg('openai'), id)).toMatchObject({
+        tools: true,
+        vision: true,
+        reasoning: true,
+        longContext: 1_000_000,
+      });
+    }
     expect(capabilitiesFor(cfg('openai'), 'o3')).toMatchObject({ tools: true, reasoning: true });
     expect(capabilitiesFor(cfg('openai'), 'omni-moderation-latest')).toEqual({
       tools: true,

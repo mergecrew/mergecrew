@@ -9,7 +9,7 @@ Keys are bring-your-own. Each organization registers its own providers; there's 
 | Provider    | What you give it                                                     | Notes                                          |
 | ----------- | -------------------------------------------------------------------- | ---------------------------------------------- |
 | Anthropic   | An API key                                                           | Prompt caching is used automatically           |
-| OpenAI      | An API key, and optionally an endpoint override                      |                                                |
+| OpenAI      | An API key, and optionally an endpoint                               | Empty endpoint means `api.openai.com`          |
 | AWS Bedrock | A region and either a Bedrock API key or an access key ID and secret | Never falls back to the host's AWS credentials |
 | Ollama      | The server's URL                                                     | Models are discovered from the server          |
 
@@ -23,6 +23,17 @@ You need the admin role in the org.
 4. Save, then click **Test**. It makes a one-token call, so a bad key shows up now rather than in the middle of a run.
 
 For Ollama, the URL must be reachable from the API and the runner. Private or loopback addresses (a local Ollama, or a Compose service name) are refused unless the operator sets `MERGECREW_ALLOW_PRIVATE_EGRESS=1` or lists the host in `MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS`. See [self-hosting](self-hosting.md).
+
+## Can I point an OpenAI provider at another endpoint?
+
+Yes. The OpenAI provider's **Endpoint** field is optional. Leave it empty to use OpenAI's API, `https://api.openai.com/v1`. Fill it in to send the provider's calls somewhere else, such as a gateway in front of OpenAI or a host that serves the OpenAI API.
+
+- Enter the base URL, version path included. Calls go to `<endpoint>/responses`, `<endpoint>/chat/completions` and `<endpoint>/embeddings`, so for most hosts it ends in `/v1`.
+- The provider's own API key is sent to the endpoint. A provider with an endpoint and no key can't make calls. To change the endpoint of a provider that has a key stored, enter the key again.
+- The endpoint follows the same rules as an Ollama URL: http or https, reachable from the API and the runner, and no private or loopback address unless the operator allows it.
+- Reasoning models (the o-series, and GPT-5 and later except their `-chat` variants) are called through the Responses API, with `store: false` and encrypted reasoning content. Other models use Chat Completions. Some OpenAI-compatible hosts serve only Chat Completions, or don't accept those options, so a reasoning model may fail there even when a chat model works.
+- The default models below are OpenAI's. If the endpoint names its models differently, list them when you add the provider.
+- When **Test** fails against a custom endpoint, it shows a generic error rather than what the endpoint answered, as it does for Ollama.
 
 ## Which models do I get by default?
 
@@ -106,7 +117,7 @@ curl -sS -X POST https://api.example.com/v1/orgs/acme/llm/providers \
   -d '{"kind":"anthropic","label":"anthropic-prod","apiKey":"'"$ANTHROPIC_API_KEY"'","validate":true}'
 ```
 
-With `"validate": true`, nothing is saved if the test call fails. Add `"capabilityOverrides":{"models":["claude-sonnet-5-5"]}` to choose models. For Bedrock, send `awsRegion` with either `apiKey` (a Bedrock API key) or `awsAccessKeyId` and `awsSecretAccessKey`. For Ollama, send `endpoint`. Profiles are under `/v1/orgs/<org>/llm/profiles`.
+With `"validate": true`, nothing is saved if the test call fails. Add `"capabilityOverrides":{"models":["claude-sonnet-5-5"]}` to choose models. For Bedrock, send `awsRegion` with either `apiKey` (a Bedrock API key) or `awsAccessKeyId` and `awsSecretAccessKey`. For Ollama, send `endpoint`; for OpenAI, `endpoint` is optional. Profiles are under `/v1/orgs/<org>/llm/profiles`.
 
 ## Related
 
