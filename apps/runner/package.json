@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-ecs": "^3.1183.0",
-    "@aws-sdk/client-sts": "^3.1183.0",
+    "@aws-sdk/client-sts": "^3.1188.0",
     "@devcontainers/cli": "0.90.0",
     "@mergecrew/adapters-comms": "workspace:*",
     "@mergecrew/adapters-deploy": "workspace:*",
