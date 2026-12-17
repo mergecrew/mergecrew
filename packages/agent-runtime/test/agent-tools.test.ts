@@ -7,7 +7,8 @@
  *   - every skill bound in the default lifecycle (and the other stock
  *     templates) reaches its agent;
  *   - for any kind and any stock skill, a binding either reaches the
- *     agent or validation warns about it, never neither or both;
+ *     agent or validation warns about it, never neither or both (an
+ *     unsupported built-in skill such as `slack.post` never reaches it);
  *   - no agent's prompt names a tool it doesn't get.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ import {
   STOCK_AGENTS_BY_REF,
   STOCK_LIFECYCLE_TEMPLATES,
   STOCK_SKILL_SIDE_EFFECTS,
+  UNSUPPORTED_STOCK_SKILLS,
   MergecrewConfig,
   findStockLifecycleTemplate,
   lifecycleSkillWarnings,
@@ -115,7 +117,10 @@ describe('stock templates and stock agents', () => {
 describe('a binding reaches the agent exactly when validation does not warn', () => {
   const kinds = [...Object.keys(RESTRICTED_AGENT_KIND_TOOLS), 'Coder', 'BackendEngineer', 'DocWriter', 'Custom'];
   const bindings: AgentDefinition['skills'] = [];
-  for (const name of Object.keys(STOCK_SKILL_SIDE_EFFECTS)) {
+  for (const name of [
+    ...Object.keys(STOCK_SKILL_SIDE_EFFECTS),
+    ...Object.keys(UNSUPPORTED_STOCK_SKILLS),
+  ]) {
     bindings.push(name, { name, config: { maxUses: 3 } });
   }
   for (const kind of kinds) {

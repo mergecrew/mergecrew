@@ -10,6 +10,7 @@ const listInstallationRepos = jest.fn(async (_installationId: string) => [
   { repoId: '2', repoFullName: 'acme/blog', defaultBranch: 'main', private: false },
 ]);
 const providerConfigs: Array<{ authorizeInstallation?: (id: string) => Promise<void> }> = [];
+const tokenScopes: Array<{ installationId: string; scope: unknown }> = [];
 jest.mock('@mergecrew/adapters-vcs', () => {
   class GitHubProvider {
     constructor(cfg: { authorizeInstallation?: (id: string) => Promise<void> }) {
@@ -22,6 +23,12 @@ jest.mock('@mergecrew/adapters-vcs', () => {
       if (cfg.authorizeInstallation) await cfg.authorizeInstallation(installationId);
       return listInstallationRepos(installationId);
     };
+    getInstallationToken = async (installationId: string, scope: unknown) => {
+      const cfg = providerConfigs[providerConfigs.length - 1]!;
+      if (cfg.authorizeInstallation) await cfg.authorizeInstallation(installationId);
+      tokenScopes.push({ installationId, scope });
+      return 'ghs_app';
+    };
   }
   return {
     getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'k' }),
@@ -30,7 +37,15 @@ jest.mock('@mergecrew/adapters-vcs', () => {
   };
 });
 // ESM-only Octokit underneath; not exercised here.
-jest.mock('@mergecrew/adapters-tracker', () => ({ GitHubIssuesProvider: class {} }));
+const issuesProviders: Array<{ installationToken: string; repoFullName: string }> = [];
+jest.mock('@mergecrew/adapters-tracker', () => ({
+  GitHubIssuesProvider: class {
+    constructor(cfg: { installationToken: string; repoFullName: string }) {
+      issuesProviders.push(cfg);
+    }
+    listIssues = async () => [{ id: '7', title: 'First', status: 'open', url: 'u' }];
+  },
+}));
 
 import { ForbiddenError, ValidationError } from '@mergecrew/domain';
 import { ProjectService, isDevMode } from './project.service';
@@ -43,7 +58,14 @@ type Write = { table: string; data: any };
 function makeService(
   orgId: string,
   bindings: Array<{ organizationId: string; installationId: string }>,
-  opts: { connectedRepo?: { repoFullName: string } | null } = {},
+  opts: {
+    connectedRepo?: {
+      repoFullName: string;
+      installationId?: string;
+      repoId?: string | null;
+    } | null;
+    trackerTarget?: { adapterId: string; config: Record<string, unknown> } | null;
+  } = {},
 ) {
   const writes: Write[] = [];
   const tx = (scope: string) => ({
@@ -58,12 +80,19 @@ function makeService(
     connectedRepo: {
       upsert: async (args: any) => (writes.push({ table: 'connectedRepo', data: args.create }), { id: 'cr' }),
       findUnique: async () => opts.connectedRepo ?? null,
+      findFirst: async () => opts.connectedRepo ?? null,
     },
     trackerTarget: {
-      findUnique: async () => null,
+      findUnique: async () => opts.trackerTarget ?? null,
       upsert: async (args: any) => (writes.push({ table: 'trackerTarget', data: args.create }), { id: 'tt' }),
     },
     deployTarget: { upsert: async (args: any) => (writes.push({ table: 'deployTarget', data: args.create }), { id: 'dt' }) },
+    projectSecret: {
+      deleteMany: async (args: any) => (
+        writes.push({ table: 'projectSecret.deleteMany', data: args.where }),
+        { count: 1 }
+      ),
+    },
   });
   const prisma = { withTenant: async (o: string, fn: (t: any) => Promise<unknown>) => fn(tx(o)) } as any;
   const tenant = { require: () => ({ organizationId: orgId, organizationSlug: 'x', userId: 'u', role: 'operator' }) } as any;
@@ -296,10 +325,112 @@ describe('github-issues tracker is limited to the connected repo', () => {
     }
   });
 
-  it('leaves non-GitHub trackers alone', async () => {
+  it("refuses Linear: runs don't support it yet", async () => {
     const { svc, writes } = makeService(ORG_A, [], { connectedRepo: null });
-    await svc.upsertTracker('p', { adapterId: 'linear', config: { teamId: 't' } });
-    expect(writes.map((w) => w.table)).toEqual(['trackerTarget']);
+    const save = svc.upsertTracker('p', {
+      adapterId: 'linear',
+      config: { teamId: 't' },
+      token: 'lin_x',
+    });
+    await expect(save).rejects.toBeInstanceOf(ValidationError);
+    await expect(svc.upsertTracker('p', { adapterId: 'linear', config: {} })).rejects.toMatchObject(
+      { message: expect.stringContaining("Linear isn't supported") },
+    );
+    expect(writes).toEqual([]);
+  });
+
+  it("switching a saved Linear tracker to GitHub Issues drops Linear's token", async () => {
+    const { svc, tables } = makeService(ORG_A, [], {
+      connectedRepo: { repoFullName: 'acme/shop' },
+      trackerTarget: { adapterId: 'linear', config: { teamId: 't' } },
+    });
+    await svc.upsertTracker('p', {
+      adapterId: 'github-issues',
+      config: { repoFullName: 'acme/shop' },
+    });
+    expect(tables()).toEqual(['trackerTarget', 'projectSecret.deleteMany']);
+
+    const same = makeService(ORG_A, [], {
+      connectedRepo: { repoFullName: 'acme/shop' },
+      trackerTarget: { adapterId: 'github-issues', config: { repoFullName: 'acme/shop' } },
+    });
+    await same.svc.upsertTracker('p', {
+      adapterId: 'github-issues',
+      config: { repoFullName: 'acme/shop' },
+    });
+    expect(same.tables()).toEqual(['trackerTarget']);
+  });
+});
+
+describe('tracker test connection', () => {
+  const bound = [{ organizationId: ORG_A, installationId: '111' }];
+  const connected = { repoFullName: 'Acme/Shop', installationId: '111', repoId: '1' };
+
+  beforeEach(() => {
+    tokenScopes.length = 0;
+    issuesProviders.length = 0;
+  });
+
+  it('says a saved Linear tracker is not supported', async () => {
+    const { svc } = makeService(ORG_A, bound, {
+      trackerTarget: { adapterId: 'linear', config: { teamId: 't' } },
+    });
+    (svc as any).getSecretPlaintext = async () => 'lin_x';
+    await expect(svc.testTracker('p')).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining("Linear isn't supported as an issue tracker yet"),
+    });
+  });
+
+  it('uses the GitHub App for GitHub Issues without a stored token', async () => {
+    const { svc } = makeService(ORG_A, bound, {
+      connectedRepo: connected,
+      trackerTarget: { adapterId: 'github-issues', config: { repoFullName: 'Acme/Shop' } },
+    });
+    (svc as any).getSecretPlaintext = async () => null;
+    await expect(svc.testTracker('p')).resolves.toMatchObject({ ok: true, sample: [{ id: '7' }] });
+    expect(tokenScopes).toEqual([
+      {
+        installationId: '111',
+        scope: {
+          repoId: '1',
+          repoFullName: 'Acme/Shop',
+          permissions: { issues: 'read', metadata: 'read' },
+        },
+      },
+    ]);
+    expect(issuesProviders[0]).toMatchObject({
+      installationToken: 'ghs_app',
+      repoFullName: 'Acme/Shop',
+    });
+  });
+
+  it('prefers a stored token, and mints none for another repository', async () => {
+    const stored = makeService(ORG_A, bound, {
+      connectedRepo: connected,
+      trackerTarget: { adapterId: 'github-issues', config: { repoFullName: 'Acme/Shop' } },
+    });
+    (stored.svc as any).getSecretPlaintext = async () => 'ghp_user';
+    await expect(stored.svc.testTracker('p')).resolves.toMatchObject({ ok: true });
+    expect(issuesProviders[0]).toMatchObject({ installationToken: 'ghp_user' });
+
+    const other = makeService(ORG_A, bound, {
+      connectedRepo: connected,
+      trackerTarget: { adapterId: 'github-issues', config: { repoFullName: 'victim/private' } },
+    });
+    (other.svc as any).getSecretPlaintext = async () => null;
+    await expect(other.svc.testTracker('p')).resolves.toMatchObject({ ok: false });
+    expect(tokenScopes).toEqual([]);
+  });
+
+  it("refuses to mint through an installation that isn't bound to the org", async () => {
+    const { svc } = makeService(ORG_B, bound, {
+      connectedRepo: connected,
+      trackerTarget: { adapterId: 'github-issues', config: { repoFullName: 'Acme/Shop' } },
+    });
+    (svc as any).getSecretPlaintext = async () => null;
+    await expect(svc.testTracker('p')).resolves.toMatchObject({ ok: false });
+    expect(tokenScopes).toEqual([]);
   });
 });
 
@@ -340,6 +471,13 @@ describe('deploy adapters that use operator credentials', () => {
       expect(trusted.tables()).toEqual(['deployTarget']);
     },
   );
+
+  it('tells the web picker whether the org may save them', () => {
+    process.env.MERGECREW_TRUSTED_ORG_IDS = ORG_A;
+    delete process.env.MERGECREW_OWNER_ORG_ID;
+    expect(makeService(ORG_A, []).svc.operatorDeployAdaptersAllowed()).toBe(true);
+    expect(makeService(ORG_B, []).svc.operatorDeployAdaptersAllowed()).toBe(false);
+  });
 
   it('still allows external-ci for any org', async () => {
     delete process.env.MERGECREW_TRUSTED_ORG_IDS;

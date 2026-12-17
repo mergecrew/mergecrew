@@ -59,7 +59,7 @@ An **agent** is a model with a role, a prompt, a set of tools (called skills), a
 - Coders and engineers can edit files, run checks and commit. Their file skills are `repo.write_file`, `repo.edit_file`, `repo.delete_file` (files only, never folders) and `repo.move_file` (rename or move one file, never over an existing one). Deleting or moving a file follows the same path rules as writing it: a denied or do-not-touch path is refused on either side of a move.
 - A doc writer can only change documentation files.
 
-These limits apply even if a lifecycle lists more tools for an agent. The editor warns you when that happens.
+These limits apply even if a lifecycle lists more tools for an agent. The editor warns you when that happens. It also warns about `slack.post`: agents can't post to Slack yet, so an agent that lists it never gets it. (Slack alerts and digests for the org are separate and work.)
 
 ### Which agents run: the agent graph
 
@@ -91,6 +91,8 @@ You can manage it in three ways:
 - **`mergecrew.yaml` in your repo.** Commit it at the repository root on the branch pull requests target. At the start of each run, Mergecrew reads it and saves a new lifecycle version if it changed. If the file exists, it wins over edits made on the Lifecycle page. A file that doesn't parse or fails the schema is ignored and the run keeps the last good version; the run page says why at the top. The file replaces the whole lifecycle, so one with only `runner:` or `build:` blocks is ignored this way: change those on the Lifecycle page, or commit the full file.
 
 Every save creates a new version, and the Lifecycle page keeps the history.
+
+Custom HTTP skills (`skills:`) can't authenticate yet. A custom skill that sets `authRef` still parses, but the editor warns about it and a call to the skill fails with a tool error instead of reaching your endpoint without credentials. Remove `authRef` to call the endpoint unauthenticated.
 
 A short careful-flow lifecycle:
 
@@ -180,9 +182,11 @@ Without `workflow:` a profile keeps the first workflow. Runs with no task queued
 
 - **You.** Type a task on the Tasks page.
 - **GitHub issues.** A maintainer adds the `mergecrew:ready` label to an issue. You can also turn on auto-queue for issues that maintainers open. Labels and the auto-queue switch live under Project settings → Issue tracker.
-- **Errors.** With an error tracker connected, new error fingerprints become tasks.
+- **Errors.** With an error tracker connected (Sentry, on sentry.io only for now), new error fingerprints become tasks.
 
 Adding a task never starts a run. Runs still come only from the schedule or Run now.
+
+**The tracker.** The issue tracker is GitHub Issues on the connected repository. Connecting the repo sets it up, and runs use the GitHub App unless you store a token. Linear isn't supported yet: a project that saved Linear earlier shows a note under Project settings → Issue tracker, and agents' tracker tools answer that Linear isn't supported, so they can't read or file issues until you save GitHub Issues.
 
 **Order.** By default, the oldest task goes first. Set a **priority order** under Project settings → Issue tracker: a list of milestone or label names, most important first. Matching issues run in that order, lowest issue number first within each entry. Everything else follows, oldest first.
 
@@ -206,7 +210,7 @@ Before anything leaves the runner, Mergecrew checks the diff against the project
 
 ## Deploy to dev
 
-Every project needs a dev deploy target, such as a GitHub Actions workflow or Vercel. After a pull request opens, Mergecrew deploys its branch to dev. In the roster flow the SRE agent does this and posts the dev URL on the pull request. Then the observation agents smoke-check the URL, review a screenshot and look for new errors, and file an issue when something's wrong.
+Every project needs a dev deploy target, such as a GitHub Actions workflow or your own pipeline's dev URL. After a pull request opens, Mergecrew deploys its branch to dev. In the roster flow the SRE agent does this and posts the dev URL on the pull request. Then the observation agents smoke-check the URL, review a screenshot and look for new errors, and file an issue when something's wrong.
 
 ## The digest and the human gate
 

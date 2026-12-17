@@ -3,12 +3,11 @@
 import { useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
 import {
-  ADAPTERS,
   DeployTargetFormFor,
   defaultConfigFor,
   type AdapterId,
 } from '@/components/deploy-target-forms';
-import { deployTargetNote, isKnownAdapter } from '@/lib/deploy-targets';
+import { deployTargetNote, isOfferedAdapter, offeredAdapters } from '@/lib/deploy-targets';
 import { upsertDeployTargetAction, deleteDeployTargetAction } from './settings-actions';
 
 type Kind = 'dev' | 'staging' | 'prod';
@@ -43,6 +42,10 @@ const DEFAULT_KINDS: Kind[] = ['dev', 'prod'];
  * for the `external-ci` adapter — the wizard assumes the user already
  * has their own CI/CD wired up and just needs mergecrew to know where
  * the preview is published. Setting page keeps the full picker.
+ *
+ * `operatorAdaptersAllowed` comes from the deploy-targets list: without
+ * it the picker hides Vercel, Netlify, Render and AWS, which the API only
+ * saves for trusted orgs.
  */
 export function DeployTargetForm({
   slug,
@@ -51,6 +54,7 @@ export function DeployTargetForm({
   kinds = DEFAULT_KINDS,
   installFrom = 'settings',
   baseBranch,
+  operatorAdaptersAllowed = false,
 }: {
   slug: string;
   projectSlug: string;
@@ -63,6 +67,7 @@ export function DeployTargetForm({
    * their CI/CD will be deploying after merge.
    */
   baseBranch?: string;
+  operatorAdaptersAllowed?: boolean;
 }) {
   // Union the requested kinds with any extra kinds already saved on
   // the project (#500). This keeps an existing staging row visible
@@ -85,6 +90,7 @@ export function DeployTargetForm({
           existing={initial.find((t) => t.kind === kind)}
           installFrom={installFrom}
           baseBranch={baseBranch}
+          operatorAdaptersAllowed={operatorAdaptersAllowed}
         />
       ))}
     </div>
@@ -98,6 +104,7 @@ function KindRow({
   existing,
   installFrom,
   baseBranch,
+  operatorAdaptersAllowed,
 }: {
   slug: string;
   projectSlug: string;
@@ -105,19 +112,22 @@ function KindRow({
   existing?: DeployTargetRow;
   installFrom: 'wizard' | 'settings';
   baseBranch?: string;
+  operatorAdaptersAllowed: boolean;
 }) {
   const isWizard = installFrom === 'wizard';
   const defaultAdapter: AdapterId = isWizard ? 'external-ci' : 'github-actions';
   const [editing, setEditing] = useState(!existing);
+  const offered = isOfferedAdapter(existing?.adapterId, operatorAdaptersAllowed);
   const [adapterId, setAdapterId] = useState<AdapterId>(
-    isKnownAdapter(existing?.adapterId) ? (existing!.adapterId as AdapterId) : defaultAdapter,
+    offered ? (existing!.adapterId as AdapterId) : defaultAdapter,
   );
-  // A saved row on an adapter the picker no longer offers (Fly.io,
-  // Railway) starts from the default adapter's empty config.
+  // A saved row on an adapter the picker doesn't offer (Fly.io, Railway,
+  // or an operator-credential adapter on an untrusted org) starts from
+  // the default adapter's empty config.
   const [config, setConfig] = useState<Record<string, unknown>>(
-    existing && isKnownAdapter(existing.adapterId) ? existing.config : defaultConfigFor(adapterId),
+    existing && offered ? existing.config : defaultConfigFor(adapterId),
   );
-  const note = deployTargetNote(kind, existing?.adapterId);
+  const note = deployTargetNote(kind, existing?.adapterId, operatorAdaptersAllowed);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -192,7 +202,7 @@ function KindRow({
                   setConfig(defaultConfigFor(next));
                 }}
               >
-                {ADAPTERS.map((a) => (
+                {offeredAdapters(operatorAdaptersAllowed).map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.label}
                   </option>
@@ -205,8 +215,8 @@ function KindRow({
 
           {isWizard && (
             <p className="text-xs text-muted">
-              Already running a custom deploy pipeline (Vercel, Netlify, Render, AWS, direct GitHub
-              Actions)? You can switch adapter later in{' '}
+              Want Mergecrew to start or follow the deploy, for example a GitHub Actions workflow?
+              You can switch adapter later in{' '}
               <a className="underline" href={`/orgs/${slug}/projects/${projectSlug}/settings`}>
                 project settings
               </a>

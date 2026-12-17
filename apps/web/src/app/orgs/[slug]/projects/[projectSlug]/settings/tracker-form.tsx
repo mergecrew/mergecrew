@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { Button } from '@/components/ui';
+import { TRACKERS, isOfferedTracker, trackerNote } from '@/lib/trackers';
 import { upsertTrackerAction, deleteTrackerAction, testTrackerAction } from './tracker-actions';
 
 /** Mirrors `DEFAULT_APPROVAL_LABEL` in @mergecrew/domain (github-trust). */
@@ -38,11 +39,16 @@ export function TrackerForm({
   /** GitHub Issues can only track the connected repo; prefill it. */
   connectedRepoFullName?: string | null;
 }) {
-  const [adapterId, setAdapterId] = useState(initial?.adapterId ?? 'github-issues');
+  // A saved tracker the picker no longer offers (Linear) starts the form
+  // on GitHub Issues, so saving switches the project to it.
+  const savedOffered = isOfferedTracker(initial?.adapterId);
+  const note = trackerNote(initial?.adapterId);
+  const [adapterId, setAdapterId] = useState<string>(
+    savedOffered ? initial!.adapterId : 'github-issues',
+  );
   const [repoFullName, setRepoFullName] = useState(
     String(initial?.config?.repoFullName ?? connectedRepoFullName ?? ''),
   );
-  const [teamId, setTeamId] = useState(String(initial?.config?.teamId ?? ''));
   const [approvalLabel, setApprovalLabel] = useState(String(initial?.config?.approvalLabel ?? ''));
   const [proposedLabel, setProposedLabel] = useState(String(initial?.config?.proposedLabel ?? ''));
   const [inProgressLabel, setInProgressLabel] = useState(
@@ -74,7 +80,7 @@ export function TrackerForm({
     startTransition(async () => {
       const config: Record<string, unknown> = isGithub
         ? {
-            ...initial?.config,
+            ...(savedOffered ? initial?.config : {}),
             repoFullName,
             approvalLabel: approvalLabel.trim(),
             proposedLabel: proposedLabel.trim(),
@@ -88,7 +94,7 @@ export function TrackerForm({
               .map((l) => l.trim())
               .filter(Boolean),
           }
-        : { ...(teamId ? { teamId } : {}) };
+        : {};
       await upsertTrackerAction(slug, projectSlug, {
         adapterId,
         config,
@@ -130,14 +136,19 @@ export function TrackerForm({
             Token:{' '}
             <span
               className={
-                initial.hasToken
+                initial.hasToken || initial.adapterId === 'github-issues'
                   ? 'text-green-700 dark:text-green-300'
                   : 'text-rose-700 dark:text-rose-300'
               }
             >
-              {initial.hasToken ? 'stored' : 'missing'}
+              {initial.hasToken
+                ? 'stored'
+                : initial.adapterId === 'github-issues'
+                  ? 'none (uses the GitHub App)'
+                  : 'missing'}
             </span>
           </div>
+          {note && <div className="mt-1 text-rose-700 dark:text-rose-300">{note}</div>}
         </div>
       )}
 
@@ -149,12 +160,15 @@ export function TrackerForm({
             value={adapterId}
             onChange={(e) => setAdapterId(e.target.value)}
           >
-            <option value="github-issues">GitHub Issues</option>
-            <option value="linear">Linear</option>
+            {TRACKERS.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
           </select>
         </label>
 
-        {isGithub ? (
+        {isGithub && (
           <label className="text-sm">
             <span className="block text-ink-2">Repository (owner/repo)</span>
             <input
@@ -162,16 +176,6 @@ export function TrackerForm({
               placeholder={connectedRepoFullName ?? 'acme/webapp'}
               value={repoFullName}
               onChange={(e) => setRepoFullName(e.target.value)}
-            />
-          </label>
-        ) : (
-          <label className="text-sm">
-            <span className="block text-ink-2">Linear team ID (optional)</span>
-            <input
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
-              placeholder="TEAM_UUID"
-              value={teamId}
-              onChange={(e) => setTeamId(e.target.value)}
             />
           </label>
         )}
@@ -333,16 +337,16 @@ export function TrackerForm({
       <label className="block text-sm">
         <span className="block text-ink-2">
           {isGithub
-            ? 'GitHub token (PAT with repo / public_repo scope, or installation token)'
-            : 'Linear API key'}
-          {initial?.hasToken && (
+            ? 'GitHub token (optional: PAT with repo / public_repo scope, or installation token)'
+            : 'API key'}
+          {initial?.hasToken && savedOffered && (
             <span className="ml-2 text-xs text-muted-2">— leave blank to keep existing</span>
           )}
         </span>
         <input
           type="password"
           className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
-          placeholder={initial?.hasToken ? '••••••••' : 'paste token here'}
+          placeholder={initial?.hasToken && savedOffered ? '••••••••' : 'paste token here'}
           value={token}
           onChange={(e) => setToken(e.target.value)}
         />
@@ -357,7 +361,8 @@ export function TrackerForm({
             >
               github.com/settings/tokens
             </a>{' '}
-            with read access to issues.
+            with read access to issues. Without a token, runs and Test connection use the GitHub App
+            installation of the connected repository.
           </span>
         )}
       </label>
@@ -366,7 +371,7 @@ export function TrackerForm({
         <Button onClick={onSave} disabled={pending} variant="primary">
           {initial ? 'Save changes' : 'Configure tracker'}
         </Button>
-        {initial && (
+        {initial && savedOffered && (
           <Button onClick={onTest} disabled={pending} variant="secondary">
             Test connection
           </Button>

@@ -114,7 +114,7 @@ With dry run on, agents do all their work, but nothing leaves Mergecrew: no push
 
 - Dry run still spends money on model calls. Pair it with a low per-run cap.
 - The blast-radius and risk-score checks only run before a push, so they don't run in dry run.
-- Agent tools that write outside Mergecrew (open or comment on a pull request, deploy, file or comment on an issue, post to Slack, send email, and custom HTTP skills marked `write_external` or `irreversible`) are skipped. The agent gets a "dry run: skipped" result and carries on. Commits stay in the run's workspace, and read-only web fetches still run.
+- Agent tools that write outside Mergecrew (open or comment on a pull request, deploy, file or comment on an issue, send email, and custom HTTP skills marked `write_external` or `irreversible`) are skipped. The agent gets a "dry run: skipped" result and carries on. Commits stay in the run's workspace, and read-only web fetches still run.
 - A task picked up from a GitHub issue is still read, so a closed or already-claimed issue still cancels the run, but it gets no label or comment.
 - You can't turn a dry-run changeset into a real pull request later. Turn dry run off and run the task again.
 

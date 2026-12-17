@@ -37,6 +37,30 @@ describe('skill binding warnings', () => {
     expect(r.warnings[0]!.message).toContain('never receives "repo.write_file"');
   });
 
+  it("flags a custom skill's authRef on its line, even with a dotted name", () => {
+    const r = safeParseMergecrewYaml(`version: 1
+lifecycle:
+  workflows: []
+agents: {}
+skills:
+  acme.lookup:
+    description: Look something up
+    inputSchema: {}
+    endpoint: https://example.com/hook
+    authRef: ACME_TOKEN
+`);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.warnings).toEqual([
+      {
+        path: 'skills.acme.lookup.authRef',
+        line: 10,
+        kind: 'warning',
+        message: expect.stringContaining("auth for custom skills isn't supported yet"),
+      },
+    ]);
+  });
+
   it('the default lifecycle has no warnings', () => {
     const r = safeParseMergecrewYaml(DEFAULT_MERGECREW_YAML);
     expect(r.ok && r.warnings).toEqual([]);

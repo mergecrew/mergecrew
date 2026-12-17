@@ -47,8 +47,28 @@ function projectSlugTaken(slug: string): ConflictError {
 }
 
 const TRACKER_TOKEN_SECRET = 'TRACKER_TOKEN';
-const SUPPORTED_TRACKERS = ['github-issues', 'linear'] as const;
+const SUPPORTED_TRACKERS = ['github-issues'] as const;
 type TrackerAdapterId = (typeof SUPPORTED_TRACKERS)[number];
+
+/**
+ * Trackers that can't be saved: runs don't use them yet. Linear only
+ * half worked (the team was ignored, filed issues got no label and no
+ * duplicate check, its webhooks were dropped); the adapter stays in
+ * `@mergecrew/adapters-tracker` for a later fix.
+ */
+const TRACKERS_NOT_RUN = new Map<string, string>([['linear', 'Linear']]);
+
+function trackerNotSupported(adapterId: string): ValidationError | null {
+  const label = TRACKERS_NOT_RUN.get(adapterId);
+  if (!label) return null;
+  return new ValidationError(
+    `${label} isn't supported as an issue tracker yet; use GitHub Issues`,
+    {
+      field: 'adapterId',
+      reason: 'TRACKER_ADAPTER_NOT_SUPPORTED',
+    },
+  );
+}
 
 /** Adapter ids that match the telemetry `integration.connected` provider enum. */
 const TELEMETRY_DEPLOY_PROVIDERS = new Set<string>([
@@ -632,6 +652,15 @@ export class ProjectService {
     );
   }
 
+  /**
+   * Whether this org may save the deploy adapters that use the operator's
+   * credentials (see `upsertDeployTarget`), so the web picker offers only
+   * adapters a save accepts.
+   */
+  operatorDeployAdaptersAllowed(): boolean {
+    return isTrustedOrgId(this.tenant.require().organizationId);
+  }
+
   async deleteDeployTarget(slug: string, kind: 'dev' | 'staging' | 'prod') {
     const project = await this.detail(slug);
     await this.prisma.withTenant(project.organizationId, (tx) =>
@@ -764,6 +793,10 @@ export class ProjectService {
     config: Record<string, unknown>;
     token?: string;
   }) {
+    // A Linear row saved earlier stays readable; saving again needs
+    // GitHub Issues.
+    const notSupported = trackerNotSupported(input.adapterId);
+    if (notSupported) throw notSupported;
     if (!SUPPORTED_TRACKERS.includes(input.adapterId as TrackerAdapterId)) {
       throw new ValidationError(`unsupported tracker adapter: ${input.adapterId}`);
     }
@@ -821,6 +854,9 @@ export class ProjectService {
         },
       };
     }
+    const previous = await this.prisma.withTenant(project.organizationId, (tx) =>
+      tx.trackerTarget.findUnique({ where: { projectId: project.id } }),
+    );
     const target = await this.prisma.withTenant(project.organizationId, (tx) =>
       tx.trackerTarget.upsert({
         where: { projectId: project.id },
@@ -835,6 +871,15 @@ export class ProjectService {
     );
     if (input.token && input.token.length > 0) {
       await this.setSecret(slug, TRACKER_TOKEN_SECRET, input.token);
+    } else if (previous && previous.adapterId !== input.adapterId) {
+      // The stored token belongs to the previous tracker (e.g. a Linear
+      // API key); never send it to GitHub. GitHub Issues then uses the
+      // GitHub App.
+      await this.prisma.withTenant(project.organizationId, (tx) =>
+        tx.projectSecret.deleteMany({
+          where: { projectId: project.id, name: TRACKER_TOKEN_SECRET },
+        }),
+      );
     }
     void this.telemetry.emit(project.organizationId, 'integration.connected', {
       provider: input.adapterId,
@@ -856,7 +901,8 @@ export class ProjectService {
 
   /**
    * Build a TrackerProvider for the project, or return null if not configured.
-   * Used by the API's "test connection" endpoint and by the runner at step time.
+   * Used by the API's "test connection" endpoint. Throws for a tracker
+   * runs don't support (Linear).
    */
   async buildTrackerProvider(projectId: string): Promise<TrackerProvider | null> {
     const t = this.tenant.require();
@@ -864,17 +910,46 @@ export class ProjectService {
       tx.trackerTarget.findUnique({ where: { projectId } }),
     );
     if (!target) return null;
-    const token = await this.getSecretPlaintext(projectId, TRACKER_TOKEN_SECRET);
+    const notSupported = trackerNotSupported(target.adapterId);
+    if (notSupported) throw notSupported;
+    if (target.adapterId !== 'github-issues') return null;
+    const repoFullName = (target.config as any)?.repoFullName ?? '';
+    // Like runs: without a stored TRACKER_TOKEN, use the GitHub App.
+    const token =
+      (await this.getSecretPlaintext(projectId, TRACKER_TOKEN_SECRET)) ??
+      (await this.trackerInstallationToken(t.organizationId, projectId, repoFullName));
     if (!token) return null;
-    if (target.adapterId === 'github-issues') {
-      const repoFullName = (target.config as any)?.repoFullName ?? '';
-      return new GitHubIssuesProvider({
-        installationToken: token,
-        repoFullName,
-        approvalLabel: (target.config as any)?.approvalLabel ?? null,
-      });
-    }
-    return null;
+    return new GitHubIssuesProvider({
+      installationToken: token,
+      repoFullName,
+      approvalLabel: (target.config as any)?.approvalLabel ?? null,
+    });
+  }
+
+  /**
+   * A GitHub App installation token for a github-issues tracker, the way
+   * the runner mints one: only for the connected repository, scoped to
+   * it and to issues. Null when the App isn't configured or the tracker
+   * names another repository.
+   */
+  private async trackerInstallationToken(
+    organizationId: string,
+    projectId: string,
+    repoFullName: string,
+  ): Promise<string | null> {
+    const { getGitHubAppCredentials } = await import('@mergecrew/adapters-vcs');
+    const creds = getGitHubAppCredentials();
+    if (!creds) return null;
+    const repo = await this.prisma.withTenant(organizationId, (tx) =>
+      tx.connectedRepo.findFirst({ where: { projectId, disabledAt: null } }),
+    );
+    if (!repo || !sameRepoFullName(repo.repoFullName, repoFullName)) return null;
+    const gh = githubProviderForOrg(this.prisma, organizationId, creds);
+    return gh.getInstallationToken(repo.installationId, {
+      repoId: repo.repoId ?? undefined,
+      repoFullName: repo.repoFullName,
+      permissions: { issues: 'read', metadata: 'read' },
+    });
   }
 
   // ── Error tracker (Sentry, etc.) ─────────────────────────────────────────

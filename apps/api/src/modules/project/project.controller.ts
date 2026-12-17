@@ -97,7 +97,11 @@ export class ProjectController {
 
   @Get(':projectSlug/deploy-targets')
   async deployTargets(@Param('projectSlug') projectSlug: string) {
-    return { items: await this.projects.listDeployTargets(projectSlug) };
+    return {
+      items: await this.projects.listDeployTargets(projectSlug),
+      // Vercel, Netlify, Render and AWS: saved only for trusted orgs.
+      operatorAdaptersAllowed: this.projects.operatorDeployAdaptersAllowed(),
+    };
   }
 
   @Post(':projectSlug/deploy-targets')

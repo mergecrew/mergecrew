@@ -1,5 +1,5 @@
 import YAML, { LineCounter } from 'yaml';
-import { MergecrewConfig, ValidationError, lifecycleSkillWarnings } from '@mergecrew/domain';
+import { MergecrewConfig, ValidationError, lifecycleWarnings } from '@mergecrew/domain';
 
 export interface ParsedConfig {
   source: string;
@@ -13,7 +13,10 @@ export interface YamlIssue {
   line: number | null;
   /** Dot-separated path into the parsed shape, e.g. "agents.discovery.kind". Empty for YAML-parse errors. */
   path: string;
-  /** `warning` never blocks a save (e.g. a skill binding the runtime will drop). */
+  /**
+   * `warning` never blocks a save (e.g. a skill binding the runtime will
+   * drop, or a custom skill's `authRef`, which isn't supported yet).
+   */
   kind: 'yaml' | 'schema' | 'warning';
 }
 
@@ -64,8 +67,9 @@ export function safeParseMergecrewYaml(source: string): SafeParseResult {
 
   const result = MergecrewConfig.safeParse(raw);
   if (result.success) {
-    const warnings: YamlIssue[] = lifecycleSkillWarnings(result.data).map((w) => {
-      const segments = w.path.split('.').map((seg) => (/^\d+$/.test(seg) ? Number(seg) : seg));
+    const warnings: YamlIssue[] = lifecycleWarnings(result.data).map((w) => {
+      const segments =
+        w.segments ?? w.path.split('.').map((seg) => (/^\d+$/.test(seg) ? Number(seg) : seg));
       return { message: w.message, line: lineOf(segments), path: w.path, kind: 'warning' };
     });
     return { ok: true, parsed: result.data, warnings };

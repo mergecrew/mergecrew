@@ -13,6 +13,11 @@ import { skillFetch } from './egress-policy.js';
  *
  * Skills without an `endpoint` are inert; calling them throws so the failure
  * is loud rather than silently no-op.
+ *
+ * `authRef` (a secret name to authenticate with) parses but isn't sent
+ * yet, so a skill that sets it throws instead of calling its endpoint
+ * without the credentials it expects. Lifecycle validation warns about it
+ * (`customSkillWarnings` in @mergecrew/domain).
  */
 export function buildHttpSkill(name: string, def: CustomSkillDef): AnySkill {
   return {
@@ -27,6 +32,11 @@ export function buildHttpSkill(name: string, def: CustomSkillDef): AnySkill {
       if (!def.endpoint) {
         throw new Error(
           `custom skill "${name}" has no endpoint configured in mergecrew.yaml`,
+        );
+      }
+      if (def.authRef) {
+        throw new Error(
+          `custom skill "${name}" was not called: auth for custom skills isn't supported yet, and it sets authRef. Remove authRef from mergecrew.yaml to call it without credentials`,
         );
       }
       const headers: Record<string, string> = {

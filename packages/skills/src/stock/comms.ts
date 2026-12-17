@@ -1,7 +1,14 @@
 import { ValidationError } from '@mergecrew/domain';
 import type { AnySkill } from '../types.js';
 
-const slackPost: AnySkill = {
+/**
+ * Not registered: runs build their comms adapter with email only, so this
+ * always failed. Kept for when agents get a Slack connection; until then
+ * a lifecycle that binds it gets a warning and the agent never sees it
+ * (`UNSUPPORTED_STOCK_SKILLS` in @mergecrew/domain). Org Slack alerts and
+ * digests don't use it.
+ */
+export const slackPost: AnySkill = {
   name: 'slack.post',
   description: 'Post a message to a Slack channel.',
   inputSchema: {
@@ -43,4 +50,4 @@ const emailSend: AnySkill = {
   },
 };
 
-export const commsSkills: AnySkill[] = [slackPost, emailSend];
+export const commsSkills: AnySkill[] = [emailSend];

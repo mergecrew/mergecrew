@@ -119,7 +119,7 @@ export default async function ProjectSettings({
     } | null;
   }>(`/v1/orgs/${slug}/projects/${projectSlug}`, { session });
 
-  const targets = await api<{ items: DeployTargetRow[] }>(
+  const targets = await api<{ items: DeployTargetRow[]; operatorAdaptersAllowed?: boolean }>(
     `/v1/orgs/${slug}/projects/${projectSlug}/deploy-targets`,
     { session },
   );
@@ -320,7 +320,7 @@ export default async function ProjectSettings({
           id="error-tracker"
           anchor="04 · ERROR TRACKER"
           title="Error tracker"
-          desc="Lets the Observation agent read recent crash and exception data. The token is encrypted at rest as the project secret ERROR_TRACKER_TOKEN."
+          desc="Lets the Observation agent read recent crash and exception data from Sentry (sentry.io only for now). The token is encrypted at rest as the project secret ERROR_TRACKER_TOKEN."
         >
           <ErrorTargetForm slug={slug} projectSlug={projectSlug} initial={errorTarget ?? null} />
         </Section>
@@ -355,9 +355,14 @@ export default async function ProjectSettings({
           id="deploy-targets"
           anchor="06 · DEPLOY TARGETS"
           title="Deploy targets"
-          desc="Where runs deploy changes. Each row picks an adapter (GitHub Actions, Vercel, …). Runs deploy the dev target after opening a PR; prod and staging rows are stored for reference only, and production ships through the promotion strategy below."
+          desc="Where runs deploy changes. Each row picks an adapter (External CI/CD, GitHub Actions, …). Runs deploy the dev target after opening a PR; prod and staging rows are stored for reference only, and production ships through the promotion strategy below."
         >
-          <DeployTargetForm slug={slug} projectSlug={projectSlug} initial={targets.items} />
+          <DeployTargetForm
+            slug={slug}
+            projectSlug={projectSlug}
+            initial={targets.items}
+            operatorAdaptersAllowed={targets.operatorAdaptersAllowed === true}
+          />
         </Section>
 
         <Section

@@ -12,7 +12,7 @@ import type { AnySkill } from '../types.js';
 const trackerListIssues: AnySkill = {
   name: 'tracker.list_issues',
   description:
-    'List issues from the configured tracker (Linear or GitHub Issues). GitHub Issues returns only trusted issues: opened by a repo maintainer or the mergecrew App, or labeled with the approval label by a maintainer.',
+    'List issues from the configured tracker (GitHub Issues). It returns only trusted issues: opened by a repo maintainer or the mergecrew App, or labeled with the approval label by a maintainer.',
   inputSchema: {
     type: 'object',
     properties: {
