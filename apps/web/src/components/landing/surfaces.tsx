@@ -120,7 +120,7 @@ function IconBlock({ kind }: { kind: IconKind }) {
   return (
     <span
       className={clsx(
-        'h-[12px] w-[12px] flex-shrink-0 border-[1.5px] border-ink',
+        'h-[12px] w-[12px] shrink-0 border-[1.5px] border-ink',
         kind === 'fill' && 'bg-ink',
         kind === 'empty' && 'opacity-40',
         kind === 'accent' && 'border-accent bg-accent',
@@ -272,8 +272,8 @@ export function Surfaces() {
                 shipped ? 'bg-positive-deep' : 'bg-ink',
               )}
             >
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-transparent to-accent/[0.22]" />
-              <div className="relative z-[2] max-w-[400px] text-[13.5px] leading-[1.55]">
+              <div className="pointer-events-none absolute inset-0 bg-linear-to-br from-transparent to-accent/22" />
+              <div className="relative z-2 max-w-[400px] text-[13.5px] leading-[1.55]">
                 <div
                   className={clsx(
                     'mb-[4px] font-mono text-[11px] uppercase tracking-[0.08em]',
@@ -286,7 +286,7 @@ export function Surfaces() {
                   ? '4 PRs promoted. Scanner re-runs tomorrow on the carried regression. Tagged v0.4.142.'
                   : 'Promote 4 PRs to production. Defer 1. Re-run Scanner tomorrow on the carried regression.'}
               </div>
-              <div className="relative z-[2] flex gap-2">
+              <div className="relative z-2 flex gap-2">
                 {!shipped && (
                   <button
                     type="button"

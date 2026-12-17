@@ -56,7 +56,7 @@ export function GeneralForm({
           </span>
         </span>
         <textarea
-          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-2 text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-2 text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           rows={3}
           placeholder="What this project is, who it's for, and the technical context that any new contributor (or agent) should know."
           value={description}
@@ -86,7 +86,7 @@ export function GeneralForm({
         </Button>
       </div>
       {archived && (
-        <p className="m-0 border border-warn bg-warn/20 p-3 text-[12.5px] text-ink">
+        <p className="border border-warn bg-warn/20 p-3 text-[12.5px] text-ink">
           This project is archived — it won&apos;t be picked up by the daily scheduler. You can
           still view its history.
         </p>

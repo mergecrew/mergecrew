@@ -108,7 +108,7 @@ export function Loop() {
 
       <div ref={ref} className="relative grid grid-cols-1 border border-paper/20 md:grid-cols-7">
         <div
-          className="pointer-events-none absolute inset-y-0 left-0 z-[1] border-r-2 border-accent"
+          className="pointer-events-none absolute inset-y-0 left-0 z-1 border-r-2 border-accent"
           style={{
             width: `${pct}%`,
             background: 'linear-gradient(90deg, transparent, rgba(14,91,201,0.18))',
@@ -119,7 +119,7 @@ export function Loop() {
           <div
             key={s.h}
             className={clsx(
-              'relative z-[2] border-b border-paper/20 px-[22px] py-[30px] last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0',
+              'relative z-2 border-b border-paper/20 px-[22px] py-[30px] last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0',
               s.gate && 'bg-accent',
               s.prod && 'bg-energy text-white',
             )}
@@ -133,10 +133,10 @@ export function Loop() {
               />
               {s.num}
             </div>
-            <h3 className="mb-[10px] mt-[14px] text-[22px] font-medium tracking-[-0.025em] md:text-[25px]">
+            <h3 className="mb-[10px] mt-[14px] text-[22px] font-medium tracking-tight md:text-[25px]">
               {s.h}
             </h3>
-            <p className="m-0 text-[13.5px] leading-[1.5] text-paper/70">{s.p}</p>
+            <p className="m-0 text-[13.5px] leading-normal text-paper/70">{s.p}</p>
           </div>
         ))}
       </div>
@@ -146,7 +146,7 @@ export function Loop() {
           <b className="text-paper">Product invariant.</b> Production promotion is always a human
           decision. Not a setting — a property of the system. Try to disable it; the build fails.
         </div>
-        <div className="flex shrink-0 flex-wrap gap-x-7 gap-y-2 font-mono text-[11px] uppercase tracking-[0.1em] text-paper/50">
+        <div className="flex shrink-0 flex-wrap gap-x-7 gap-y-2 font-mono text-[11px] uppercase tracking-widest text-paper/50">
           <span>
             median runtime <b className="font-medium text-accent-soft">22m</b>
           </span>

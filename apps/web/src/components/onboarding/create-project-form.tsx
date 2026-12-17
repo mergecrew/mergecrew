@@ -42,7 +42,7 @@ export function CreateProjectForm({
   const slugIssue = slug ? slugProblem('project', finalSlug) : null;
   const canSubmit = name.trim().length > 0 && finalSlug.length > 0 && !slugIssue;
   const inputClass =
-    'mt-1 w-full border border-hair bg-paper-2 px-2 py-1 text-ink outline-none focus:border-accent';
+    'mt-1 w-full border border-hair bg-paper-2 px-2 py-1 text-ink outline-hidden focus:border-accent';
 
   return (
     <form

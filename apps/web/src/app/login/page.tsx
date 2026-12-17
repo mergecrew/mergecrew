@@ -110,7 +110,7 @@ function LeftEditorial() {
       <div className="mt-auto hidden grid-cols-1 gap-5 sm:grid-cols-2 lg:grid">
         {FEATS.map((f) => (
           <div key={f.k} className="border-t-2 border-ink pt-4">
-            <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">{f.k}</div>
+            <div className="font-mono text-[11px] uppercase tracking-widest text-muted">{f.k}</div>
             <div className="mt-2 text-[13.5px] leading-[1.55] text-ink-2">{f.v}</div>
           </div>
         ))}
@@ -179,7 +179,7 @@ function OAuthRow({
       >
         <span
           className={
-            'flex h-[32px] w-[32px] flex-shrink-0 items-center justify-center ' +
+            'flex h-[32px] w-[32px] shrink-0 items-center justify-center ' +
             (iconBg === 'ink' ? 'bg-ink text-paper' : 'border border-hair bg-paper text-ink')
           }
         >
@@ -213,7 +213,7 @@ function MagicLinkForm({
           required
           autoComplete="email"
           placeholder="you@example.com"
-          className="mt-2 h-[40px] w-full border border-hair bg-paper-2 px-3 text-[14px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+          className="mt-2 h-[40px] w-full border border-hair bg-paper-2 px-3 text-[14px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
         />
       </label>
       <button
@@ -280,7 +280,7 @@ export default async function LoginPage({
         <Mast />
         <main className="mx-auto max-w-md px-6 py-20">
           <Wordmark withTag />
-          <h1 className="mt-10 text-[28px] font-medium tracking-[-0.025em]">Check your email</h1>
+          <h1 className="mt-10 text-[28px] font-medium tracking-tight">Check your email</h1>
           <p className="mt-3 text-[14px] leading-[1.6] text-ink-2">
             We sent a sign-in link to <strong>{sp.sent}</strong>. The link expires in 15 minutes
             and works once. If you don&apos;t see it, check your spam folder.
@@ -301,7 +301,7 @@ export default async function LoginPage({
         <Mast />
         <main className="mx-auto max-w-md px-6 py-20">
           <Wordmark withTag />
-          <h1 className="mt-10 text-[28px] font-medium tracking-[-0.025em]">Signed out</h1>
+          <h1 className="mt-10 text-[28px] font-medium tracking-tight">Signed out</h1>
           <p className="mt-3 text-[14px] leading-[1.6] text-ink-2">
             You&apos;re in dev auto-login mode. Sign back in as the demo user to continue.
           </p>
@@ -338,7 +338,7 @@ export default async function LoginPage({
         <div className="order-1 flex items-center justify-center bg-paper px-[24px] py-[40px] lg:order-2 lg:px-[60px] lg:py-[80px]">
           <div className="w-full max-w-[440px]">
             <Label accent>SIGN IN · 002</Label>
-            <h2 className="mt-3 text-[32px] font-medium leading-[1.1] tracking-[-0.025em]">
+            <h2 className="mt-3 text-[32px] font-medium leading-[1.1] tracking-tight">
               Welcome back.
             </h2>
             <p className="mt-3 text-[14px] leading-[1.55] text-ink-2">
@@ -371,7 +371,7 @@ export default async function LoginPage({
                 }}
               />
             </div>
-            <div className="my-6 flex items-center gap-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+            <div className="my-6 flex items-center gap-3 font-mono text-[11px] uppercase tracking-widest text-muted">
               <span className="h-px flex-1 bg-hair-2" />
               or
               <span className="h-px flex-1 bg-hair-2" />

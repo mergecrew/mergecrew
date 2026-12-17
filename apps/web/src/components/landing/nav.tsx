@@ -19,7 +19,7 @@ export function Nav() {
     <nav
       className={clsx(
         'sticky top-0 z-50 flex items-center justify-between px-[36px] py-[22px] md:px-[80px]',
-        'backdrop-blur-md backdrop-saturate-[140%] transition-[border-color,background]',
+        'backdrop-blur-md backdrop-saturate-140 transition-[border-color,background]',
         'border-b',
         scrolled ? 'border-hair bg-bg/90' : 'border-transparent bg-bg/80',
       )}

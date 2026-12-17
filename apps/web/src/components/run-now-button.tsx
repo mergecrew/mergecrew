@@ -44,7 +44,7 @@ export function RunNowForm({
       }}
     >
       <button
-        className="inline-flex items-center justify-center gap-2 border border-accent bg-accent px-[14px] py-[9px] text-[13.5px] font-medium leading-none text-paper transition-[transform,background-color] duration-100 hover:-translate-y-[1px] hover:border-accent-deep hover:bg-accent-deep active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
+        className="inline-flex items-center justify-center gap-2 border border-accent bg-accent px-[14px] py-[9px] text-[13.5px] font-medium leading-none text-paper transition-[transform,background-color] duration-100 hover:-translate-y-px hover:border-accent-deep hover:bg-accent-deep active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
         type="submit"
         disabled={disabled || pending}
         title={disabled ? disabledReason : undefined}

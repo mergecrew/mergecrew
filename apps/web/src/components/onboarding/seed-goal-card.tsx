@@ -82,7 +82,7 @@ export function SeedGoalCard({
             readOnly={intentId !== null}
             onChange={(e) => setGoal(e.target.value)}
             placeholder="e.g. add a /healthz endpoint and a smoke test that hits it"
-            className="mt-1 w-full border border-hair bg-paper px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            className="mt-1 w-full border border-hair bg-paper px-2 py-1.5 text-sm text-ink outline-hidden focus:border-accent"
           />
           <span className="mt-1 block text-xs text-muted">
             Best results: ask for one small, scoped change rather than a
@@ -93,7 +93,7 @@ export function SeedGoalCard({
           </span>
         </label>
         {notes.length > 0 && (
-          <ul className="m-0 list-disc space-y-1 pl-5 text-xs text-ink-2">
+          <ul className="list-disc space-y-1 pl-5 text-xs text-ink-2">
             {notes.map((n) => (
               <li key={n}>{n}</li>
             ))}

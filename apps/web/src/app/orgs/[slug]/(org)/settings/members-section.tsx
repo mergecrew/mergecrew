@@ -103,7 +103,7 @@ export function MembersSection({
           <select
             name="role"
             defaultValue="viewer"
-            className="h-[36px] border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+            className="h-[36px] border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           >
             <option value="viewer">viewer</option>
             <option value="operator">operator</option>
@@ -250,7 +250,7 @@ function RoleSelect({
         defaultValue={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as Role)}
-        className="h-[28px] border border-hair bg-paper-2 px-2 text-[12.5px] text-ink outline-none focus:border-accent"
+        className="h-[28px] border border-hair bg-paper-2 px-2 text-[12.5px] text-ink outline-hidden focus:border-accent"
       >
         <option value="owner">owner</option>
         <option value="admin">admin</option>

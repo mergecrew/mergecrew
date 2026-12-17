@@ -51,7 +51,7 @@ export function DryRunForm({
           task again.
         </div>
       )}
-      <p className="m-0 text-[12px] text-muted">
+      <p className="text-[12px] text-muted">
         <a
           href="https://github.com/mergecrew/mergecrew/blob/main/docs/guardrails.md#dry-run"
           target="_blank"
@@ -61,7 +61,7 @@ export function DryRunForm({
           Learn more about dry-run mode →
         </a>
       </p>
-      {!canEdit && <p className="m-0 text-[12px] text-muted">Only operators can change this.</p>}
+      {!canEdit && <p className="text-[12px] text-muted">Only operators can change this.</p>}
     </div>
   );
 }

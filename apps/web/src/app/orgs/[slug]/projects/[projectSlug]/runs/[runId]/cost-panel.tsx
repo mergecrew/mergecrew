@@ -106,7 +106,7 @@ export function CostPanel({ metrics: m }: { metrics: RunCostMetrics }) {
                       <td className="py-1 pr-3">
                         <div className="h-2 w-full bg-bg-2" aria-hidden>
                           <div
-                            className="h-2 rounded-r-[4px] bg-accent"
+                            className="h-2 rounded-r-sm bg-accent"
                             style={{ width: `${max > 0 ? Math.max(1, (a.totalUsd / max) * 100) : 0}%` }}
                           />
                         </div>

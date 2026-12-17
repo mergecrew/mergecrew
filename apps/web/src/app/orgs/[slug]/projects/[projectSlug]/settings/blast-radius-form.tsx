@@ -88,7 +88,7 @@ export function BlastRadiusForm({
             type="number"
             min="1"
             step="1"
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
             value={maxFiles}
             onChange={(e) => setMaxFiles(e.target.value)}
             disabled={!canEdit || pending}
@@ -100,7 +100,7 @@ export function BlastRadiusForm({
             type="number"
             min="1"
             step="1"
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] "
             value={maxLines}
             onChange={(e) => setMaxLines(e.target.value)}
             disabled={!canEdit || pending}
@@ -146,7 +146,7 @@ export function BlastRadiusForm({
         {canEdit && (
           <div className="mt-2 flex gap-2">
             <input
-              className="flex-1 border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono text-xs "
+              className="flex-1 border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono text-xs "
               value={pickerValue}
               onChange={(e) => setPickerValue(e.target.value)}
               placeholder="e.g. **/Procfile"

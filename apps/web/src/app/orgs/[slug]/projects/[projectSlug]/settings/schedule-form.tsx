@@ -182,7 +182,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
         <label className="text-sm">
           <span className="block text-ink-2">Frequency</span>
           <select
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
             value={frequency}
             onChange={(e) => setFrequency(e.target.value as Frequency)}
             disabled={!canEdit}
@@ -200,7 +200,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
             <span className="block text-ink-2">Time of day</span>
             <input
               type="time"
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
               value={time}
               onChange={(e) => setTime(e.target.value || '08:00')}
               disabled={!canEdit}
@@ -212,7 +212,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
           <label className="text-sm">
             <span className="block text-ink-2">Day of week</span>
             <select
-              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
+              className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
               value={String(weekday)}
               onChange={(e) => setWeekday(Number(e.target.value))}
               disabled={!canEdit}
@@ -231,7 +231,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
         <label className="block text-sm">
           <span className="block text-ink-2">Cron expression</span>
           <input
-            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono disabled:opacity-60"
+            className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono disabled:opacity-60"
             value={customCron}
             onChange={(e) => setCustomCron(e.target.value)}
             placeholder="0 8 * * 1-5"
@@ -247,7 +247,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
         <span className="block text-ink-2">Timezone</span>
         <input
           list="tz-presets"
-          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono disabled:opacity-60"
+          className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono disabled:opacity-60"
           value={timezone}
           onChange={(e) => setTimezone(e.target.value)}
           placeholder="UTC"
@@ -287,7 +287,7 @@ export function ScheduleForm({ initial, canEdit, onSave }: ScheduleFormProps) {
         <div className="mt-1 flex gap-2">
           <input
             type="date"
-            className="flex-1 border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
+            className="flex-1 border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-60"
             value={skipDraft}
             onChange={(e) => setSkipDraft(e.target.value)}
             disabled={!canEdit}

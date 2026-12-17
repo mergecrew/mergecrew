@@ -109,7 +109,7 @@ export function BlockedActions({
     <div className="space-y-3 text-ink">
       {notice && (
         <p
-          className="m-0 border border-positive bg-positive-soft p-2 text-[12.5px] text-positive-deep"
+          className="border border-positive bg-positive-soft p-2 text-[12.5px] text-positive-deep"
           role="status"
         >
           {notice}
@@ -164,7 +164,7 @@ export function BlockedActions({
           </div>
         </div>
       ) : (
-        <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2">
+        <ul className="grid list-none gap-3 p-0 sm:grid-cols-2">
           {buttons.map((a) => (
             <li key={a} className="border border-hair bg-paper p-3">
               {a === 'open_settings' ? (
@@ -192,7 +192,7 @@ export function BlockedActions({
                   {ACTION_COPY[a].label}
                 </Button>
               )}
-              <p className="m-0 mt-2 text-[12px] leading-[1.5] text-ink-2">
+              <p className="m-0 mt-2 text-[12px] leading-normal text-ink-2">
                 {ACTION_COPY[a].explain}
               </p>
             </li>

@@ -59,7 +59,7 @@ export function UserMenuDropdown({
         aria-expanded={open}
         title={label}
         className={clsx(
-          'flex h-[32px] w-[32px] items-center justify-center rounded-full border-2 border-paper bg-gradient-to-br from-accent to-accent-deep text-[12.5px] font-semibold text-paper shadow-[0_0_0_1px_var(--hair-strong)] transition-shadow',
+          'flex h-[32px] w-[32px] items-center justify-center rounded-full border-2 border-paper bg-linear-to-br from-accent to-accent-deep text-[12.5px] font-semibold text-paper shadow-[0_0_0_1px_var(--hair-strong)] transition-shadow',
           open && 'shadow-[0_0_0_3px_var(--accent-soft)]',
         )}
       >
@@ -82,7 +82,7 @@ export function UserMenuDropdown({
 
           {orgs.length > 0 && (
             <div className="border-b border-hair-2 py-1">
-              <div className="px-4 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
+              <div className="px-4 pt-2 pb-1 font-mono text-[10px] uppercase tracking-widest text-muted">
                 Organization
               </div>
               <ul className="m-0 list-none p-0">

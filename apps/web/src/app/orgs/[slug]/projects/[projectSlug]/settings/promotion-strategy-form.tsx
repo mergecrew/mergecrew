@@ -330,7 +330,7 @@ function Field({
         {required && <span className="ml-0.5 text-rose-600 dark:text-rose-400">*</span>}
       </span>
       <input
-        className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
+        className="mt-2 w-full border border-hair bg-paper-2 px-3 py-[7px] text-[13.5px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] font-mono "
         value={value}
         placeholder={placeholder}
         required={required}

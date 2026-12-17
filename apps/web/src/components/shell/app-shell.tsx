@@ -42,7 +42,7 @@ export function AppShell({
           aria-label={open ? 'Close menu' : 'Open menu'}
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className="absolute left-0 top-0 z-[60] flex h-[56px] w-[56px] items-center justify-center border-r border-hair bg-paper text-ink md:hidden"
+          className="absolute left-0 top-0 z-60 flex h-[56px] w-[56px] items-center justify-center border-r border-hair bg-paper text-ink md:hidden"
         >
           {open ? <X size={20} /> : <Menu size={20} />}
         </button>

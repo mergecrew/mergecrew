@@ -39,7 +39,7 @@ export function NotificationsForm({
         value={enabled}
         onChange={setTo}
       />
-      <p className="m-0 text-[12px] text-muted">
+      <p className="text-[12px] text-muted">
         Slack delivery is configured at the org level under{' '}
         <span className="font-mono text-[12px] text-ink">Org settings → Slack</span>.
       </p>

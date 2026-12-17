@@ -51,7 +51,7 @@ export function InlineLlmStep({
           awsRegion.trim().length > 0
         : apiKey.trim().length > 0;
   const inputClass =
-    'flex-1 border border-hair bg-paper-2 px-2 py-1 text-ink outline-none focus:border-accent';
+    'flex-1 border border-hair bg-paper-2 px-2 py-1 text-ink outline-hidden focus:border-accent';
   const labelClass = 'w-20 shrink-0 text-ink-2';
 
   return (
@@ -75,7 +75,7 @@ export function InlineLlmStep({
           name="kind"
           value={kind}
           onChange={(e) => setKind(e.target.value as Kind)}
-          className="border border-hair bg-paper-2 px-2 py-1 text-ink outline-none focus:border-accent"
+          className="border border-hair bg-paper-2 px-2 py-1 text-ink outline-hidden focus:border-accent"
         >
           <option value="anthropic">Anthropic</option>
           <option value="openai">OpenAI</option>

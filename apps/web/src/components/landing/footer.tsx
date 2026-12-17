@@ -56,7 +56,7 @@ export function Footer() {
         </div>
         {COLS.map((c) => (
           <div key={c.h}>
-            <h5 className="mb-4 m-0 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+            <h5 className="mb-4 m-0 font-mono text-[11px] uppercase tracking-widest text-muted">
               {c.h}
             </h5>
             <ul className="space-y-2 m-0 list-none p-0">

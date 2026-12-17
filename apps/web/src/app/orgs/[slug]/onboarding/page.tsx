@@ -313,7 +313,7 @@ export default async function OnboardingPage({
                   body = (
                     <div className="space-y-3">
                       {step.blocker && (
-                        <p className="m-0 border border-energy bg-energy-soft px-3 py-2 text-[13px] text-energy-deep">
+                        <p className="border border-energy bg-energy-soft px-3 py-2 text-[13px] text-energy-deep">
                           {sentence(step.blocker.message)}.
                         </p>
                       )}

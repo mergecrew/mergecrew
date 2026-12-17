@@ -47,7 +47,7 @@ export function RunCard() {
             >
               <span
                 className={clsx(
-                  'h-[14px] w-[14px] flex-shrink-0 border-[1.5px] border-ink transition-all duration-300',
+                  'h-[14px] w-[14px] shrink-0 border-[1.5px] border-ink transition-all duration-300',
                   cls === 'done' && 'bg-ink',
                   cls === 'active' && 'border-accent bg-accent animate-step-pulse',
                   cls === 'pending' && 'opacity-35',

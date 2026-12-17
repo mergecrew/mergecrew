@@ -57,7 +57,7 @@ export function DeleteDemoProjectButton({ orgSlug }: { orgSlug: string }) {
       aria-labelledby={promptId}
       className="space-y-3 border border-energy bg-paper p-4"
     >
-      <p id={promptId} className="m-0 text-[13.5px] text-ink">
+      <p id={promptId} className="text-[13.5px] text-ink">
         Delete the demo project? Its sample run and changes go with it. Your own projects
         aren&apos;t affected, and you can add the demo back later from the projects page.
       </p>
@@ -75,7 +75,7 @@ export function DeleteDemoProjectButton({ orgSlug }: { orgSlug: string }) {
         </Button>
       </div>
       {state.error && (
-        <p role="alert" className="m-0 text-xs text-energy-deep">
+        <p role="alert" className="text-xs text-energy-deep">
           {state.error}
         </p>
       )}

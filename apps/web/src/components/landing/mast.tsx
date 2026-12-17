@@ -35,7 +35,7 @@ export async function Mast() {
   const openIssues = await fetchOpenIssueCount();
   const today = formatDate(new Date());
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-t border-ink bg-ink px-[36px] py-[10px] font-mono text-[11px] uppercase tracking-[0.1em] text-paper md:px-[80px]">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-t border-ink bg-ink px-[36px] py-[10px] font-mono text-[11px] uppercase tracking-widest text-paper md:px-[80px]">
       <div className="flex flex-wrap items-center gap-x-[28px] gap-y-1">
         {openIssues != null && <span>Issue queue · {openIssues} open</span>}
         <span>{today}</span>

@@ -77,7 +77,7 @@ export default async function CostsPage({
         <section aria-labelledby="org-efficiency-heading" className="mb-6">
           <h2
             id="org-efficiency-heading"
-            className="m-0 mb-3 font-mono text-[11px] font-normal uppercase tracking-[0.1em] text-muted"
+            className="m-0 mb-3 font-mono text-[11px] font-normal uppercase tracking-widest text-muted"
           >
             Run efficiency · last {efficiency.runs} {efficiency.runs === 1 ? 'run' : 'runs'}, all projects
           </h2>
@@ -92,7 +92,7 @@ export default async function CostsPage({
 
       {byDay.items.length > 0 && (
         <section className="mb-6">
-          <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+          <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">
             Spend by day
           </div>
           <Card className="p-5">
@@ -127,7 +127,7 @@ export default async function CostsPage({
       </section>
 
       <section>
-        <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+        <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">
           Detail
         </div>
         <Card>
@@ -185,9 +185,7 @@ function BreakdownCard({
   const max = Math.max(0, ...rows.map((r) => r.usd));
   return (
     <div>
-      <div className="mb-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
-        {title}
-      </div>
+      <div className="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">{title}</div>
       <Card className="p-5">
         {rows.length === 0 ? (
           <p className="m-0 text-[13px] text-muted">No data.</p>

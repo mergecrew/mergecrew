@@ -81,7 +81,7 @@ type BtnSize = 'sm' | 'md' | 'lg';
 const BTN_BASE =
   'inline-flex items-center justify-center gap-2 border font-medium leading-none ' +
   'transition-[transform,background-color,border-color,color] duration-100 cursor-pointer ' +
-  'hover:-translate-y-[1px] active:translate-y-0 disabled:opacity-50 disabled:pointer-events-none ' +
+  'hover:-translate-y-px active:translate-y-0 disabled:opacity-50 disabled:pointer-events-none ' +
   'no-underline';
 
 function btnSize(size: BtnSize) {
@@ -186,7 +186,7 @@ export function Arrow() {
   return (
     <span
       className="relative inline-block h-px w-[12px] bg-current
-        after:absolute after:right-[-1px] after:top-[-3px] after:h-[7px] after:w-[7px]
+        after:absolute after:-right-px after:top-[-3px] after:h-[7px] after:w-[7px]
         after:rotate-45 after:border-r after:border-t after:border-current"
     />
   );
@@ -210,7 +210,7 @@ export function Label({
   return (
     <span
       className={clsx(
-        'font-mono text-[11px] uppercase tracking-[0.1em]',
+        'font-mono text-[11px] uppercase tracking-widest',
         accent ? 'text-accent' : energy ? 'text-energy-deep' : 'text-muted',
         className,
       )}
@@ -342,12 +342,12 @@ export function Wordmark({ withTag = true, href = '/' }: { withTag?: boolean; hr
   return (
     <Link href={href} className="group inline-flex items-center gap-[10px] no-underline text-ink sm:gap-[14px]">
       <Mark />
-      <span className="text-[17px] font-semibold tracking-[-0.025em] sm:text-[19px]">Mergecrew</span>
+      <span className="text-[17px] font-semibold tracking-tight sm:text-[19px]">Mergecrew</span>
       {withTag && (
         // Tag eats a lot of horizontal room on phones — hide it for
         // anything below `sm` so the header bar can fit without a
         // horizontal scroll.
-        <span className="hidden font-mono text-[10px] uppercase tracking-[0.1em] text-muted sm:inline">
+        <span className="hidden font-mono text-[10px] uppercase tracking-widest text-muted sm:inline">
           v{WEB_VERSION} · alpha
         </span>
       )}
@@ -377,9 +377,7 @@ export function FieldRow({
           {label}
           {required && <span className="ml-[2px] text-energy">*</span>}
         </div>
-        {help && (
-          <div className="mt-[6px] text-[12.5px] leading-[1.5] text-muted">{help}</div>
-        )}
+        {help && <div className="mt-[6px] text-[12.5px] leading-normal text-muted">{help}</div>}
       </div>
       <div className="flex min-w-0 flex-col gap-2">{children}</div>
     </div>
@@ -404,7 +402,7 @@ export function Toggle({
     >
       <i
         className={clsx(
-          'absolute left-[2px] top-[2px] h-[18px] w-[18px] rounded-full bg-paper shadow transition-transform',
+          'absolute left-[2px] top-[2px] h-[18px] w-[18px] rounded-full bg-paper shadow-sm transition-transform',
           value && 'translate-x-[16px]',
         )}
       />
@@ -445,7 +443,7 @@ export function Input({
     <input
       {...rest}
       className={clsx(
-        'w-full border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-none',
+        'w-full border border-hair bg-paper-2 px-3 text-[13.5px] text-ink outline-hidden',
         'transition-[border-color,box-shadow] duration-100',
         'focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]',
         sm ? 'h-[30px] px-[10px] text-[12.5px]' : 'h-[36px]',
@@ -497,10 +495,14 @@ export function PageHead({
             </Fragment>
           ))}
         </div>
-        <h1 className="m-0 break-words text-[24px] font-medium leading-[1.05] tracking-[-0.03em] sm:text-[32px] sm:leading-none md:text-[36px]">
+        <h1 className="m-0 wrap-break-word text-[24px] font-medium leading-[1.05] tracking-[-0.03em] sm:text-[32px] sm:leading-none md:text-[36px]">
           {title}
         </h1>
-        {meta && <div className="mt-3 min-w-0 break-words text-[13px] text-ink-2 sm:text-[14px]">{meta}</div>}
+        {meta && (
+          <div className="mt-3 min-w-0 wrap-break-word text-[13px] text-ink-2 sm:text-[14px]">
+            {meta}
+          </div>
+        )}
       </div>
       {actions && (
         <div className="flex shrink-0 flex-wrap items-center gap-[10px]">
@@ -533,12 +535,12 @@ export function Tile({
 }) {
   return (
     <div className="border border-hair bg-paper px-[18px] py-[16px]" data-tour={dataTour}>
-      <span className="mb-[10px] block font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
+      <span className="mb-[10px] block font-mono text-[10.5px] uppercase tracking-widest text-muted">
         {k}
       </span>
       <div
         className={clsx(
-          'text-[26px] font-medium leading-none tracking-[-0.025em] whitespace-nowrap',
+          'text-[26px] font-medium leading-none tracking-tight whitespace-nowrap',
           accent && 'text-accent',
           energy && 'text-energy-deep',
           positive && 'text-positive-deep',
@@ -579,9 +581,7 @@ export function Stat({
 }) {
   return (
     <div>
-      <div className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-muted">
-        {label}
-      </div>
+      <div className="font-mono text-[10.5px] uppercase tracking-widest text-muted">{label}</div>
       <div
         className={clsx(
           'mt-1 text-[16px] tabular-nums',

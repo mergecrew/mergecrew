@@ -29,7 +29,9 @@ export function Stats() {
             i < STATS.length - 2 && 'border-b md:border-b-0',
           )}
         >
-          <span className="block font-mono text-[11px] uppercase tracking-[0.1em] text-muted">{s.k}</span>
+          <span className="block font-mono text-[11px] uppercase tracking-widest text-muted">
+            {s.k}
+          </span>
           <div
             className={clsx(
               'mt-[14px] text-[40px] font-medium leading-none tracking-[-0.035em]',
@@ -39,7 +41,7 @@ export function Stats() {
           >
             {s.v}
           </div>
-          <div className="mt-3 text-[13.5px] leading-[1.5] text-ink-2">{s.n}</div>
+          <div className="mt-3 text-[13.5px] leading-normal text-ink-2">{s.n}</div>
         </div>
       ))}
     </div>

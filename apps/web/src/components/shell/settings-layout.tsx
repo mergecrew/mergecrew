@@ -60,7 +60,7 @@ export function SettingsLayout({ nav, children }: { nav: NavGroup[]; children: R
         <div className="flex gap-2 px-4 py-2 md:flex-col md:gap-0 md:px-0 md:py-0">
           {nav.map((group) => (
             <div key={group.label} className="flex shrink-0 items-center gap-2 md:block md:shrink">
-              <div className="hidden px-3 pt-4 pb-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-muted md:block">
+              <div className="hidden px-3 pt-4 pb-1.5 font-mono text-[10px] uppercase tracking-widest text-muted md:block">
                 {group.label}
               </div>
               {group.items.map((it) => (
@@ -116,7 +116,7 @@ export function Section({
             {anchor}
           </div>
         )}
-        <h2 className="m-0 text-[24px] font-medium tracking-[-0.025em]">{title}</h2>
+        <h2 className="m-0 text-[24px] font-medium tracking-tight">{title}</h2>
         {desc && (
           <p className="mt-2 max-w-[720px] text-[14px] leading-[1.55] text-ink-2">{desc}</p>
         )}

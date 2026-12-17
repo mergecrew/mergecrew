@@ -125,7 +125,7 @@ export function ContextPicker({
                 placeholder="Search, e.g. readme or docs/specs"
                 aria-controls={listId}
                 autoComplete="off"
-                className="h-[36px] w-full border border-hair bg-paper pl-[30px] pr-3 text-[13.5px] text-ink outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+                className="h-[36px] w-full border border-hair bg-paper pl-[30px] pr-3 text-[13.5px] text-ink outline-hidden focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
               />
             </div>
             <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>

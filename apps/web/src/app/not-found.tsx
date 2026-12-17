@@ -10,7 +10,7 @@ export default function NotFound() {
   return (
     <div className="min-h-screen bg-bg text-ink">
       <main className="mx-auto flex min-h-[60vh] max-w-xl flex-col justify-center px-6 py-16">
-        <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">404</div>
+        <div className="font-mono text-[11px] uppercase tracking-widest text-muted">404</div>
         <h1 className="mt-2 text-[26px] font-medium tracking-[-0.02em]">We couldn&apos;t find that page</h1>
         <p className="mt-3 text-[13.5px] leading-[1.55] text-ink-2">
           The link may be out of date, or the organization, project or run it points to was renamed or

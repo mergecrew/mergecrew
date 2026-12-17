@@ -33,7 +33,7 @@ export default async function MfaSignInPage({
       <Mast />
       <main className="mx-auto max-w-md px-6 py-20">
         <Wordmark withTag />
-        <h1 className="mt-10 text-[28px] font-medium tracking-[-0.025em]">Two-factor authentication</h1>
+        <h1 className="mt-10 text-[28px] font-medium tracking-tight">Two-factor authentication</h1>
         <p className="mt-3 text-[14px] leading-[1.6] text-ink-2">
           Enter the 6-digit code from your authenticator app for{' '}
           <strong>{pending.user.email}</strong>, or one of your recovery codes.
@@ -50,7 +50,7 @@ export default async function MfaSignInPage({
               inputMode="text"
               maxLength={64}
               placeholder="123456"
-              className="mt-2 h-[40px] w-full border border-hair bg-paper-2 px-3 font-mono text-[14px] text-ink outline-none transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+              className="mt-2 h-[40px] w-full border border-hair bg-paper-2 px-3 font-mono text-[14px] text-ink outline-hidden transition-[border-color,box-shadow] duration-100 focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
             />
           </label>
           <button
