@@ -197,7 +197,7 @@ A `request_changes` verdict takes the existing reviewer → coder edge in the sa
 
 **Bad.**
 
-- The project's queue waits while a review round runs: a few minutes per round with the Action, and at most `waitMinutes`. Runs are already sequential, so this is like a slow Reviewer step, but it isn't free.
+- With one run per project, the project's queue waits while a review round runs: a few minutes per round with the Action, and at most `waitMinutes`. That is like a slow Reviewer step, but it isn't free. With several runs in parallel ([ADR-0014](0014-parallel-runs-scheduler-and-groomer.md)), the waiting run holds one slot and the others keep working.
 - The repo's owner has to set things up outside Mergecrew:
   - install the Claude GitHub App;
   - save `CLAUDE_CODE_OAUTH_TOKEN` as a secret;
