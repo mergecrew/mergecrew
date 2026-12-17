@@ -4,14 +4,17 @@
  * toward the output limit, and GPT-6 supports function calling only on
  * the Responses API. Older chat models keep the Chat Completions shape.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { buildChatModel, isOpenAIReasoningModel } from '../src/index.js';
+import { ProviderUnavailableError } from '@mergecrew/domain';
+import { UnsafeEgressError } from '@mergecrew/net';
+import { buildChatModel, buildEmbeddingsModel, isOpenAIReasoningModel } from '../src/index.js';
 
 const openai = { id: 'o', kind: 'openai' as const, apiKey: 'sk-test', models: [] };
 
 describe('isOpenAIReasoningModel', () => {
   it.each([
+    ['gpt-6.3-astra', true],
     ['gpt-6.2-astra', true],
     ['gpt-6.2-sol', true],
     ['gpt-6.1-terra', true],
@@ -36,10 +39,20 @@ describe('isOpenAIReasoningModel', () => {
  * a fresh ChatOpenAI from them.
  */
 function captureRequests(model: any, body: unknown) {
-  const requests: Array<{ url: string; body: any }> = [];
-  const fetch = async (url: string, init: { body: string }) => {
-    requests.push({ url: String(url), body: JSON.parse(init.body) });
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const requests: Array<{ url: string; body: any; headers: Headers }> = [];
+  const fetch = async (
+    url: string,
+    init: { body: string; headers?: ConstructorParameters<typeof Headers>[0] },
+  ) => {
+    requests.push({
+      url: String(url),
+      body: JSON.parse(init.body),
+      headers: new Headers(init.headers),
+    });
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
   };
   model.fields = { ...model.fields, configuration: { ...model.fields?.configuration, fetch } };
   for (const target of [model.responses, model.completions]) {
@@ -193,5 +206,118 @@ describe('stateless multi-turn tool loop on a reasoning model', () => {
     });
     expect(input.find((i) => i.type === 'function_call')).toMatchObject({ call_id: 'call_1', name: 'repo_read_file' });
     expect(input.find((i) => i.type === 'function_call_output')).toMatchObject({ call_id: 'call_1', output: '# Hello' });
+  });
+});
+
+/**
+ * The provider's endpoint override (#1098). Both request paths and
+ * embeddings go to it, through the same safe fetch as Ollama endpoints,
+ * and only ever with the provider's own key.
+ */
+describe('OpenAI endpoint override', () => {
+  const ENDPOINT = 'https://llm.example.com/v1';
+  const custom = { ...openai, endpoint: ENDPOINT };
+
+  const prev = { ...process.env };
+  afterEach(() => {
+    for (const k of Object.keys(process.env)) if (!(k in prev)) delete process.env[k];
+    Object.assign(process.env, prev);
+  });
+
+  it("sends reasoning models to the endpoint's Responses API", async () => {
+    const m = buildChatModel(custom, 'gpt-6.2-sol') as any;
+    const requests = captureRequests(m, RESPONSES_REPLY);
+    await m.bindTools([TOOL]).invoke([new HumanMessage('ping')]);
+    expect(requests.map((r) => r.url)).toEqual([`${ENDPOINT}/responses`]);
+  });
+
+  it("sends chat models to the endpoint's Chat Completions API", async () => {
+    const m = buildChatModel(custom, 'gpt-4o') as any;
+    const requests = captureRequests(m, CHAT_REPLY);
+    await m.invoke([new HumanMessage('ping')]);
+    expect(requests.map((r) => r.url)).toEqual([`${ENDPOINT}/chat/completions`]);
+  });
+
+  it('sends embeddings to the endpoint', async () => {
+    const e = buildEmbeddingsModel(custom, 'text-embedding-3-small') as any;
+    const urls: string[] = [];
+    const embedding = Buffer.from(new Float32Array([0.5]).buffer).toString('base64');
+    e.clientConfig = {
+      ...e.clientConfig,
+      fetch: async (url: string) => {
+        urls.push(String(url));
+        const body = {
+          object: 'list',
+          data: [{ object: 'embedding', index: 0, embedding }],
+          model: 'text-embedding-3-small',
+          usage: { prompt_tokens: 1, total_tokens: 1 },
+        };
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    };
+    expect(await e.embedQuery('hello')).toEqual([0.5]);
+    expect(urls).toEqual([`${ENDPOINT}/embeddings`]);
+  });
+
+  it('uses api.openai.com with the SDK fetch when no endpoint is set', async () => {
+    for (const [id, reply] of [
+      ['gpt-6.2-sol', RESPONSES_REPLY],
+      ['gpt-4o', CHAT_REPLY],
+    ] as const) {
+      const m = buildChatModel(openai, id) as any;
+      expect(m.responses.clientConfig.fetch).toBeUndefined();
+      const requests = captureRequests(m, reply);
+      await m.invoke([new HumanMessage('ping')]);
+      expect(requests[0]!.url).toMatch(/^https:\/\/api\.openai\.com\/v1\//);
+    }
+  });
+
+  it('goes through the safe fetch, which refuses metadata and private addresses', async () => {
+    process.env.MERGECREW_ALLOW_PRIVATE_EGRESS = '0';
+    delete process.env.MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS;
+    const fetches = [
+      ...['gpt-6.2-sol', 'gpt-4o'].flatMap((id) => {
+        const m = buildChatModel(custom, id) as any;
+        return [m.responses.clientConfig.fetch, m.completions.clientConfig.fetch];
+      }),
+      (buildEmbeddingsModel(custom, 'text-embedding-3-small') as any).clientConfig.fetch,
+    ];
+    for (const fetch of fetches) {
+      for (const url of ['http://169.254.169.254/v1/responses', 'http://10.0.0.1/v1/responses']) {
+        await expect(fetch(url, { method: 'POST', body: '{}' })).rejects.toBeInstanceOf(
+          UnsafeEgressError,
+        );
+      }
+    }
+  });
+
+  it("sends the provider's key, and none of the deployment's OpenAI settings", async () => {
+    process.env.OPENAI_API_KEY = 'sk-deployment';
+    process.env.OPENAI_ORGANIZATION = 'org-deployment';
+    process.env.OPENAI_ORG_ID = 'org-deployment';
+    process.env.OPENAI_PROJECT_ID = 'proj-deployment';
+    for (const [id, reply] of [
+      ['gpt-6.2-sol', RESPONSES_REPLY],
+      ['gpt-4o', CHAT_REPLY],
+    ] as const) {
+      const m = buildChatModel(custom, id) as any;
+      const requests = captureRequests(m, reply);
+      await m.invoke([new HumanMessage('ping')]);
+      const { headers } = requests[0]!;
+      expect(headers.get('authorization')).toBe('Bearer sk-test');
+      expect(headers.has('openai-organization')).toBe(false);
+      expect(headers.has('openai-project')).toBe(false);
+    }
+  });
+
+  it("refuses an endpoint without the provider's own key", () => {
+    process.env.OPENAI_API_KEY = 'sk-deployment';
+    const keyless = { id: 'o', kind: 'openai' as const, endpoint: ENDPOINT, models: [] };
+    expect(() => buildChatModel(keyless, 'gpt-6.2-sol')).toThrow(ProviderUnavailableError);
+    expect(() => buildChatModel(keyless, 'gpt-4o')).toThrow(ProviderUnavailableError);
+    expect(() => buildEmbeddingsModel(keyless, 'text-embedding-3-small')).toThrow(/no API key/);
   });
 });

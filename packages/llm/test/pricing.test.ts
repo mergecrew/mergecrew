@@ -117,6 +117,18 @@ describe('priceFor', () => {
     expect(r.price.outputPerMillionUsd).toBeCloseTo(22, 10);
   });
 
+  it('prices GPT-6.3 Astra from the built-in list, long-context tier included', async () => {
+    const r = await priceFor('org', 'openai', 'gpt-6.3-astra', new Date('2026-12-16T00:00:00Z'));
+    expect(r).toMatchObject({
+      source: 'catalog',
+      price: {
+        inputPerMillionUsd: 8,
+        outputPerMillionUsd: 40,
+        longContext: { thresholdTokens: 272_000, inputPerMillionUsd: 16 },
+      },
+    });
+  });
+
   it('never prices an unknown model at zero', async () => {
     const r = await priceFor('org', 'anthropic', 'claude-unknown-9', NOW);
     expect(r.source).toBe('fallback');

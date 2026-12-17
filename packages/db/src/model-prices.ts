@@ -58,6 +58,7 @@ export interface ModelPrice {
 const SEEDED = '2026-01-01';
 const REVISED = '2026-12-03';
 const ERGO_LAUNCH = '2026-12-01';
+const ASTRA_6_3_LAUNCH = '2026-12-11';
 
 /** Anthropic first-party rates, reused for Bedrock global profiles. */
 const CLAUDE: Record<string, Omit<ModelPrice, 'providerKind' | 'modelId' | 'effectiveAt'>> = {
@@ -129,6 +130,22 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
   // tokens and charge for cache writes; older models don't.
   {
     providerKind: 'openai',
+    modelId: 'gpt-6.3-astra',
+    effectiveAt: ASTRA_6_3_LAUNCH,
+    input: 8,
+    output: 40,
+    cacheRead: 0.4,
+    cacheWrite: 10,
+    longContext: {
+      thresholdTokens: 272_000,
+      input: 16,
+      output: 60,
+      cacheRead: 0.8,
+      cacheWrite: 20,
+    },
+  },
+  {
+    providerKind: 'openai',
     modelId: 'gpt-6.2-astra',
     effectiveAt: REVISED,
     input: 8,
@@ -185,7 +202,8 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
       cacheWrite: 0.25,
     },
   },
-  // Still served while existing providers move off them.
+  // Retired or being retired (GPT-5 on 2026-12-11, GPT-4o in January
+  // 2027); kept so turns that ran on them stay priced.
   {
     providerKind: 'openai',
     modelId: 'gpt-5',

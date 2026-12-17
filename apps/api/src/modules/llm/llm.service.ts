@@ -13,7 +13,7 @@ import {
 } from '@mergecrew/llm';
 import { assertSafeUrl, describeEgressError, SafeFetchError, UnsafeEgressError } from '@mergecrew/net';
 import type { ModelCapability } from '@mergecrew/domain';
-import { NotFoundError, ValidationError } from '@mergecrew/domain';
+import { NotFoundError, ProviderUnavailableError, ValidationError } from '@mergecrew/domain';
 import { PrismaService } from '../../common/prisma.service.js';
 import { TenantContextService } from '../../common/tenant-context.service.js';
 import { CryptoService } from '../../common/crypto.service.js';
@@ -33,7 +33,7 @@ export function defaultProbeModel(kind: string): string | undefined {
 // admin creates a hosted-API provider without declaring any models: the
 // provider's lowest-priced current flagship first (the default profile
 // prefers it), then its cheap tier. Pricier flagships (Claude Opus 5.5,
-// Fable, GPT-6.2 Astra) stay in the catalog and price list, so an admin
+// Fable, GPT-6.3 Astra) stay in the catalog and price list, so an admin
 // can still pick them. Both match the catalog prefixes in
 // `packages/llm/src/models.ts`, so `capabilitiesFor()` gives them the
 // tools + long-context profile the planner/coder/reviewer require.
@@ -77,8 +77,9 @@ const ENDPOINT_NOT_ALLOWED =
   'Endpoint is not allowed or could not be resolved. Use a publicly reachable http(s) URL.';
 
 /**
- * Tenant-supplied Ollama endpoints are fetched server-side (probe, test,
- * runner), so they're vetted at write time as well as on every request.
+ * Tenant-supplied endpoints (Ollama, and an OpenAI provider's optional
+ * override) are fetched server-side (probe, test, runner), so they're
+ * vetted at write time as well as on every request.
  * Private/loopback endpoints need the operator opt-in
  * (`MERGECREW_ALLOW_PRIVATE_EGRESS=1` or `MERGECREW_PRIVATE_EGRESS_ALLOW_HOSTS`).
  */
@@ -88,6 +89,14 @@ async function vetEndpoint(endpoint: string): Promise<void> {
   } catch {
     throw new ValidationError(ENDPOINT_NOT_ALLOWED);
   }
+}
+
+/** An OpenAI endpoint override, or null for the default (api.openai.com). */
+async function openAIEndpointOrNull(endpoint: string | null | undefined): Promise<string | null> {
+  const e = endpoint?.trim();
+  if (!e) return null;
+  await vetEndpoint(e);
+  return e;
 }
 
 /** `apiKey` on a Bedrock provider is a Bedrock API key (bearer token). */
@@ -107,18 +116,26 @@ function encodeBedrockOrThrow(input: AwsCredentialInput & { apiKey?: string | nu
 
 /**
  * Reduce a provider-call failure to something safe to show the admin.
- * Ollama endpoints are tenant-chosen, so nothing upstream-derived (status
- * text, body, URL) is echoed for them; hosted-API providers talk to fixed
- * vendor endpoints and their SDK messages ("invalid x-api-key") are kept,
- * truncated.
+ * Ollama endpoints and OpenAI endpoint overrides are tenant-chosen, so
+ * nothing upstream-derived (status text, body, URL) is echoed for them;
+ * hosted-API providers on their fixed vendor endpoints keep their SDK
+ * messages ("invalid x-api-key"), truncated.
  */
-function describeProviderError(kind: string, e: unknown, timedOut: boolean): string {
+function describeProviderError(
+  row: { kind: string; endpoint: string | null },
+  e: unknown,
+  timedOut: boolean,
+): string {
   if (timedOut) return 'timeout after 5s';
   const chain: unknown[] = [];
   for (let cur: unknown = e, i = 0; cur && i < 5; cur = (cur as { cause?: unknown }).cause, i++) chain.push(cur);
   const egress = chain.find((c) => c instanceof UnsafeEgressError || c instanceof SafeFetchError);
   if (egress) return describeEgressError(egress);
-  if (kind === 'ollama') return 'Request to the Ollama endpoint failed.';
+  if (row.kind === 'ollama') return 'Request to the Ollama endpoint failed.';
+  if (row.kind === 'openai' && row.endpoint) {
+    if (e instanceof ProviderUnavailableError) return e.message;
+    return 'Request to the OpenAI endpoint failed.';
+  }
   const msg = String((e as { message?: unknown })?.message ?? e);
   return msg.length > 300 ? `${msg.slice(0, 300)}…` : msg;
 }
@@ -202,6 +219,10 @@ export class LlmService {
       if (!input.endpoint) throw new ValidationError('Ollama providers require an endpoint URL.');
       await vetEndpoint(input.endpoint);
     }
+    const endpoint =
+      input.kind === 'openai'
+        ? await openAIEndpointOrNull(input.endpoint)
+        : (input.endpoint ?? null);
     let overrides = (input.capabilityOverrides ?? null) as Record<string, unknown> | null;
 
     // Auto-populate models when admin didn't provide any. Explicit user
@@ -231,7 +252,7 @@ export class LlmService {
           organizationId: t.organizationId,
           kind: input.kind,
           label: input.label,
-          endpoint: input.endpoint ?? null,
+          endpoint,
           credentialCiphertext: ciphertext,
           capabilityOverrides: overrides as any,
         },
@@ -317,7 +338,18 @@ export class LlmService {
     if (!row) throw new NotFoundError();
     const data: Record<string, unknown> = {};
     if (input.label !== undefined) data.label = input.label;
-    if (input.endpoint !== undefined) {
+    if (input.endpoint !== undefined && row.kind === 'openai') {
+      data.endpoint = await openAIEndpointOrNull(input.endpoint);
+      // A stored key is never returned, so it only goes to the endpoint
+      // it was entered for: moving the provider to another endpoint
+      // needs the key again (or no key).
+      const keepsKey = row.credentialCiphertext !== null && input.apiKey === undefined;
+      if (data.endpoint !== (row.endpoint || null) && keepsKey) {
+        throw new ValidationError('Enter the API key again to change the endpoint.', {
+          field: 'apiKey',
+        });
+      }
+    } else if (input.endpoint !== undefined) {
       if (row.kind === 'ollama' && input.endpoint) await vetEndpoint(input.endpoint);
       data.endpoint = input.endpoint;
     }
@@ -445,7 +477,7 @@ export class LlmService {
         reply: r.content.slice(0, 240),
       };
     } catch (e: unknown) {
-      return { ok: false, error: describeProviderError(row.kind, e, ac.signal.aborted) };
+      return { ok: false, error: describeProviderError(row, e, ac.signal.aborted) };
     } finally {
       clearTimeout(timeout);
     }
