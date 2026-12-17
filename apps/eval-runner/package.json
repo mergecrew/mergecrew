@@ -22,7 +22,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@langchain/core": "^1.5.1",
+    "@langchain/core": "^1.5.4",
     "@mergecrew/agent-runtime": "workspace:*",
     "@mergecrew/db": "workspace:*",
     "@mergecrew/eval-fixtures": "workspace:*",
