@@ -15,6 +15,8 @@ A project runs one ticket at a time:
 
 Nothing today knows what a ticket is likely to touch. The queue only knows its order and its declared dependencies.
 
+Issue #1088 proposed lanes by milestone, path locks taken at plan time, project-wide locks for hot-spot files, a merge queue and an overlap report from history. This ADR keeps those ideas and adds a groomer, so a ticket has a footprint before its run starts, not only after its plan.
+
 ## Decision
 
 Projects can run several tickets in parallel, up to a cap. A scheduler picks which queued ticket starts next so that tickets running together don't overlap. A backlog groomer keeps every queued ticket's expected footprint, and flags overlaps and duplicates, so the scheduler has something to go on.
@@ -46,10 +48,12 @@ A task's footprint is the set of repo paths or globs, and the areas, it is expec
    - the task's `contextPaths`;
    - `area:*` labels mapped to globs in the project's config;
    - a `Touches:` line in the issue body.
-2. **Groomed:** the groomer's estimate, with a confidence (section 4).
+2. **Groomed:** the groomer's estimate, with a confidence (section 5).
 3. **Observed,** once the run is going:
    - the paths named in the Planner's plan;
    - the files actually changed on the run's branch, until the pull request merges or closes.
+
+**Hot spots** are shared files that conflict whatever the change: the package manifest and lockfile, shared types, global styles, the router and navigation, data catalogs. The project configures the list. A footprint that includes a hot spot overlaps every other footprint that includes one, even when the paths differ.
 
 The footprint is stored on the task as `{ paths, areas, source, confidence, updatedAt }`. A pure function in `packages/domain` decides whether two footprints overlap, using the existing glob helpers (`path-glob.ts`).
 
@@ -65,8 +69,13 @@ It then starts a run with that task assigned. The run doesn't claim "the oldest 
 - **An empty or low-confidence footprint** counts as overlapping everything, so the task runs alone. A project can relax this.
 - **Each decision is recorded.** A skipped task gets `TASK_DEFERRED_OVERLAP { taskId, blockedBy, paths }`, so the queue page can say, for example, "waits for #12: both touch `src/views/**`".
 - **Merge conflicts can still happen,** because footprints are estimates. Branch-update runs stay the safety net.
+- **Files outside the footprint.** At review, a changed file that another run's footprint holds is flagged.
 
-### 4. The backlog groomer
+### 4. The merge queue
+
+Auto-merge already merges one pull request per pass. With several open at once, before it merges the next one it updates that branch from the base and waits for CI to pass again. If the update conflicts, a small branch-update run (Coder only) fixes it. If that fails too, the pull request is closed and the task goes back to the queue, to be redone on the new base.
+
+### 5. The backlog groomer
 
 An agent runs on the project's queued and approved tickets. It runs when the queue changes (debounced) and on a schedule, with its own small run budget. It is a planning-kind job, so it uses the planning model.
 
@@ -87,7 +96,7 @@ An agent runs on the project's queued and approved tickets. It runs when the que
 - **It never approves, closes or edits tickets on its own.** Posting its suggestions back to GitHub, as comments or labels, is a project setting and off by default.
 - **The owner accepts or dismisses each suggestion.** Accepted "Depends on" links are written to the issue, so intake keeps its single source of truth.
 
-### 5. With GitHub review (ADR-0013)
+### 6. With GitHub review (ADR-0013)
 
 With `maxParallelRuns` of 2 or more, a run waiting for an external review holds one slot while the others keep working. A project in `github` review mode should use 2 or more. The docs should say so.
 
@@ -111,23 +120,29 @@ With `maxParallelRuns` of 2 or more, a run waiting for an external review holds 
 
 - **Raise the cap and let branch updates fix conflicts.** Rejected. Overlapping tickets rewrite the same code, branch updates turn into real rework, and the reviewers review the same files twice.
 - **Ask the owner for every footprint.** Rejected as the only source. The groomer fills it in and the owner corrects it, and declared footprints still win.
-- **Lock by area (one run per area).** Kept as the simple form of overlap. `area:*` labels map to globs, so a project without groomer footprints can still run in parallel safely.
+- **Lock by area or by milestone (one run per lane, as #1088 proposed).** Kept as the simple form of overlap. `area:*` labels map to globs, and a task with no footprint falls back to its milestone as its lane, so a project can run in parallel safely without the groomer.
 
 ## Plan
 
-| Story | What                                                                                                                            |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | `maxParallelRuns` (default 1): slots replace the in-flight guards. Fill a slot when a run ends. Golden test that 1 is unchanged |
-| 2     | Task footprint: storage, declared sources (`contextPaths`, `area:*` globs, `Touches:`), the pure overlap function, table tests  |
-| 3     | The conflict-aware pick: a task assigned at run start, an atomic claim, `TASK_DEFERRED_OVERLAP`, open PRs counted as in flight  |
-| 4     | Observed footprints: from the plan, and from the branch's changed files until merge                                             |
-| 5     | The backlog groomer agent: input, output schema, triggers, budget, suggestions stored in Mergecrew                              |
-| 6     | Queue page: slots, footprints, why a task waits, accept or dismiss groomer suggestions; optional write-back to GitHub           |
-| 7     | Dev deploys with parallel runs: serialize per project, or preview environments per PR                                           |
-| 8     | Integration test: two non-overlapping tickets in parallel, an overlapping third waits, a waiting review doesn't block           |
-| 9     | Docs: parallel runs, footprints, the groomer, and the recommended settings with GitHub review                                   |
+| Story | What                                                                                                                                      |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Overlap report, read-only: file overlap between milestones and areas from merged PRs and plans, to choose safe settings first             |
+| 2     | `maxParallelRuns` (default 1): slots replace the in-flight guards. Fill a slot when a run ends. Golden test that 1 is unchanged           |
+| 3     | Task footprint: storage, declared sources (`contextPaths`, `area:*` globs, `Touches:`), hot spots, the pure overlap function, table tests |
+| 4     | The conflict-aware pick: a task assigned at run start, an atomic claim, `TASK_DEFERRED_OVERLAP`, open PRs counted as in flight            |
+| 5     | Observed footprints: from the plan, and from the branch's changed files until merge; flag changed files another run holds                 |
+| 6     | The merge queue: update the next branch from the base and wait for CI before merging it; a branch-update run on conflict                  |
+| 7     | The backlog groomer agent: input, output schema, triggers, budget, suggestions stored in Mergecrew                                        |
+| 8     | Queue page: slots, footprints, why a task waits, accept or dismiss groomer suggestions; optional write-back to GitHub                     |
+| 9     | Dev deploys with parallel runs: serialize per project, or preview environments per PR                                                     |
+| 10    | Integration test: two non-overlapping tickets in parallel, an overlapping third waits, a waiting review doesn't block                     |
+| 11    | Docs: parallel runs, footprints, the groomer, and the recommended settings with GitHub review                                             |
 
-Stories 1, 2 and 5 can start in parallel. Stories 3 and 4 need 1 and 2. Story 6 needs 3 and 5.
+Story 1 goes first and changes nothing. Then stories 2, 3 and 7 can start in parallel. Stories 4 and 5 need 2 and 3, and story 6 needs 2. Story 8 needs 4 and 7. Story 9 must be settled before a project turns on more than one slot.
+
+**Measure,** with one slot and then with two: pull requests merged per hour, cost per merged pull request, conflicts per merged pull request, and branch-update runs.
+
+Issue #1088 becomes the tracking issue for these stories.
 
 ## Open questions
 
