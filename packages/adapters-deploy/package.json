@@ -24,12 +24,12 @@
   "optionalDependencies": {
     "@aws-sdk/client-cloudfront": "^3.1183.0",
     "@aws-sdk/client-ecs": "^3.1183.0",
-    "@aws-sdk/client-lambda": "^3.1183.0"
+    "@aws-sdk/client-lambda": "^3.1189.0"
   },
   "devDependencies": {
     "@aws-sdk/client-cloudfront": "^3.1183.0",
     "@aws-sdk/client-ecs": "^3.1183.0",
-    "@aws-sdk/client-lambda": "^3.1183.0",
+    "@aws-sdk/client-lambda": "^3.1189.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }
