@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@langchain/core": "^1.5.4",
-    "@langchain/langgraph": "^1.7.8"
+    "@langchain/langgraph": "^1.8.0"
   },
   "devDependencies": {
     "typescript": "^6.0.3",
