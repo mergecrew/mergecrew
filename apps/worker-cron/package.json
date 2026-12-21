@@ -20,7 +20,7 @@
     "bullmq": "^6.7.13",
     "cron-parser": "^5.10.7",
     "ioredis": "^6.1.1",
-    "pino": "^10.3.1",
+    "pino": "^10.4.0",
     "pino-pretty": "^13.2.0"
   },
   "devDependencies": {
