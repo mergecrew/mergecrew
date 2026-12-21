@@ -7,7 +7,7 @@ services:
     # is left as it was and never upgraded in place. To carry data over,
     # see "Upgrading the local Postgres to 18" in
     # docs/self-hosting.md.
-    image: pgvector/pgvector:0.8.7-pg18-trixie
+    image: pgvector/pgvector:1.0.0-pg18-trixie
     container_name: mergecrew-postgres
     environment:
       POSTGRES_USER: mergecrew
