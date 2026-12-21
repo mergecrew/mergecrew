@@ -27,7 +27,7 @@
     "@mergecrew/llm": "workspace:*",
     "@mergecrew/net": "workspace:*",
     "@mergecrew/sandbox-driver": "workspace:*",
-    "playwright-core": "^1.60.0"
+    "playwright-core": "^1.66.0"
   },
   "devDependencies": {
     "typescript": "^6.0.3",
